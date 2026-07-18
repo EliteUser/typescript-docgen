@@ -3,8 +3,6 @@
 `oxc-ts-docgen` turns explicit `getDocs()` targets into stable `DocSchema`
 JSON for custom documentation UIs.
 
-![oxc-ts-docgen architecture schema](./architecture-schema.svg)
-
 ```mermaid
 flowchart LR
   source["Vite source\ngetDocs target"]
@@ -90,8 +88,8 @@ Tests mirror the source domains under `packages/*/tests/{public,resolver,...}`.
 4. The transform only parses modules that contain `getDocs`.
 5. OXC scanning finds the imported `getDocs` binding and ignores shadowed local
    bindings.
-6. Generic, object, and batch targets resolve to exported TypeScript module
-   symbols.
+6. Generic targets resolve local or imported named types; imported, object, and
+   batch targets resolve exported TypeScript module symbols.
 7. The registry asks core for a schema and records dependency/consumer edges.
 8. The transform emits inline `JSON.parse(...)` output or a virtual schema
    module import.

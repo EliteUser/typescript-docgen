@@ -39,9 +39,10 @@ const schema = generateDocs({
 ```
 
 `generateDocs()` returns a `DocSchema` for one requested type. The package also
-exports schema/config types, `generateDocsFromSource()`, result-returning
-variants for diagnostics/dependencies, and `DocgenProject` for official adapter
-integrations that need cache and dependency records.
+exports schema/config types, `generateDocsFromSource()`,
+`generateDocsResultFromSource()` for diagnostics/dependencies, and
+`DocgenProject` for official adapter integrations that need cache and dependency
+records.
 
 ## Vite Runtime Stub
 

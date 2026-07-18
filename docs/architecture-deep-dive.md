@@ -62,7 +62,7 @@ Vite module invalidation.
 - `getDocs()` runtime stub;
 - `generateDocs()`;
 - `generateDocsFromSource()`;
-- result-returning variants for diagnostics and dependency records.
+- `generateDocsResultFromSource()` for diagnostics and dependency records.
 
 Generation steps:
 
