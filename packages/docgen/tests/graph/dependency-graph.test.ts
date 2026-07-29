@@ -3,16 +3,9 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import type { DocSchema } from "../../src/index";
-
 import { DependencyGraph } from "../../src/graph/dependency-graph";
-import {
-  collectDocSchemaDependencyRecords,
-  collectDocSchemaFileDependencies,
-  collectResolvedDocSchemaDependencyRecords,
-} from "../../src/graph/dependency-records";
-import { generateDocs, resolveConfig } from "../../src/index";
-import { generateDocsWithResolver } from "../../src/public/api";
+import { resolveConfig } from "../../src/index";
+import { generateDocsResultWithResolver } from "../../src/public/api";
 import { TypeResolver } from "../../src/resolver/resolver";
 
 const normalize = (path: string): string => {
@@ -44,117 +37,31 @@ describe("DependencyGraph", () => {
     expect(graph.isTrackedSource("src/tokens.ts")).toBe(false);
   });
 
-  it("keeps Vite consumer compatibility aliases", () => {
+  it("replaces a dependent's previous sources", () => {
     const graph = new DependencyGraph();
 
-    graph.addConsumerDependency("src/button.ts", "src/main.tsx");
-    expect(graph.getConsumers("src\\button.ts")).toEqual(new Set(["src/main.tsx"]));
+    graph.addDependencies("schema:ButtonProps", ["src/base.ts", "src/tokens.ts"]);
+    graph.addDependencies("schema:ButtonProps", ["src/theme.ts"]);
 
-    graph.clearConsumer("src\\main.tsx");
-    expect(graph.getConsumers("src/button.ts")).toEqual(new Set());
+    expect(graph.getDependents("src/base.ts")).toEqual(new Set());
+    expect(graph.getDependents("src/tokens.ts")).toEqual(new Set());
+    expect(graph.getDependents("src/theme.ts")).toEqual(new Set(["schema:ButtonProps"]));
+  });
+
+  it("clears one source without removing a dependent's other edges", () => {
+    const graph = new DependencyGraph();
+    graph.addDependencies("schema:button", ["src/base.ts", "src/theme.ts"]);
+    graph.addDependency("src/base.ts", "schema:link");
+
+    graph.clearSource("src/base.ts");
+
+    expect(graph.getDependents("src/base.ts")).toEqual(new Set());
+    expect(graph.getDependents("src/theme.ts")).toEqual(new Set(["schema:button"]));
+    expect(graph.collectAffected(["src/theme.ts"])).toEqual(["src/theme.ts", "schema:button"]);
   });
 });
 
-describe("collectDocSchemaFileDependencies", () => {
-  it("collects primary, related, property, and reference target files", () => {
-    const schema: DocSchema = {
-      version: 1,
-      entries: [
-        {
-          name: "ButtonProps",
-          kind: "interface",
-          description: "",
-          tags: {},
-          typeParameters: [],
-          source: { filePath: "src/button.ts", line: 1, column: 0 },
-          heritage: [
-            {
-              name: "ExternalProps",
-              reason: "externalReference",
-              source: { filePath: "src/button.ts", line: 1, column: 38 },
-              target: { name: "ExternalProps", filePath: "node_modules/external/index.d.ts" },
-            },
-          ],
-          properties: [
-            {
-              name: "token",
-              type: {
-                kind: "reference",
-                name: "TokenName",
-                target: { name: "TokenName", filePath: "src/tokens.ts" },
-              },
-              optional: true,
-              readonly: false,
-              description: "",
-              tags: {},
-              defaultValue: undefined,
-              source: { filePath: "src/base.ts", line: 2, column: 2 },
-            },
-          ],
-          type: {
-            kind: "object",
-            properties: [],
-          },
-        },
-      ],
-      related: [
-        {
-          name: "TokenName",
-          kind: "typeAlias",
-          description: "",
-          tags: {},
-          typeParameters: [],
-          source: { filePath: "src/tokens.ts", line: 1, column: 0 },
-          properties: [],
-          type: {
-            kind: "union",
-            members: [
-              { kind: "literal", value: "'primary'" },
-              { kind: "literal", value: "'secondary'" },
-            ],
-          },
-        },
-      ],
-    };
-
-    expect(collectDocSchemaFileDependencies(schema, "src/consumer.ts")).toEqual(
-      new Set([
-        "src/consumer.ts",
-        "src/button.ts",
-        "node_modules/external/index.d.ts",
-        "src/base.ts",
-        "src/tokens.ts",
-      ]),
-    );
-    expect(collectDocSchemaDependencyRecords(schema, "src/consumer.ts")).toEqual([
-      { kind: "schemaOwner", filePath: "src/consumer.ts" },
-      { kind: "entrySource", filePath: "src/button.ts", entryName: "ButtonProps" },
-      {
-        kind: "heritageReference",
-        filePath: "node_modules/external/index.d.ts",
-        entryName: "ButtonProps",
-        referencedName: "ExternalProps",
-        targetName: "ExternalProps",
-        heritageReason: "externalReference",
-      },
-      {
-        kind: "propertySource",
-        filePath: "src/base.ts",
-        entryName: "ButtonProps",
-        propertyName: "token",
-      },
-      {
-        kind: "referenceTarget",
-        filePath: "src/tokens.ts",
-        entryName: "ButtonProps",
-        propertyName: "token",
-        referencedName: "TokenName",
-        targetName: "TokenName",
-      },
-      { kind: "relatedEntrySource", filePath: "src/tokens.ts", entryName: "TokenName" },
-    ]);
-  });
-
+describe("schema dependency recording", () => {
   it("collects resolver trace records from core for barrel references", () => {
     const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-dep-records-barrel-"));
     const tokenFile = resolve(root, "tokens.ts");
@@ -173,25 +80,14 @@ describe("collectDocSchemaFileDependencies", () => {
 
     const config = resolveConfig();
     const resolver = new TypeResolver(config);
-    const parsed = resolver.parseFileCached(buttonFile);
-    const schema = generateDocsWithResolver({
+    const result = generateDocsResultWithResolver({
       filePath: buttonFile,
       typeName: "ButtonProps",
       config,
       resolver,
     });
-
-    if (!parsed) {
-      throw new Error("Expected parsed button source");
-    }
-
-    const records = collectResolvedDocSchemaDependencyRecords({
-      schema,
-      ownerFile: buttonFile,
-      parsed,
-      resolver,
-      config,
-    });
+    resolver.dispose();
+    const records = result.dependencyRecords;
 
     expect(records).toContainEqual({
       kind: "resolverTrace",
@@ -239,15 +135,22 @@ describe("collectDocSchemaFileDependencies", () => {
       ].join("\n"),
     );
 
-    const schema = generateDocs({ filePath: linkFile, typeName: "LinkProps" });
-    const records = collectDocSchemaDependencyRecords(schema, linkFile);
+    const config = resolveConfig();
+    const resolver = new TypeResolver(config);
+    const result = generateDocsResultWithResolver({
+      filePath: linkFile,
+      typeName: "LinkProps",
+      config,
+      resolver,
+    });
+    resolver.dispose();
 
-    expect(records).toContainEqual({
+    expect(result.dependencyRecords).toContainEqual({
       kind: "entrySource",
       filePath: normalize(linkFile),
       entryName: "LinkProps",
     });
-    expect(records).toContainEqual({
+    expect(result.dependencyRecords).toContainEqual({
       kind: "propertySource",
       filePath: normalize(nativeFile),
       entryName: "LinkProps",

@@ -4,6 +4,7 @@ import type { ParsedSource } from "../resolver/parser";
 import type { TypeResolver } from "../resolver/resolver";
 import type { DocEntry, DocHeritageReference, DocType } from "../schema/doc-schema";
 
+import { visitDocType } from "../model/doc-type-traversal";
 import { createGenericDocPolicy } from "../resolver/generic-doc-policy";
 import { resolveExtends } from "../resolver/heritage";
 import { findTypeDeclaration } from "../resolver/parser";
@@ -219,44 +220,9 @@ const classifyStaticEntry = (
   return "resolved";
 };
 const containsUnresolvedDocType = (type: DocType): boolean => {
-  switch (type.kind) {
-    case "unresolved":
-      return true;
-    case "union":
-    case "intersection":
-      return type.members.some(containsUnresolvedDocType);
-    case "array":
-      return containsUnresolvedDocType(type.elementType);
-    case "tuple":
-      return type.elements.some(containsUnresolvedDocType);
-    case "object":
-      return type.properties.some((property) => containsUnresolvedDocType(property.type));
-    case "function":
-      return (
-        type.parameters.some((parameter) => containsUnresolvedDocType(parameter.type)) ||
-        containsUnresolvedDocType(type.returnType)
-      );
-    case "mapped":
-      return containsUnresolvedDocType(type.constraint) || containsUnresolvedDocType(type.type);
-    case "conditional":
-      return (
-        containsUnresolvedDocType(type.checkType) ||
-        containsUnresolvedDocType(type.extendsType) ||
-        containsUnresolvedDocType(type.trueType) ||
-        containsUnresolvedDocType(type.falseType)
-      );
-    case "indexedAccess":
-      return (
-        containsUnresolvedDocType(type.objectType) || containsUnresolvedDocType(type.indexType)
-      );
-    case "templateLiteral":
-      return type.spans.some((span) => "type" in span && containsUnresolvedDocType(span.type));
-    case "keyof":
-    case "rest":
-      return containsUnresolvedDocType(type.type);
-    case "reference":
-      return type.typeArguments?.some(containsUnresolvedDocType) ?? false;
-    default:
-      return false;
-  }
+  let containsUnresolved = false;
+  visitDocType(type, (candidate) => {
+    containsUnresolved ||= candidate.kind === "unresolved";
+  });
+  return containsUnresolved;
 };

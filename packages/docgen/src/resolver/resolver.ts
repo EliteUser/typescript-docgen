@@ -8,6 +8,7 @@ import type { ParsedSource } from "./parser";
 
 import {
   getSemanticProjectSelection,
+  getTypeScriptConfigDependencies,
   TypeScriptSemanticService,
 } from "../semantic/semantic-service";
 import { ModuleResolver } from "./module-resolver";
@@ -74,6 +75,7 @@ export class TypeResolver {
   private fileCache = new Map<string, CacheEntry>();
   private resolvingStack = new Set<string>();
   private semanticServices = new Map<string, TypeScriptSemanticService>();
+  private projectConfigDependencies = new Map<string, string[]>();
   private sourceDiagnosticKeys = new Set<string>();
   private sourceDiagnostics: ResolverDiagnostic[] = [];
   private moduleResolver: ModuleResolver;
@@ -267,6 +269,15 @@ export class TypeResolver {
       service.invalidateFile(filePath);
     }
   }
+  reloadProjectConfig(): void {
+    this.clearCache();
+    for (const service of this.semanticServices.values()) {
+      service.dispose();
+    }
+    this.semanticServices.clear();
+    this.projectConfigDependencies.clear();
+    this.moduleResolver = new ModuleResolver(this.config);
+  }
   resolveImportPath(specifier: string, fromFile: string): string | undefined {
     return this.moduleResolver.resolveImport(specifier, fromFile);
   }
@@ -317,7 +328,19 @@ export class TypeResolver {
       currentDirectory: selection.currentDirectory,
     });
     this.semanticServices.set(selection.key, service);
+    this.projectConfigDependencies.set(selection.key, service.getConfigFiles());
     return service;
+  }
+  getProjectConfigDependencies(filePath?: string): string[] {
+    const selection = getSemanticProjectSelection({ config: this.config, filePath });
+    const cached = this.projectConfigDependencies.get(selection.key);
+    if (cached) {
+      return [...cached];
+    }
+
+    const dependencies = getTypeScriptConfigDependencies({ config: this.config, filePath });
+    this.projectConfigDependencies.set(selection.key, dependencies);
+    return [...dependencies];
   }
   updateSemanticFile(filePath: string, source: string): void {
     this.getSemanticService(filePath).updateFile(filePath, source);

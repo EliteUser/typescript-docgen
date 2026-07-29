@@ -184,8 +184,8 @@ const schema = generateDocs({
 ```
 
 The package also exports schema/config types, preset constants,
-`generateDocsFromSource()`, and `generateDocsResultFromSource()` for diagnostics
-and dependency records.
+`generateDocsFromSource()`, and `generateDocsResultFromSource()` for a JSON-safe
+result containing `schema`, `dependencyRecords`, and `diagnostics`.
 
 ## CLI
 
@@ -216,7 +216,8 @@ Common options:
 
 - `analysis`: `hybrid` or `static`. Hybrid is the default.
 - `presets`: built-in TypeScript, React, and DOM policies.
-- `include` / `exclude`: source scan globs.
+- `include` / `exclude`: positive source-scan globs with braces, character classes,
+  extglobs, `?`, `*`, and `**`. Use `exclude` rather than a leading `!` pattern.
 - `ignoreTypes`: type names to keep out of expanded output.
 - `maxDepth`: recursive resolution limit.
 - `tsconfig`: TypeScript project config for module and semantic resolution.
@@ -229,6 +230,19 @@ Common options:
 - `skipPropsWithoutDoc`: omit properties without descriptions or tags.
 - `skipPropsFromExternalFiles`: omit properties declared outside the project.
 - `experimentalDebug`: opt-in callback for diagnostic and dependency records.
+
+Property filtering is recursive: the built-in `skipProps*` rules and `propFilter`
+apply to every nested object property in arrays, tuples, functions, mappings,
+conditionals, references, and other schema containers. For nested callback calls,
+`ownerName` and `ownerKind` identify the top-level documented entry. A nested
+property reports `inherited: false` unless its declaration provenance establishes
+inheritance; `sourceFile` and `external` continue to describe the property itself.
+
+Project scanning matches hidden files, always skips `.git`, `node_modules`,
+declaration files, and directory symlinks, and returns normalized absolute paths
+in deterministic order. `include: []` means all `.ts` and `.tsx` source files.
+Unreadable or missing project roots fail with an explicit scan error instead of
+producing a partial index.
 
 ## How It Works
 
@@ -250,11 +264,12 @@ UI only consumes `DocSchema`.
 
 ## Release Process
 
-Changesets manages the two packages as a fixed release group. Pull requests and
-non-`master` branches run lint, typecheck, tests, and release artifact checks.
-Pushes to `master` create a version pull request or publish after that pull
-request is merged. Publishing requires the `NPM_TOKEN` repository secret and
-emits npm provenance metadata.
+Changesets manages the two packages as a fixed release group. Every pull request
+and branch push, including `master`, runs verification, dependency security,
+performance budgets, release artifact checks, and the Node 22.12/Vite 7–8
+compatibility matrix. A `master` push can create a version pull request or
+publish only after all three CI jobs succeed. Publishing requires the `NPM_TOKEN`
+repository secret and emits npm provenance metadata.
 
 ## License
 

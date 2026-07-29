@@ -1,6 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
+import type {
+  DocgenProjectDependencyRecord,
+  DocgenProjectDiagnostic,
+} from "../project/docgen-project";
 import type { DocSchema } from "../schema/doc-schema";
 import type { DocSchemaBuildResult } from "../schema/schema-build";
 import type { DocgenConfig } from "./config";
@@ -112,7 +116,20 @@ export type GenerateDocsWithResolverOptions = {
    */
   resolver?: TypeResolver;
 };
-export type DocGenerationResult = DocSchemaBuildResult;
+export type DocGenerationResult = {
+  /**
+   * Generated JSON-compatible documentation schema.
+   */
+  schema: DocSchema;
+  /**
+   * Source and symbol dependencies discovered while generating the schema.
+   */
+  dependencyRecords: DocgenProjectDependencyRecord[];
+  /**
+   * Resolver and semantic diagnostics produced during generation.
+   */
+  diagnostics: DocgenProjectDiagnostic[];
+};
 
 export const generateDocsResultFromSource = (
   options: GenerateDocsFromSourceOptions,
@@ -122,14 +139,16 @@ export const generateDocsResultFromSource = (
   const parsed = parseSource(options.source, fileName);
   const resolver = new TypeResolver(config);
   try {
-    return buildDocSchema({
-      parsed,
-      typeName: options.typeName,
-      filePath: fileName,
-      config,
-      resolver,
-      sourceText: options.source,
-    });
+    return toDocGenerationResult(
+      buildDocSchema({
+        parsed,
+        typeName: options.typeName,
+        filePath: fileName,
+        config,
+        resolver,
+        sourceText: options.source,
+      }),
+    );
   } finally {
     resolver.dispose();
   }
@@ -156,28 +175,38 @@ export const generateDocsResultWithResolver = (
     if (!parsed) {
       const source = readFileSync(filePath, "utf-8");
       const freshParsed = parseSource(source, filePath);
-      return buildDocSchema({
-        parsed: freshParsed,
+      return toDocGenerationResult(
+        buildDocSchema({
+          parsed: freshParsed,
+          typeName: options.typeName,
+          filePath,
+          config,
+          resolver,
+        }),
+      );
+    }
+
+    return toDocGenerationResult(
+      buildDocSchema({
+        parsed,
         typeName: options.typeName,
         filePath,
         config,
         resolver,
-      });
-    }
-
-    return buildDocSchema({
-      parsed,
-      typeName: options.typeName,
-      filePath,
-      config,
-      resolver,
-    });
+      }),
+    );
   } finally {
     if (ownsResolver) {
       resolver.dispose();
     }
   }
 };
+
+const toDocGenerationResult = (result: DocSchemaBuildResult): DocGenerationResult => ({
+  schema: result.schema,
+  dependencyRecords: result.dependencyRecords,
+  diagnostics: result.diagnostics,
+});
 type AssertResolverConfigOptions = {
   /**
    * Resolver whose config should match the generation config.

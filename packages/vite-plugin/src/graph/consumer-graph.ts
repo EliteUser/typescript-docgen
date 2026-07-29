@@ -1,17 +1,23 @@
 import { normalizePath } from "../utils/path-utils";
 
 export class ConsumerGraph {
+  private consumers = new Set<string>();
   private consumerToTypes = new Map<string, Set<string>>();
   private typeToConsumers = new Map<string, Set<string>>();
   private consumerToFiles = new Map<string, Set<string>>();
   private fileToConsumers = new Map<string, Set<string>>();
 
   getConsumerModules(): string[] {
-    return [...new Set([...this.consumerToTypes.keys(), ...this.consumerToFiles.keys()])];
+    return [...this.consumers];
+  }
+
+  registerConsumer(consumerModule: string): void {
+    this.consumers.add(normalizePath(consumerModule));
   }
 
   registerTypeConsumer(consumerModule: string, typeKey: string): void {
     const consumer = normalizePath(consumerModule);
+    this.consumers.add(consumer);
     addMapSetValue({ map: this.consumerToTypes, key: consumer, value: typeKey });
     addMapSetValue({ map: this.typeToConsumers, key: typeKey, value: consumer });
   }
@@ -19,6 +25,7 @@ export class ConsumerGraph {
   registerFileConsumer(consumerModule: string, sourceFile: string): void {
     const consumer = normalizePath(consumerModule);
     const source = normalizePath(sourceFile);
+    this.consumers.add(consumer);
 
     addMapSetValue({ map: this.consumerToFiles, key: consumer, value: source });
     addMapSetValue({ map: this.fileToConsumers, key: source, value: consumer });
@@ -38,6 +45,7 @@ export class ConsumerGraph {
 
   clearConsumer(consumerModule: string): void {
     const consumer = normalizePath(consumerModule);
+    this.consumers.delete(consumer);
 
     removeConsumerLinks({
       consumer,
@@ -53,6 +61,7 @@ export class ConsumerGraph {
   }
 
   clear(): void {
+    this.consumers.clear();
     this.consumerToTypes.clear();
     this.typeToConsumers.clear();
     this.consumerToFiles.clear();

@@ -1,3 +1,5 @@
+import { resolve as resolvePath } from "node:path";
+
 import type { DocSchemaDependencyRecord } from "../graph/dependency-record-types";
 import type { DocgenConfig } from "../public/config";
 import type { ResolverDiagnostic } from "../resolver/module-resolver";
@@ -12,6 +14,7 @@ import type { ProjectIndexBuildMode, ProjectTypeIndexEntry } from "./project-typ
 import { createConfigHash } from "../public/config";
 import { TypeResolver } from "../resolver/resolver";
 import { normalizePath } from "../utils/path-utils";
+import { ProjectDependencyIndex } from "./project-dependency-index";
 import { ProjectSchemaCache } from "./project-schema-cache";
 import { ProjectTypeIndex } from "./project-type-index";
 
@@ -20,25 +23,6 @@ export type DocgenProjectBuildMode = ProjectIndexBuildMode;
 export type DocgenProjectDiagnostic = ResolverDiagnostic;
 
 export type DocgenProjectDependencyRecord = DocSchemaDependencyRecord;
-
-export type DocgenProjectIndexEntry = {
-  /**
-   * Registry/cache key for this indexed type declaration.
-   */
-  key: string;
-  /**
-   * Source file that owns the indexed declaration.
-   */
-  filePath: string;
-  /**
-   * Indexed type declaration name.
-   */
-  typeName: string;
-  /**
-   * Whether callers should eagerly build this declaration after indexing.
-   */
-  startup: boolean;
-};
 
 export type DocgenProjectCacheEntry = {
   /**
@@ -125,17 +109,21 @@ export type DocgenProjectOptions = {
   configHash?: string;
 };
 
-export type DocgenProjectProcessFileResult = {
+export type DocgenProjectRefreshResult = {
   /**
-   * Type keys previously indexed for the processed file.
+   * Whether a source file or tracked TypeScript configuration triggered the refresh.
    */
-  previousKeys: Set<string>;
+  kind: "source" | "config";
   /**
-   * Current indexed declarations discovered in the processed file.
+   * Schema keys whose cached result may have changed.
    */
-  entries: DocgenProjectIndexEntry[];
+  affectedKeys: string[];
   /**
-   * Schema cache build results for newly indexed startup entries.
+   * Previously indexed keys that no longer exist.
+   */
+  removedKeys: string[];
+  /**
+   * Schemas rebuilt during the refresh.
    */
   buildResults: DocgenProjectBuildResult[];
 };
@@ -214,6 +202,8 @@ export class DocgenProject {
   private readonly resolver: TypeResolver;
   private readonly projectIndex: ProjectTypeIndex;
   private readonly schemaCache: ProjectSchemaCache;
+  private readonly dependencyIndex = new ProjectDependencyIndex();
+  private rootDir: string | undefined;
 
   constructor(options: DocgenProjectOptions) {
     const { config, buildMode = "eagerAll", configHash = createConfigHash(config) } = options;
@@ -224,6 +214,7 @@ export class DocgenProject {
     this.resolver = new TypeResolver(config);
     this.projectIndex = this.createProjectIndex();
     this.schemaCache = this.createSchemaCache();
+    this.registerConfiguredTsconfig();
   }
 
   getConfig(): DocgenConfig {
@@ -263,67 +254,59 @@ export class DocgenProject {
   }
 
   initialize(rootDir: string): DocgenProjectBuildResult[] {
+    this.rootDir = normalizePath(resolvePath(rootDir));
+    this.dependencyIndex.clear();
+    this.registerConfiguredTsconfig();
+    if (!this.config.tsconfig) {
+      this.dependencyIndex.addConfigFile(resolvePath(this.rootDir, "tsconfig.json"));
+    }
     this.schemaCache.clear();
-    const entries = this.projectIndex.initialize(rootDir);
+    const entries = this.projectIndex.initialize(this.rootDir);
     return this.registerIndexedEntries(entries);
   }
 
-  processFile(filePath: string): DocgenProjectProcessFileResult {
+  private processFile(filePath: string): DocgenProjectBuildResult[] {
     const result = this.projectIndex.processFile(normalizePath(filePath));
     for (const key of result.previousKeys) {
+      this.dependencyIndex.clearKey(key);
       this.schemaCache.delete(key);
     }
 
-    return {
-      ...result,
-      buildResults: this.registerIndexedEntries(result.entries),
-    };
+    return this.registerIndexedEntries(result.entries);
   }
 
-  invalidateFile(filePath: string): void {
-    this.resolver.invalidateFile(filePath);
-  }
-
-  getFileKeys(filePath: string): Set<string> | undefined {
-    return this.projectIndex.getFileKeys(filePath);
-  }
-
-  keys(): IterableIterator<string> {
-    return this.projectIndex.keys();
-  }
-
-  getCacheEntry(key: string): DocgenProjectCacheEntry | undefined {
-    return mapCacheEntry(this.schemaCache.get(key));
-  }
-
-  hasCacheEntry(key: string): boolean {
+  private hasCacheEntry(key: string): boolean {
     return this.schemaCache.has(key);
   }
 
-  deleteEntry(key: string): void {
-    this.schemaCache.delete(key);
+  private ensureSchema(key: string): DocgenProjectBuildResult | undefined {
+    return this.trackBuildResult(mapBuildResult(this.schemaCache.ensureSchema(key)));
   }
 
-  ensureEntry(key: string): DocgenProjectBuildResult | undefined {
-    return mapBuildResult(this.schemaCache.ensureEntry(key));
+  private rebuildEntry(key: string): DocgenProjectBuildResult | undefined {
+    this.dependencyIndex.clearKey(key);
+    return this.trackBuildResult(mapBuildResult(this.schemaCache.rebuildEntry(key)));
   }
 
-  ensureSchema(key: string): DocgenProjectBuildResult | undefined {
-    return mapBuildResult(this.schemaCache.ensureSchema(key));
-  }
-
-  rebuildEntry(key: string): DocgenProjectBuildResult | undefined {
-    return mapBuildResult(this.schemaCache.rebuildEntry(key));
-  }
-
-  getSchema(options: DocgenProjectSchemaOptions): DocSchema | undefined {
+  getSchemaBuildResult(options: DocgenProjectSchemaOptions): DocgenProjectBuildResult | undefined {
     const { sourceFile, typeName } = options;
     const key = this.getTypeKey({ filePath: sourceFile, typeName });
-    if (!this.hasCacheEntry(key)) {
+    if (!this.hasCacheEntry(key) && !this.projectIndex.hasFile(sourceFile)) {
       this.processFile(sourceFile);
     }
 
-    return this.ensureSchema(key)?.schema;
+    return this.ensureSchema(key);
+  }
+
+  getSchema(options: DocgenProjectSchemaOptions): DocSchema | undefined {
+    return this.getSchemaBuildResult(options)?.schema;
+  }
+
+  refreshFile(filePath: string): DocgenProjectRefreshResult {
+    const normalizedFile = normalizePath(resolvePath(filePath));
+    return this.dependencyIndex.isConfigFile(normalizedFile)
+      ? this.refreshConfigFile(normalizedFile)
+      : this.refreshSourceFile(normalizedFile);
   }
 
   getTypeKey(options: DocgenProjectTypeKeyOptions): string {
@@ -374,7 +357,112 @@ export class DocgenProject {
   }
 
   private registerIndexedEntries(entries: ProjectTypeIndexEntry[]): DocgenProjectBuildResult[] {
-    return this.schemaCache.registerAll(entries).map(mapRequiredBuildResult);
+    return this.schemaCache
+      .registerAll(entries)
+      .map(mapRequiredBuildResult)
+      .map((result) => this.trackRequiredBuildResult(result));
+  }
+
+  private refreshSourceFile(filePath: string): DocgenProjectRefreshResult {
+    const previousKeys = new Set(this.projectIndex.getFileKeys(filePath) ?? []);
+    const affectedBefore = new Set(this.dependencyIndex.collectAffected(filePath, previousKeys));
+    const builtBefore = new Set(this.schemaCache.getBuiltKeys());
+
+    this.resolver.invalidateFile(filePath);
+    const processedBuilds = shouldIndexProjectFile(filePath, this.projectIndex.hasFile(filePath))
+      ? this.processFile(filePath)
+      : [];
+    const currentKeys = new Set(this.projectIndex.getFileKeys(filePath) ?? []);
+    const removedKeys = [...previousKeys].filter((key) => !currentKeys.has(key));
+    const affected = new Set([
+      ...affectedBefore,
+      ...currentKeys,
+      ...this.dependencyIndex.collectAffected(filePath, currentKeys),
+    ]);
+    const buildResults = [...processedBuilds];
+    const rebuilt = new Set(buildResults.map((result) => result.key));
+
+    for (const key of [...affected].sort()) {
+      if (!builtBefore.has(key) || rebuilt.has(key) || !this.schemaCache.has(key)) {
+        continue;
+      }
+      const result = this.rebuildEntry(key);
+      if (result) {
+        buildResults.push(result);
+      }
+    }
+    this.dependencyIndex.addRecoveryDependencies(
+      removedKeys,
+      [...affectedBefore].filter((key) => this.schemaCache.has(key)),
+    );
+    this.dependencyIndex.replaceFileRecoveryDependencies(
+      filePath,
+      [...affectedBefore].filter((key) => this.schemaCache.has(key)),
+    );
+    this.dependencyIndex.clearRecoveredTypes(currentKeys);
+
+    return {
+      kind: "source",
+      affectedKeys: [...affected].sort(),
+      removedKeys: removedKeys.sort(),
+      buildResults,
+    };
+  }
+
+  private refreshConfigFile(filePath: string): DocgenProjectRefreshResult {
+    const previousKeys = new Set(this.projectIndex.keys());
+    const builtBefore = new Set(this.schemaCache.getBuiltKeys());
+    const rootDir = this.rootDir ?? normalizePath(resolvePath(filePath, ".."));
+
+    this.resolver.reloadProjectConfig();
+    const buildResults = this.initialize(rootDir);
+    const rebuilt = new Set(buildResults.map((result) => result.key));
+    const currentKeys = new Set(this.projectIndex.keys());
+
+    for (const key of [...builtBefore].sort()) {
+      if (rebuilt.has(key) || !this.schemaCache.has(key)) {
+        continue;
+      }
+      const result = this.rebuildEntry(key);
+      if (result) {
+        buildResults.push(result);
+      }
+    }
+
+    return {
+      kind: "config",
+      affectedKeys: [...new Set([...previousKeys, ...currentKeys])].sort(),
+      removedKeys: [...previousKeys].filter((key) => !currentKeys.has(key)).sort(),
+      buildResults,
+    };
+  }
+
+  private trackBuildResult(
+    result: DocgenProjectBuildResult | undefined,
+  ): DocgenProjectBuildResult | undefined {
+    if (!result) {
+      return undefined;
+    }
+    return this.trackRequiredBuildResult(result);
+  }
+
+  private trackRequiredBuildResult(result: DocgenProjectBuildResult): DocgenProjectBuildResult {
+    if (!result.rebuilt) {
+      return result;
+    }
+
+    this.dependencyIndex.trackBuild({
+      key: result.key,
+      dependencyRecords: result.dependencyRecords,
+      createTypeKey: (filePath, typeName) => this.getTypeKey({ filePath, typeName }),
+    });
+    return result;
+  }
+
+  private registerConfiguredTsconfig(): void {
+    if (this.config.tsconfig) {
+      this.dependencyIndex.addConfigFile(resolvePath(this.config.tsconfig));
+    }
   }
 }
 
@@ -395,6 +483,13 @@ const mapCacheEntry = (
     dependencyRecords: entry.dependencyRecords,
     diagnostics: entry.diagnostics,
   };
+};
+
+const shouldIndexProjectFile = (filePath: string, indexed: boolean): boolean => {
+  if (indexed) {
+    return true;
+  }
+  return !filePath.endsWith(".d.ts") && (filePath.endsWith(".ts") || filePath.endsWith(".tsx"));
 };
 
 const mapBuildResult = (

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -6,8 +6,7 @@ import { afterAll, describe, bench } from "vitest";
 
 import type { DocgenConfig } from "../../src/index";
 
-import { TypeRegistry } from "../../../vite-plugin/src/registry/type-registry";
-import { generateDocsFromSource, generateDocs } from "../../src/index";
+import { DocgenProject, generateDocsFromSource, generateDocs } from "../../src/index";
 import { generateDocsWithResolver } from "../../src/public/api";
 import { resolveConfig } from "../../src/public/config";
 import { TypeResolver } from "../../src/resolver/resolver";
@@ -37,6 +36,14 @@ const hybridLinkPropsFixture = createHybridLinkPropsFixture();
 const hmrFixture = createHmrFixture();
 const largeFallbackFixture = createLargeFallbackFixture();
 const largeRegistryFixture = createLargeRegistryFixture();
+const benchmarkRoots = new Set([
+  dirname(dirname(aliasBarrelFixture)),
+  dirname(semanticFixture),
+  dirname(hybridLinkPropsFixture),
+  hmrFixture.root,
+  largeFallbackFixture.root,
+  largeRegistryFixture.root,
+]);
 const firstFallbackStats = createFallbackBenchmarkStats("first semantic fallback schema build");
 const repeatedFallbackStats = createFallbackBenchmarkStats(
   "repeated semantic fallback schema build",
@@ -48,19 +55,14 @@ const warmSemanticService = new TypeScriptSemanticService({
   rootFiles: [semanticFixture],
   currentDirectory: dirname(semanticFixture),
 });
-const leafInvalidationRegistry = new TypeRegistry(resolveConfig(), { buildMode: "indexOnly" });
-leafInvalidationRegistry.initialize(largeRegistryFixture.root);
-leafInvalidationRegistry.getSchema(
-  largeRegistryFixture.targetTypeName,
-  largeRegistryFixture.targetFile,
-);
-leafInvalidationRegistry.registerConsumer({
-  consumerModule: largeRegistryFixture.consumerFile,
+const leafRefreshProject = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
+leafRefreshProject.initialize(largeRegistryFixture.root);
+leafRefreshProject.getSchemaBuildResult({
   typeName: largeRegistryFixture.targetTypeName,
   sourceFile: largeRegistryFixture.targetFile,
 });
-const broadRebuildRegistry = new TypeRegistry(resolveConfig(), { buildMode: "indexOnly" });
-broadRebuildRegistry.initialize(largeRegistryFixture.root);
+const broadRefreshProject = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
+broadRefreshProject.initialize(largeRegistryFixture.root);
 warmSemanticService.getProgram();
 runMeasuredFallbackBuild({
   label: repeatedFallbackStats.label,
@@ -74,8 +76,11 @@ resetFallbackBenchmarkStats(repeatedFallbackStats);
 afterAll(() => {
   warmSemanticService.dispose();
   repeatedFallbackResolver.dispose();
-  leafInvalidationRegistry.dispose();
-  broadRebuildRegistry.dispose();
+  leafRefreshProject.dispose();
+  broadRefreshProject.dispose();
+  for (const root of benchmarkRoots) {
+    rmSync(root, { force: true, recursive: true });
+  }
   printFallbackBenchmarkNotes([firstFallbackStats, repeatedFallbackStats]);
 });
 
@@ -216,51 +221,50 @@ describe("benchmarks", () => {
     });
   });
 
-  bench("registry HMR invalidation", () => {
-    const registry = new TypeRegistry(resolveConfig(), { buildMode: "indexOnly" });
-    registry.initialize(hmrFixture.root);
-    registry.getSchema("LinkProps", hmrFixture.linkFile);
-    registry.registerConsumer({
-      consumerModule: hmrFixture.consumerFile,
+  bench("project source refresh", () => {
+    const project = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
+    project.initialize(hmrFixture.root);
+    project.getSchemaBuildResult({
       typeName: "LinkProps",
       sourceFile: hmrFixture.linkFile,
     });
-    registry.invalidateFile(hmrFixture.nativeFile);
-    registry.dispose();
+    project.refreshFile(hmrFixture.nativeFile);
+    project.dispose();
   });
 
-  bench("large semantic fallback registry HMR invalidation", () => {
-    const registry = new TypeRegistry(resolveConfig(), { buildMode: "indexOnly" });
-    registry.initialize(largeFallbackFixture.root);
-    registry.getSchema("LargeLinkProps", largeFallbackFixture.linkFile);
-    registry.registerConsumer({
-      consumerModule: largeFallbackFixture.consumerFile,
+  bench("large semantic fallback project refresh", () => {
+    const project = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
+    project.initialize(largeFallbackFixture.root);
+    project.getSchemaBuildResult({
       typeName: "LargeLinkProps",
       sourceFile: largeFallbackFixture.linkFile,
     });
-    registry.invalidateFile(largeFallbackFixture.anchorFile);
-    registry.dispose();
+    project.refreshFile(largeFallbackFixture.anchorFile);
+    project.dispose();
   });
 
-  bench("large registry indexOnly startup", () => {
-    const registry = new TypeRegistry(resolveConfig(), { buildMode: "indexOnly" });
-    registry.initialize(largeRegistryFixture.root);
-    registry.dispose();
+  bench("large project indexOnly startup", () => {
+    const project = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
+    project.initialize(largeRegistryFixture.root);
+    project.dispose();
   });
 
-  bench("large registry indexOnly startup plus lazy schema build", () => {
-    const registry = new TypeRegistry(resolveConfig(), { buildMode: "indexOnly" });
-    registry.initialize(largeRegistryFixture.root);
-    registry.getSchema(largeRegistryFixture.targetTypeName, largeRegistryFixture.targetFile);
-    registry.dispose();
+  bench("large project indexOnly startup plus lazy schema build", () => {
+    const project = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
+    project.initialize(largeRegistryFixture.root);
+    project.getSchemaBuildResult({
+      typeName: largeRegistryFixture.targetTypeName,
+      sourceFile: largeRegistryFixture.targetFile,
+    });
+    project.dispose();
   });
 
-  bench("large registry leaf dependency invalidation", () => {
-    leafInvalidationRegistry.invalidateFile(largeRegistryFixture.leafFile);
+  bench("large project leaf dependency refresh", () => {
+    leafRefreshProject.refreshFile(largeRegistryFixture.leafFile);
   });
 
-  bench("large registry broad rebuild", () => {
-    broadRebuildRegistry.rebuild(largeRegistryFixture.root);
+  bench("large project config refresh", () => {
+    broadRefreshProject.refreshFile(join(largeRegistryFixture.root, "tsconfig.json"));
   });
 });
 

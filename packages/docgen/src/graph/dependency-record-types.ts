@@ -1,5 +1,3 @@
-import type { DocSchema, DocType } from "../schema/doc-schema";
-
 export type DocSchemaDependencyRecordKind =
   | "schemaOwner"
   | "entrySource"
@@ -8,7 +6,8 @@ export type DocSchemaDependencyRecordKind =
   | "referenceTarget"
   | "heritageReference"
   | "staticReference"
-  | "resolverTrace";
+  | "resolverTrace"
+  | "projectConfig";
 
 export type DocSchemaDependencyRecord = {
   /**
@@ -39,61 +38,4 @@ export type DocSchemaDependencyRecord = {
    * Preserved heritage reason when the dependency came from an unexpanded heritage reference.
    */
   heritageReason?: string;
-};
-
-export type AddDependencyRecordOptions = {
-  /**
-   * Mutable dependency record collection.
-   */
-  records: DocSchemaDependencyRecord[];
-  /**
-   * Tracks already emitted records to keep output deterministic and compact.
-   */
-  seen: Set<string>;
-  /**
-   * Dependency record to append if it has not already been emitted.
-   */
-  record: DocSchemaDependencyRecord;
-};
-
-export type CollectEntryDependencyRecordsOptions = {
-  /**
-   * Entry to inspect.
-   */
-  entry: DocSchema["entries"][number];
-  /**
-   * Whether the entry is primary schema output or a related entry.
-   */
-  related: boolean;
-  /**
-   * Mutable dependency record collection.
-   */
-  records: DocSchemaDependencyRecord[];
-  /**
-   * Tracks already emitted records.
-   */
-  seen: Set<string>;
-};
-
-export type CollectDocTypeDependencyRecordsOptions = {
-  /**
-   * Doc type to inspect for reference-target dependencies.
-   */
-  type: DocType;
-  /**
-   * Entry whose type graph is being inspected.
-   */
-  entryName: string;
-  /**
-   * Property context when the type came from a property.
-   */
-  propertyName?: string;
-  /**
-   * Mutable dependency record collection.
-   */
-  records: DocSchemaDependencyRecord[];
-  /**
-   * Tracks already emitted records.
-   */
-  seen: Set<string>;
 };

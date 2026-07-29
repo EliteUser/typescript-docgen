@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -29,6 +29,17 @@ describe("path utilities", () => {
     expect(matchesGlob("src/nested/a.ts", "src/?.ts")).toBe(false);
   });
 
+  it("supports braces, character classes, and extglobs", () => {
+    expect(matchesGlob("src/button.tsx", "src/*.{ts,tsx}")).toBe(true);
+    expect(matchesGlob("src/button.ts", "src/[ab]*.ts")).toBe(true);
+    expect(matchesGlob("src/card.ts", "src/[ab]*.ts")).toBe(false);
+    expect(matchesGlob("src/button.tsx", "src/*.@(ts|tsx)")).toBe(true);
+  });
+
+  it("matches hidden path segments consistently with project scanning", () => {
+    expect(matchesGlob(".hidden/button.ts", "**/*.ts")).toBe(true);
+  });
+
   it("scans project TypeScript files with shared include and exclude policy", () => {
     const root = mkdtempSync(join(tmpdir(), "oxc-docgen-scan-"));
     mkdirSync(join(root, "src", "nested"), { recursive: true });
@@ -43,10 +54,14 @@ describe("path utilities", () => {
       "export interface PackageProps {}",
     );
 
-    const files = scanProjectFiles(root, resolveConfig()).map((file) =>
-      normalizePath(file).slice(normalizePath(root).length + 1),
-    );
+    try {
+      const files = scanProjectFiles(root, resolveConfig()).map((file) =>
+        normalizePath(file).slice(normalizePath(root).length + 1),
+      );
 
-    expect(files.sort()).toEqual(["src/button.ts", "src/nested/link.tsx"]);
+      expect(files).toEqual(["src/button.ts", "src/nested/link.tsx"]);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
   });
 });

@@ -1,166 +1,60 @@
-import { readdirSync } from "node:fs";
-import { extname, join, relative } from "node:path";
+import fastGlob from "fast-glob";
+import { statSync } from "node:fs";
+import { extname, resolve } from "node:path";
 
 import type { DocgenConfig } from "../public/config";
 
-import { matchesGlob, normalizePath } from "../utils/path-utils";
+import { normalizePath } from "../utils/path-utils";
+
+const FALLBACK_INCLUDE_PATTERNS = ["**/*.ts", "**/*.tsx"];
+const INTERNAL_EXCLUDE_PATTERNS = ["**/.git/**", "**/node_modules/**"];
+
 export const scanProjectFiles = (rootDir: string, config: DocgenConfig): string[] => {
-  const results: string[] = [];
-  scanDirectory({ rootDir, dirPath: rootDir, config, results });
-  return results;
-};
-
-type ScanDirectoryOptions = {
-  /**
-   * Root directory used for relative include and exclude matching.
-   */
-  rootDir: string;
-  /**
-   * Directory currently being scanned.
-   */
-  dirPath: string;
-  /**
-   * Resolved docgen configuration.
-   */
-  config: DocgenConfig;
-  /**
-   * Mutable file result list.
-   */
-  results: string[];
-};
-
-const scanDirectory = (options: ScanDirectoryOptions): void => {
-  const { rootDir, dirPath, config, results } = options;
+  const absoluteRoot = resolve(rootDir);
 
   try {
-    const entries = readdirSync(dirPath, { withFileTypes: true });
-    for (const entry of entries) {
-      const fullPath = join(dirPath, entry.name);
-      const relativePath = normalizePath(relative(rootDir, fullPath));
-
-      if (entry.isDirectory()) {
-        if (shouldDescendProjectDirectory(relativePath, config)) {
-          scanDirectory({ rootDir, dirPath: fullPath, config, results });
-        }
-        continue;
-      }
-
-      if (!entry.isFile()) {
-        continue;
-      }
-
-      const ext = extname(entry.name);
-      if (ext !== ".ts" && ext !== ".tsx") {
-        continue;
-      }
-
-      if (!shouldIncludeProjectFile(relativePath, config)) {
-        continue;
-      }
-
-      results.push(fullPath);
+    if (!statSync(absoluteRoot).isDirectory()) {
+      throw new Error("Project root is not a directory.");
     }
-  } catch {
-    return;
-  }
-};
-const shouldDescendProjectDirectory = (relativePath: string, config: DocgenConfig): boolean => {
-  const normalized = normalizePath(relativePath);
-  if (!normalized || normalized === ".") {
-    return true;
-  }
-  if (normalized === ".git" || normalized.startsWith(".git/")) {
-    return false;
-  }
-  if (normalized.split("/").includes("node_modules")) {
-    return false;
-  }
-  if (config.exclude.some((pattern) => excludesDirectory(normalized, pattern))) {
-    return false;
-  }
-  if (config.include.length === 0) {
-    return true;
-  }
-  return config.include.some((pattern) => includeCanMatchDirectory(normalized, pattern));
-};
-const shouldIncludeProjectFile = (relativePath: string, config: DocgenConfig): boolean => {
-  if (relativePath.split("/").includes("node_modules")) {
-    return false;
-  }
-  if (relativePath.endsWith(".d.ts")) {
-    return false;
-  }
-  if (
-    config.include.length > 0 &&
-    !config.include.some((pattern) => matchesGlob(relativePath, pattern))
-  ) {
-    return false;
-  }
-  return !config.exclude.some((pattern) => matchesGlob(relativePath, pattern));
-};
-const excludesDirectory = (relativePath: string, pattern: string): boolean => {
-  const normalizedPattern = normalizePath(pattern);
-  if (matchesGlob(relativePath, normalizedPattern)) {
-    return true;
-  }
-  if (matchesGlob(`${relativePath}/`, normalizedPattern)) {
-    return true;
-  }
-  if (normalizedPattern.endsWith("/**")) {
-    const prefix = normalizedPattern.slice(0, -3);
-    if (matchesDirectoryPrefix(relativePath, prefix)) {
-      return true;
-    }
-  }
-  if (normalizedPattern.endsWith("/**/*")) {
-    const prefix = normalizedPattern.slice(0, -5);
-    if (matchesDirectoryPrefix(relativePath, prefix)) {
-      return true;
-    }
-  }
-  return false;
-};
-const matchesDirectoryPrefix = (relativePath: string, prefixPattern: string): boolean => {
-  const prefix = prefixPattern.endsWith("/") ? prefixPattern.slice(0, -1) : prefixPattern;
-  return (
-    matchesGlob(relativePath, prefix) || matchesGlob(`${relativePath}/index.ts`, `${prefix}/**`)
-  );
-};
-const includeCanMatchDirectory = (relativePath: string, pattern: string): boolean => {
-  const normalizedPattern = normalizePath(pattern);
-  if (matchesGlob(`${relativePath}/index.ts`, normalizedPattern)) {
-    return true;
-  }
-  if (matchesGlob(`${relativePath}/index.tsx`, normalizedPattern)) {
-    return true;
-  }
-  if (matchesGlob(`${relativePath}/nested/index.ts`, normalizedPattern)) {
-    return true;
-  }
-  if (matchesGlob(`${relativePath}/nested/index.tsx`, normalizedPattern)) {
-    return true;
-  }
 
-  const staticPrefix = staticDirectoryPrefix(normalizedPattern);
-  if (!staticPrefix) {
-    return normalizedPattern.startsWith("**/");
+    const patterns = config.include.length > 0 ? config.include : FALLBACK_INCLUDE_PATTERNS;
+    const files = fastGlob.sync(patterns, {
+      absolute: true,
+      cwd: absoluteRoot,
+      dot: true,
+      followSymbolicLinks: false,
+      ignore: [...config.exclude, ...INTERNAL_EXCLUDE_PATTERNS],
+      onlyFiles: true,
+      suppressErrors: false,
+      unique: true,
+    });
+
+    return files.map(normalizePath).filter(isTypeScriptSourceFile).sort(comparePaths);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Failed to scan project files under "${normalizePath(absoluteRoot)}": ${message}`,
+      {
+        cause: error,
+      },
+    );
   }
-  if (staticPrefix === relativePath || staticPrefix.startsWith(`${relativePath}/`)) {
-    return true;
-  }
-  return normalizedPattern.includes("**") && relativePath.startsWith(`${staticPrefix}/`);
 };
-const staticDirectoryPrefix = (pattern: string): string => {
-  const segments = normalizePath(pattern).split("/");
-  const prefix: string[] = [];
-  for (const segment of segments) {
-    if (segment.includes("*") || segment.includes("?")) {
-      break;
-    }
-    prefix.push(segment);
+
+const isTypeScriptSourceFile = (filePath: string): boolean => {
+  if (filePath.endsWith(".d.ts")) {
+    return false;
   }
-  if (prefix.length === segments.length) {
-    prefix.pop();
+  const extension = extname(filePath);
+  return extension === ".ts" || extension === ".tsx";
+};
+
+const comparePaths = (left: string, right: string): number => {
+  if (left < right) {
+    return -1;
   }
-  return prefix.join("/");
+  if (left > right) {
+    return 1;
+  }
+  return 0;
 };

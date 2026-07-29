@@ -1,3 +1,4 @@
+import type { SchemaBuildDependencyRecorder } from "../graph/schema-build-dependency-recorder";
 import type { DocgenConfig } from "../public/config";
 import type { DocEntry } from "../schema/doc-schema";
 import type { ParsedSource } from "./parser";
@@ -179,6 +180,7 @@ export type AttachRelatedToSchemaOptions = {
    * In-memory source text for the root file when no on-disk file exists.
    */
   sourceTextOverride?: string;
+  dependencyRecorder?: SchemaBuildDependencyRecorder;
 };
 
 export const attachRelatedToSchema = (
@@ -196,6 +198,7 @@ export const attachRelatedToSchema = (
     semanticFallback,
     parsedOverride,
     sourceTextOverride,
+    dependencyRecorder,
   } = options;
   const main = schema.entries[0];
 
@@ -218,11 +221,24 @@ export const attachRelatedToSchema = (
     config,
     parsedOverride,
     sourceTextOverride,
+    dependencyRecorder,
   });
+
+  const annotatedEntries = schema.entries.map((entry) =>
+    annotateEntryReferences(entry, context, true),
+  );
+  const annotatedRelated = related.map((entry) => annotateEntryReferences(entry, context));
+
+  for (const entry of annotatedEntries) {
+    dependencyRecorder?.recordEntry(entry, false);
+  }
+  for (const entry of annotatedRelated) {
+    dependencyRecorder?.recordEntry(entry, true);
+  }
 
   return {
     version: 1,
-    entries: schema.entries.map((entry) => annotateEntryReferences(entry, context)),
-    related: related.map((entry) => annotateEntryReferences(entry, context)),
+    entries: annotatedEntries,
+    related: annotatedRelated,
   };
 };

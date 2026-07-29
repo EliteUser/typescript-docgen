@@ -42,6 +42,16 @@ describe("architecture contracts", () => {
     expect(importsModule(source, "typescript")).toBe(false);
     expect(source).not.toContain("TypeScriptSemanticService");
     expect(source).not.toContain("SemanticPropertyResolver");
+    expect(source).not.toContain("new DocgenProject");
+    expect(source).not.toMatch(/import\s+\{[^}]*DocgenProject/);
+    expect(source).not.toContain("resolveConfig");
+  });
+
+  it("does not reconstruct resolved dependencies after schema construction", () => {
+    const source = readFileSync(resolve(docgenSrcDir, "schema", "schema-build.ts"), "utf-8");
+
+    expect(source).not.toContain("collectResolvedDocSchemaDependencyRecords");
+    expect(source).toContain("SchemaBuildDependencyRecorder");
   });
 
   it("keeps public package roots limited to documented exports", () => {

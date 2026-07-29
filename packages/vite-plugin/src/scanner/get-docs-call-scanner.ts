@@ -43,11 +43,6 @@ export type GetDocsCall = GetDocsGenericCall | GetDocsObjectCall | GetDocsBatchC
 export type GetDocsBinding = {
   localName: string;
 };
-export type InsertVirtualImportsOptions = {
-  code: string;
-  imports: string[];
-  program: Program;
-};
 type ExpandImportRangeOptions = {
   code: string;
   start: number;
@@ -99,10 +94,12 @@ export const findGetDocsBindings = (program: Program): GetDocsBinding[] => {
 export const findGetDocsOnlyImportRanges = (
   program: Program,
   code: string,
+  transformedCallStarts: ReadonlySet<number>,
 ): Array<{
   start: number;
   end: number;
 }> => {
+  const importsWithOtherUses = findImportsWithOtherUses(program, transformedCallStarts);
   const ranges: Array<{
     start: number;
     end: number;
@@ -112,6 +109,9 @@ export const findGetDocsOnlyImportRanges = (
       continue;
     }
     if (!isDocgenImportSource(stmt.source.value)) {
+      continue;
+    }
+    if (importsWithOtherUses.has(stmt.start)) {
       continue;
     }
     const specifiers = stmt.specifiers ?? [];
@@ -131,12 +131,44 @@ export const findGetDocsOnlyImportRanges = (
   }
   return ranges;
 };
-export const insertVirtualImports = (options: InsertVirtualImportsOptions): string => {
-  const { code, imports, program } = options;
-  const offset = findDirectivePrologueEnd(code, program);
-  const prefix = imports.join("\n");
-  const separator = code[offset] === "\n" || code[offset] === "\r" ? "" : "\n";
-  return `${code.slice(0, offset)}${prefix}${separator}${code.slice(offset)}`;
+
+const findImportsWithOtherUses = (
+  program: Program,
+  transformedCallStarts: ReadonlySet<number>,
+): Set<number> => {
+  const unsafeImports = new Set<number>();
+  const scopeTracker = new ScopeTracker({ preserveExitedScopes: true });
+  walk(program, {
+    scopeTracker,
+    enter() {},
+  });
+  scopeTracker.freeze();
+  walk(program, {
+    scopeTracker,
+    enter(node, parent) {
+      if (node.type !== "Identifier" || parent?.type === "ImportSpecifier") {
+        return;
+      }
+
+      const declaration = scopeTracker.getDeclaration(node.name);
+      if (!isDocgenGetDocsImport(declaration)) {
+        return;
+      }
+
+      const isTransformedCall =
+        parent?.type === "CallExpression" &&
+        parent.callee === node &&
+        transformedCallStarts.has(parent.start);
+      if (!isTransformedCall) {
+        unsafeImports.add(declaration.importNode.start);
+      }
+    },
+  });
+
+  return unsafeImports;
+};
+export const findVirtualImportInsertionOffset = (program: Program, code: string): number => {
+  return findDirectivePrologueEnd(code, program);
 };
 export const findGetDocsCalls = (program: Program, source: string): GetDocsCall[] => {
   const calls: GetDocsCall[] = [];

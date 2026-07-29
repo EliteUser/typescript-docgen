@@ -1,8 +1,11 @@
-import type { DocgenConfig } from "@synthfall/oxc-ts-docgen";
-
 import type { TransformOptions, TransformResult } from "./transform";
 
-import { transformGetDocs } from "./transform";
+import {
+  applyTransformPlan,
+  createVirtualBindingAllocator,
+  createVirtualModuleIndexAllocator,
+  planGetDocsTransform,
+} from "./transform";
 
 type VueScriptLang = "ts" | "tsx" | "js" | "jsx";
 
@@ -25,21 +28,6 @@ type VueScriptBlock = {
   lang: VueScriptLang;
 };
 
-type VueScriptReplacement = {
-  /**
-   * Start offset of the script source in the full SFC.
-   */
-  start: number;
-  /**
-   * End offset of the script source in the full SFC.
-   */
-  end: number;
-  /**
-   * Transformed script source.
-   */
-  code: string;
-};
-
 export type TransformVueSfcGetDocsOptions = {
   /**
    * Raw Vue SFC source text.
@@ -50,19 +38,15 @@ export type TransformVueSfcGetDocsOptions = {
    */
   id: string;
   /**
-   * Docgen config overrides for this transform.
-   */
-  config: Partial<DocgenConfig>;
-  /**
    * Internal transform services and behavior flags.
    */
-  options?: TransformOptions;
+  options: TransformOptions;
 };
 
 export const transformVueSfcGetDocs = (
   input: TransformVueSfcGetDocsOptions,
 ): TransformResult | null => {
-  const { code, id, config, options } = input;
+  const { code, id, options } = input;
   const blocks = findVueScriptBlocks(code);
   if (blocks.length === 0) {
     return null;
@@ -70,47 +54,39 @@ export const transformVueSfcGetDocs = (
 
   const deps: string[] = [];
   const virtualModules: string[] = [];
-  const replacements: VueScriptReplacement[] = [];
+  const edits: Array<{ start: number; end: number; content: string }> = [];
+  const allocateVirtualBinding = createVirtualBindingAllocator(code);
+  const allocateVirtualModuleIndex = createVirtualModuleIndexAllocator();
+  let hasPlan = false;
 
   for (const block of blocks) {
-    const result = transformGetDocs({
+    const plan = planGetDocsTransform({
       code: block.code,
       id,
       lang: block.lang,
-      config,
-      options,
+      options: { ...options, allocateVirtualBinding, allocateVirtualModuleIndex },
     });
-    if (!result) {
+    if (!plan) {
       continue;
     }
 
-    deps.push(...result.deps);
-    virtualModules.push(...result.virtualModules);
-    replacements.push({
-      start: block.start,
-      end: block.end,
-      code: result.code,
-    });
+    hasPlan = true;
+    deps.push(...plan.deps);
+    virtualModules.push(...plan.virtualModules);
+    edits.push(
+      ...plan.edits.map((edit) => ({
+        start: block.start + edit.start,
+        end: block.start + edit.end,
+        content: edit.content,
+      })),
+    );
   }
 
-  if (replacements.length === 0) {
+  if (!hasPlan) {
     return null;
   }
 
-  let transformed = code;
-  for (let index = replacements.length - 1; index >= 0; index--) {
-    const replacement = replacements[index];
-    transformed =
-      transformed.slice(0, replacement.start) +
-      replacement.code +
-      transformed.slice(replacement.end);
-  }
-
-  return {
-    code: transformed,
-    deps,
-    virtualModules,
-  };
+  return applyTransformPlan({ code, id, plan: { edits, deps, virtualModules } });
 };
 
 const findVueScriptBlocks = (code: string): VueScriptBlock[] => {

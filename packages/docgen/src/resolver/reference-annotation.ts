@@ -1,8 +1,10 @@
+import type { SchemaBuildDependencyRecorder } from "../graph/schema-build-dependency-recorder";
 import type { DocgenConfig } from "../public/config";
 import type { DocEntry, DocProperty, DocType, DocTypeReferenceTarget } from "../schema/doc-schema";
 import type { ParsedSource } from "./parser";
 import type { TypeResolver } from "./resolver";
 
+import { mapDocTypeChildren } from "../model/doc-type-traversal";
 import { normalizePath } from "../utils/path-utils";
 import { isIgnoredTypeName } from "./ignored-types";
 
@@ -16,6 +18,7 @@ export type ReferenceAnnotationContext = {
    */
   sourceTextOverride?: string;
   parsedCache: Map<string, ParsedSource | undefined>;
+  dependencyRecorder?: SchemaBuildDependencyRecorder;
 };
 
 type ReferenceDocType = Extract<
@@ -30,6 +33,7 @@ export type CreateReferenceAnnotationContextOptions = {
   resolver: TypeResolver;
   config: DocgenConfig;
   parsedOverride: ParsedSource | undefined;
+  dependencyRecorder?: SchemaBuildDependencyRecorder;
   /**
    * In-memory source text for semantic fallback against the root file.
    */
@@ -39,7 +43,8 @@ export type CreateReferenceAnnotationContextOptions = {
 export const createReferenceAnnotationContext = (
   options: CreateReferenceAnnotationContextOptions,
 ): ReferenceAnnotationContext => {
-  const { rootFile, resolver, config, parsedOverride, sourceTextOverride } = options;
+  const { rootFile, resolver, config, parsedOverride, sourceTextOverride, dependencyRecorder } =
+    options;
 
   return {
     rootFile: normalizePath(rootFile),
@@ -48,12 +53,14 @@ export const createReferenceAnnotationContext = (
     parsedOverride,
     sourceTextOverride,
     parsedCache: new Map(),
+    dependencyRecorder,
   };
 };
 
 export const annotateEntryReferences = (
   entry: DocEntry,
   context: ReferenceAnnotationContext,
+  recordResolverTraces = false,
 ): DocEntry => {
   const ownerFile = normalizePath(entry.source.filePath || context.rootFile);
 
@@ -62,16 +69,40 @@ export const annotateEntryReferences = (
     typeParameters: entry.typeParameters.map((param) => ({
       ...param,
       constraint: param.constraint
-        ? annotateDocTypeReferences({ type: param.constraint, sourceFiles: [ownerFile], context })
+        ? annotateDocTypeReferences({
+            type: param.constraint,
+            sourceFiles: [ownerFile],
+            context,
+            entryName: entry.name,
+            recordResolverTraces,
+          })
         : undefined,
       default: param.default
-        ? annotateDocTypeReferences({ type: param.default, sourceFiles: [ownerFile], context })
+        ? annotateDocTypeReferences({
+            type: param.default,
+            sourceFiles: [ownerFile],
+            context,
+            entryName: entry.name,
+            recordResolverTraces,
+          })
         : undefined,
     })),
     properties: entry.properties.map((property) =>
-      annotatePropertyReferences({ property, ownerFile, context }),
+      annotatePropertyReferences({
+        property,
+        ownerFile,
+        context,
+        entryName: entry.name,
+        recordResolverTraces,
+      }),
     ),
-    type: annotateDocTypeReferences({ type: entry.type, sourceFiles: [ownerFile], context }),
+    type: annotateDocTypeReferences({
+      type: entry.type,
+      sourceFiles: [ownerFile],
+      context,
+      entryName: entry.name,
+      recordResolverTraces,
+    }),
   };
 };
 
@@ -79,10 +110,12 @@ type AnnotatePropertyReferencesOptions = {
   property: DocProperty;
   ownerFile: string;
   context: ReferenceAnnotationContext;
+  entryName: string;
+  recordResolverTraces: boolean;
 };
 
 const annotatePropertyReferences = (options: AnnotatePropertyReferencesOptions): DocProperty => {
-  const { property, ownerFile, context } = options;
+  const { property, ownerFile, context, entryName, recordResolverTraces } = options;
   const sourceFile = normalizePath(property.source.filePath || ownerFile);
 
   return {
@@ -91,6 +124,8 @@ const annotatePropertyReferences = (options: AnnotatePropertyReferencesOptions):
       type: property.type,
       sourceFiles: uniqueFiles([sourceFile, ownerFile]),
       context,
+      entryName,
+      recordResolverTraces,
     }),
   };
 };
@@ -99,122 +134,71 @@ type AnnotateDocTypeReferencesOptions = {
   type: DocType;
   sourceFiles: string[];
   context: ReferenceAnnotationContext;
+  entryName: string;
+  recordResolverTraces: boolean;
 };
 
 const annotateDocTypeReferences = (options: AnnotateDocTypeReferencesOptions): DocType => {
-  const { type, sourceFiles, context } = options;
+  const { type, sourceFiles, context, entryName, recordResolverTraces } = options;
 
-  switch (type.kind) {
-    case "reference":
-      return annotateReference({ type, sourceFiles, context });
-    case "union":
-      return {
-        ...type,
-        members: type.members.map((member) =>
-          annotateDocTypeReferences({ type: member, sourceFiles, context }),
-        ),
-      };
-    case "intersection":
-      return {
-        ...type,
-        members: type.members.map((member) =>
-          annotateDocTypeReferences({ type: member, sourceFiles, context }),
-        ),
-      };
-    case "array":
-      return {
-        ...type,
-        elementType: annotateDocTypeReferences({ type: type.elementType, sourceFiles, context }),
-      };
-    case "tuple":
-      return {
-        ...type,
-        elements: type.elements.map((element) =>
-          annotateDocTypeReferences({ type: element, sourceFiles, context }),
-        ),
-      };
-    case "object":
-      return {
-        ...type,
-        properties: type.properties.map((property) =>
-          annotatePropertyReferences({
-            property,
-            ownerFile: sourceFiles[0] ?? context.rootFile,
-            context,
-          }),
-        ),
-      };
-    case "function":
-      return {
-        ...type,
-        parameters: type.parameters.map((param) => ({
-          ...param,
-          type: annotateDocTypeReferences({ type: param.type, sourceFiles, context }),
-        })),
-        returnType: annotateDocTypeReferences({ type: type.returnType, sourceFiles, context }),
-      };
-    case "mapped":
-      return {
-        ...type,
-        constraint: annotateDocTypeReferences({ type: type.constraint, sourceFiles, context }),
-        type: annotateDocTypeReferences({ type: type.type, sourceFiles, context }),
-      };
-    case "conditional":
-      return {
-        ...type,
-        checkType: annotateDocTypeReferences({ type: type.checkType, sourceFiles, context }),
-        extendsType: annotateDocTypeReferences({ type: type.extendsType, sourceFiles, context }),
-        trueType: annotateDocTypeReferences({ type: type.trueType, sourceFiles, context }),
-        falseType: annotateDocTypeReferences({ type: type.falseType, sourceFiles, context }),
-      };
-    case "indexedAccess":
-      return {
-        ...type,
-        objectType: annotateDocTypeReferences({ type: type.objectType, sourceFiles, context }),
-        indexType: annotateDocTypeReferences({ type: type.indexType, sourceFiles, context }),
-      };
-    case "templateLiteral":
-      return {
-        ...type,
-        spans: type.spans.map((span) =>
-          "type" in span
-            ? { type: annotateDocTypeReferences({ type: span.type, sourceFiles, context }) }
-            : span,
-        ),
-      };
-    case "keyof":
-      return {
-        ...type,
-        type: annotateDocTypeReferences({ type: type.type, sourceFiles, context }),
-      };
-    case "rest":
-      return {
-        ...type,
-        type: annotateDocTypeReferences({ type: type.type, sourceFiles, context }),
-      };
-    default:
-      return type;
+  if (type.kind === "object") {
+    return {
+      ...type,
+      properties: type.properties.map((property) =>
+        annotatePropertyReferences({
+          property,
+          ownerFile: sourceFiles[0] ?? context.rootFile,
+          context,
+          entryName,
+          recordResolverTraces,
+        }),
+      ),
+    };
   }
+
+  const annotatedChildren = mapDocTypeChildren(type, (child) =>
+    annotateDocTypeReferences({
+      type: child,
+      sourceFiles,
+      context,
+      entryName,
+      recordResolverTraces,
+    }),
+  );
+
+  return annotatedChildren.kind === "reference"
+    ? annotateReference({
+        type: annotatedChildren,
+        sourceFiles,
+        context,
+        entryName,
+        recordResolverTraces,
+      })
+    : annotatedChildren;
 };
 
 type AnnotateReferenceOptions = {
   type: ReferenceDocType;
   sourceFiles: string[];
   context: ReferenceAnnotationContext;
+  entryName: string;
+  recordResolverTraces: boolean;
 };
 
 const annotateReference = (options: AnnotateReferenceOptions): ReferenceDocType => {
-  const { type, sourceFiles, context } = options;
-  const typeArguments = type.typeArguments?.map((arg) =>
-    annotateDocTypeReferences({ type: arg, sourceFiles, context }),
-  );
+  const { type, sourceFiles, context, entryName, recordResolverTraces } = options;
   const target = isIgnoredTypeName({ config: context, name: type.name })
     ? undefined
-    : resolveReferenceTarget({ typeName: type.name, sourceFiles, context });
+    : resolveReferenceTarget({
+        typeName: type.name,
+        sourceFiles,
+        context,
+        entryName,
+        recordResolverTraces,
+      });
 
   return {
     ...type,
-    ...(typeArguments ? { typeArguments } : {}),
     ...(target ? { target } : {}),
   };
 };
@@ -223,12 +207,14 @@ type ResolveReferenceTargetOptions = {
   typeName: string;
   sourceFiles: string[];
   context: ReferenceAnnotationContext;
+  entryName: string;
+  recordResolverTraces: boolean;
 };
 
 const resolveReferenceTarget = (
   options: ResolveReferenceTargetOptions,
 ): DocTypeReferenceTarget | undefined => {
-  const { typeName, sourceFiles, context } = options;
+  const { typeName, sourceFiles, context, entryName, recordResolverTraces } = options;
 
   for (const filePath of uniqueFiles(sourceFiles)) {
     const parsed = getParsedForFile(filePath, context);
@@ -242,7 +228,32 @@ const resolveReferenceTarget = (
       fromParsed: parsed,
     });
     if (!resolved) {
+      if (recordResolverTraces) {
+        const referenceResolution = context.resolver.resolveTypeReference({
+          typeName,
+          fromFile: filePath,
+          fromParsed: parsed,
+        });
+        if (referenceResolution) {
+          context.dependencyRecorder?.recordResolvedType({
+            resolved: referenceResolution,
+            ownerFile: context.rootFile,
+            entryName,
+            referencedName: typeName,
+          });
+          return undefined;
+        }
+      }
       continue;
+    }
+
+    if (recordResolverTraces) {
+      context.dependencyRecorder?.recordResolvedType({
+        resolved,
+        ownerFile: context.rootFile,
+        entryName,
+        referencedName: typeName,
+      });
     }
 
     return {

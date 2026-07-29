@@ -1,14 +1,14 @@
 import type {
   DocSchema,
-  DocgenConfig,
   DocgenProjectBuildResult,
   DocgenProjectDiagnostic,
 } from "@synthfall/oxc-ts-docgen";
+import type { SourceMap } from "magic-string";
 
-import { DocgenProject, resolveConfig } from "@synthfall/oxc-ts-docgen";
+import MagicString from "magic-string";
 import { parseSync } from "oxc-parser";
 
-import type { TypeRegistry } from "../registry/type-registry";
+import type { TypeSourceImportResolver } from "../registry/type-source-resolver";
 import type { GetDocsStaticTarget } from "../scanner/get-docs-call-scanner";
 import type { VirtualModuleRequest } from "./transform-writer";
 
@@ -21,28 +21,49 @@ import {
   findGetDocsBindings,
   findGetDocsCalls,
   findGetDocsOnlyImportRanges,
-  insertVirtualImports,
+  findVirtualImportInsertionOffset,
 } from "../scanner/get-docs-call-scanner";
-import {
-  createInlineSchemaReplacement,
-  createVirtualSchemaReplacement,
-  removeRanges,
-  replaceRange,
-} from "./transform-writer";
+import { createInlineSchemaReplacement, createVirtualSchemaReplacement } from "./transform-writer";
 export type { VirtualModuleRequest } from "./transform-writer";
 export type TransformOutputMode = "inline" | "virtual";
 export type TransformResult = {
   code: string;
+  map: SourceMap;
   deps: string[];
   virtualModules: string[];
 };
+export type TransformEdit = {
+  start: number;
+  end: number;
+  content: string;
+};
+export type TransformPlan = {
+  edits: TransformEdit[];
+  deps: string[];
+  virtualModules: string[];
+};
+export type TransformCompiler = TypeSourceImportResolver & {
+  getDiagnostics: () => DocgenProjectDiagnostic[];
+  getSchemaBuildResult: (
+    typeName: string,
+    sourceFile: string,
+  ) => DocgenProjectBuildResult | undefined;
+  registerConsumer: (options: {
+    consumerModule: string;
+    typeName: string;
+    sourceFile: string;
+  }) => void;
+  registerConsumerModule: (consumerModule: string) => void;
+  registerFileDependency: (consumerModule: string, sourceFile: string) => void;
+};
 export type TransformOptions = {
-  project?: DocgenProject;
-  registry?: TypeRegistry;
+  compiler: TransformCompiler;
   failOnUnresolved?: boolean;
   onUnresolved?: (messages: string[]) => void;
   outputMode?: TransformOutputMode;
   createVirtualModuleId?: (request: VirtualModuleRequest) => string;
+  allocateVirtualBinding?: () => string;
+  allocateVirtualModuleIndex?: () => number;
 };
 export type TransformGetDocsOptions = {
   /**
@@ -58,13 +79,9 @@ export type TransformGetDocsOptions = {
    */
   lang?: "ts" | "tsx" | "js" | "jsx";
   /**
-   * Docgen config overrides for this transform.
-   */
-  config: Partial<DocgenConfig>;
-  /**
    * Internal transform services and behavior flags.
    */
-  options?: TransformOptions;
+  options: TransformOptions;
 };
 type SchemaRequest = {
   /**
@@ -142,10 +159,7 @@ type RecordUnresolvedTargetOptions = {
    * Unresolved target to record.
    */
   target: UnresolvedTarget;
-  /**
-   * Optional Vite registry used for HMR recovery.
-   */
-  registry: TypeRegistry | undefined;
+  compiler: TransformCompiler;
   /**
    * Module that owns the getDocs call.
    */
@@ -162,12 +176,11 @@ type RecordUnresolvedTargetOptions = {
 type ResolveStaticTargetOptions = {
   target: GetDocsStaticTarget;
   currentFile: string;
-  resolver: DocgenProject | TypeRegistry;
+  resolver: TypeSourceImportResolver;
 };
 type CompileSchemaOptions = {
   request: SchemaRequest;
-  registry: TypeRegistry | undefined;
-  standaloneProject: DocgenProject;
+  compiler: TransformCompiler;
   consumerModule: string;
   deps: string[];
   unresolved: string[];
@@ -180,6 +193,8 @@ type CreateSchemaReplacementOptions = {
   requestedTypeName: string;
   outputMode: TransformOutputMode | undefined;
   createVirtualModuleId: ((request: VirtualModuleRequest) => string) | undefined;
+  allocateVirtualBinding: () => string;
+  allocateVirtualModuleIndex: () => number;
   virtualImports: string[];
   virtualModules: string[];
 };
@@ -190,7 +205,12 @@ type BatchSchema = {
   resolvedTypeName: string;
 };
 export const transformGetDocs = (input: TransformGetDocsOptions): TransformResult | null => {
-  const { code, id, lang, config, options } = input;
+  const plan = planGetDocsTransform(input);
+  return plan ? applyTransformPlan({ code: input.code, id: input.id, plan }) : null;
+};
+
+export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformPlan | null => {
+  const { code, id, lang, options } = input;
   if (!code.includes("getDocs")) {
     return null;
   }
@@ -209,21 +229,20 @@ export const transformGetDocs = (input: TransformGetDocsOptions): TransformResul
   if (calls.length === 0) {
     return null;
   }
+  options.compiler.registerConsumerModule(id);
   const deps: string[] = [];
   const virtualModules: string[] = [];
   const virtualImports: string[] = [];
   const unresolved: string[] = [];
+  const edits: TransformEdit[] = [];
+  const transformedCallStarts = new Set<number>();
   let hasUnchangedWatchDeps = false;
-  let transformed = code;
-  const registry = options?.registry;
-  const standaloneProject =
-    options?.project ??
-    new DocgenProject({
-      config: resolveConfig(config),
-      buildMode: "indexOnly",
-    });
-  const sourceResolver = registry ?? standaloneProject;
-  const initialDiagnosticCount = sourceResolver.getDiagnostics().length;
+  const compiler = options.compiler;
+  const allocateVirtualBinding =
+    options.allocateVirtualBinding ?? createVirtualBindingAllocator(code);
+  const allocateVirtualModuleIndex =
+    options.allocateVirtualModuleIndex ?? createVirtualModuleIndexAllocator();
+  const initialDiagnosticCount = compiler.getDiagnostics().length;
   for (let i = calls.length - 1; i >= 0; i--) {
     const call = calls[i];
     if (call.kind === "batch") {
@@ -236,13 +255,13 @@ export const transformGetDocs = (input: TransformGetDocsOptions): TransformResul
         const targetResolution = resolveStaticTarget({
           target,
           currentFile: id,
-          resolver: sourceResolver,
+          resolver: compiler,
         });
         if (targetResolution.kind === "unresolved") {
           if (
             recordUnresolvedTarget({
               target: targetResolution.target,
-              registry,
+              compiler,
               consumerModule: id,
               deps,
               unresolved,
@@ -254,8 +273,7 @@ export const transformGetDocs = (input: TransformGetDocsOptions): TransformResul
         }
         const schema = compileSchema({
           request: targetResolution.request,
-          registry,
-          standaloneProject,
+          compiler,
           consumerModule: id,
           deps,
           unresolved,
@@ -281,10 +299,13 @@ export const transformGetDocs = (input: TransformGetDocsOptions): TransformResul
         consumerFile: id,
         outputMode: options?.outputMode,
         createVirtualModuleId: options?.createVirtualModuleId,
+        allocateVirtualBinding,
+        allocateVirtualModuleIndex,
         virtualImports,
         virtualModules,
       });
-      transformed = replaceRange({ code: transformed, range: call, replacement });
+      edits.push({ start: call.start, end: call.end, content: replacement });
+      transformedCallStarts.add(call.start);
       continue;
     }
 
@@ -294,13 +315,13 @@ export const transformGetDocs = (input: TransformGetDocsOptions): TransformResul
             call,
             program,
             currentFile: id,
-            resolver: sourceResolver,
+            resolver: compiler,
             unresolved,
           })
         : resolveObjectCall({
             call,
             currentFile: id,
-            resolver: sourceResolver,
+            resolver: compiler,
             unresolved,
           });
     if (!targetResolution) {
@@ -310,7 +331,7 @@ export const transformGetDocs = (input: TransformGetDocsOptions): TransformResul
       if (
         recordUnresolvedTarget({
           target: targetResolution.target,
-          registry,
+          compiler,
           consumerModule: id,
           deps,
           unresolved,
@@ -322,8 +343,7 @@ export const transformGetDocs = (input: TransformGetDocsOptions): TransformResul
     }
     const schema = compileSchema({
       request: targetResolution.request,
-      registry,
-      standaloneProject,
+      compiler,
       consumerModule: id,
       deps,
       unresolved,
@@ -342,15 +362,15 @@ export const transformGetDocs = (input: TransformGetDocsOptions): TransformResul
       requestedTypeName: targetResolution.request.requestedTypeName,
       outputMode: options?.outputMode,
       createVirtualModuleId: options?.createVirtualModuleId,
+      allocateVirtualBinding,
+      allocateVirtualModuleIndex,
       virtualImports,
       virtualModules,
     });
-    transformed = replaceRange({ code: transformed, range: call, replacement });
+    edits.push({ start: call.start, end: call.end, content: replacement });
+    transformedCallStarts.add(call.start);
   }
-  const diagnosticMessages = formatDiagnostics(
-    sourceResolver.getDiagnostics(),
-    initialDiagnosticCount,
-  );
+  const diagnosticMessages = formatDiagnostics(compiler.getDiagnostics(), initialDiagnosticCount);
   if (options?.failOnUnresolved && (unresolved.length > 0 || diagnosticMessages.length > 0)) {
     const messages = uniqueMessages([...unresolved, ...diagnosticMessages]);
     throw new Error(
@@ -363,23 +383,55 @@ export const transformGetDocs = (input: TransformGetDocsOptions): TransformResul
   if (unresolved.length > 0 || diagnosticMessages.length > 0) {
     options?.onUnresolved?.(uniqueMessages([...unresolved, ...diagnosticMessages]));
   }
-  if (transformed === code && !hasUnchangedWatchDeps) {
+  if (edits.length === 0 && !hasUnchangedWatchDeps) {
     return null;
   }
   if (unresolved.length === 0) {
-    const importRanges = findGetDocsOnlyImportRanges(program, transformed);
-    transformed = removeRanges(transformed, importRanges);
+    const importRanges = findGetDocsOnlyImportRanges(program, code, transformedCallStarts);
+    edits.push(...importRanges.map((range) => ({ ...range, content: "" })));
   }
   if (virtualImports.length > 0) {
-    transformed = insertVirtualImports({ code: transformed, imports: virtualImports, program });
+    const offset = findVirtualImportInsertionOffset(program, code);
+    const imports = virtualImports.join("\n");
+    const separator = code[offset] === "\n" || code[offset] === "\r" ? "" : "\n";
+    edits.push({ start: offset, end: offset, content: `${imports}${separator}` });
   }
-  return { code: transformed, deps, virtualModules };
+  return { edits, deps, virtualModules };
+};
+
+export const applyTransformPlan = (options: {
+  code: string;
+  id: string;
+  plan: TransformPlan;
+}): TransformResult => {
+  const { code, id, plan } = options;
+
+  const transformed = new MagicString(code);
+
+  for (const edit of plan.edits) {
+    if (edit.start === edit.end) {
+      transformed.appendLeft(edit.start, edit.content);
+    } else {
+      transformed.overwrite(edit.start, edit.end, edit.content);
+    }
+  }
+
+  return {
+    code: transformed.toString(),
+    map: transformed.generateMap({
+      source: id,
+      includeContent: true,
+      hires: "boundary",
+    }),
+    deps: plan.deps,
+    virtualModules: plan.virtualModules,
+  };
 };
 const resolveGenericCall = (options: {
   call: Extract<ReturnType<typeof findGetDocsCalls>[number], { kind: "generic" }>;
   program: ReturnType<typeof parseSync>["program"];
   currentFile: string;
-  resolver: DocgenProject | TypeRegistry;
+  resolver: TypeSourceImportResolver;
   unresolved: string[];
 }): TargetResolution | undefined => {
   const { call, program, currentFile, resolver, unresolved } = options;
@@ -445,7 +497,7 @@ const resolveGenericCall = (options: {
 const resolveObjectCall = (options: {
   call: Extract<ReturnType<typeof findGetDocsCalls>[number], { kind: "object" }>;
   currentFile: string;
-  resolver: DocgenProject | TypeRegistry;
+  resolver: TypeSourceImportResolver;
   unresolved: string[];
 }): TargetResolution | undefined => {
   const { call, currentFile, resolver, unresolved } = options;
@@ -492,63 +544,43 @@ const resolveStaticTarget = (options: ResolveStaticTargetOptions): TargetResolut
   };
 };
 const recordUnresolvedTarget = (options: RecordUnresolvedTargetOptions): boolean => {
-  const { target, registry, consumerModule, deps, unresolved } = options;
+  const { target, compiler, consumerModule, deps, unresolved } = options;
   deps.push(...target.deps);
-  if (registry) {
-    for (const dep of target.deps) {
-      registry.registerFileDependency(consumerModule, dep);
-    }
+  for (const dep of target.deps) {
+    compiler.registerFileDependency(consumerModule, dep);
   }
   unresolved.push(target.message);
   return target.watchOnUnchanged === true && target.deps.length > 0;
 };
 const compileSchema = (options: CompileSchemaOptions): DocSchema | undefined => {
-  const { request, registry, standaloneProject, consumerModule, deps, unresolved } = options;
+  const { request, compiler, consumerModule, deps, unresolved } = options;
   deps.push(...request.deps);
-  if (registry) {
-    for (const dep of request.deps) {
-      registry.registerFileDependency(consumerModule, dep);
-    }
+  for (const dep of request.deps) {
+    compiler.registerFileDependency(consumerModule, dep);
   }
-  if (registry) {
-    const result = registry.getSchemaBuildResult(request.resolvedTypeName, request.sourceFile);
-    if (!result?.schema) {
-      registry.registerConsumer({
-        consumerModule,
-        typeName: request.resolvedTypeName,
-        sourceFile: request.sourceFile,
-      });
-      unresolved.push(`${request.label} could not be resolved from ${request.sourceFile}`);
-      return undefined;
-    }
-    deps.push(...getBuildResultFileDependencies({ result, sourceFile: request.sourceFile }));
-    registry.registerConsumer({
+  const result = compiler.getSchemaBuildResult(request.resolvedTypeName, request.sourceFile);
+  if (!result?.schema) {
+    compiler.registerConsumer({
       consumerModule,
       typeName: request.resolvedTypeName,
       sourceFile: request.sourceFile,
     });
-    if (result.resolution?.fallbackReason === "semanticFallbackUnavailable") {
-      unresolved.push(
-        `${request.label} requires semantic fallback, but semantic fallback was unavailable for ${request.sourceFile}`,
-      );
-      return undefined;
-    }
-    return result.schema;
-  }
-  try {
-    const schema = standaloneProject.getSchema({
-      sourceFile: request.sourceFile,
-      typeName: request.resolvedTypeName,
-    });
-    if (!schema || schema.entries.length === 0) {
-      unresolved.push(`${request.label} could not be resolved from ${request.sourceFile}`);
-      return undefined;
-    }
-    return schema;
-  } catch {
-    unresolved.push(`${request.label} could not be generated from ${request.sourceFile}`);
+    unresolved.push(`${request.label} could not be resolved from ${request.sourceFile}`);
     return undefined;
   }
+  deps.push(...getBuildResultFileDependencies({ result, sourceFile: request.sourceFile }));
+  compiler.registerConsumer({
+    consumerModule,
+    typeName: request.resolvedTypeName,
+    sourceFile: request.sourceFile,
+  });
+  if (result.resolution?.fallbackReason === "semanticFallbackUnavailable") {
+    unresolved.push(
+      `${request.label} requires semantic fallback, but semantic fallback was unavailable for ${request.sourceFile}`,
+    );
+    return undefined;
+  }
+  return result.schema;
 };
 const getBuildResultFileDependencies = (options: BuildResultFileDependenciesOptions): string[] => {
   const { result, sourceFile } = options;
@@ -565,6 +597,8 @@ const createSchemaReplacement = (options: CreateSchemaReplacementOptions): strin
     requestedTypeName,
     outputMode,
     createVirtualModuleId,
+    allocateVirtualBinding,
+    allocateVirtualModuleIndex,
     virtualImports,
     virtualModules,
   } = options;
@@ -577,7 +611,8 @@ const createSchemaReplacement = (options: CreateSchemaReplacementOptions): strin
       sourceFile,
       typeName: resolvedTypeName,
       localTypeName: requestedTypeName,
-      index: virtualImports.length,
+      index: allocateVirtualModuleIndex(),
+      bindingName: allocateVirtualBinding(),
     },
     createVirtualModuleId,
   );
@@ -590,6 +625,8 @@ const createBatchReplacement = (options: {
   consumerFile: string;
   outputMode: TransformOutputMode | undefined;
   createVirtualModuleId: ((request: VirtualModuleRequest) => string) | undefined;
+  allocateVirtualBinding: () => string;
+  allocateVirtualModuleIndex: () => number;
   virtualImports: string[];
   virtualModules: string[];
 }): string => {
@@ -598,6 +635,8 @@ const createBatchReplacement = (options: {
     consumerFile,
     outputMode,
     createVirtualModuleId,
+    allocateVirtualBinding,
+    allocateVirtualModuleIndex,
     virtualImports,
     virtualModules,
   } = options;
@@ -616,7 +655,8 @@ const createBatchReplacement = (options: {
         sourceFile: item.sourceFile,
         typeName: item.resolvedTypeName,
         localTypeName: item.target.symbol,
-        index: virtualImports.length,
+        index: allocateVirtualModuleIndex(),
+        bindingName: allocateVirtualBinding(),
       },
       createVirtualModuleId,
     );
@@ -655,6 +695,23 @@ const inferLang = (fileName: string): "ts" | "tsx" | "js" | "jsx" => {
   }
 
   return "ts";
+};
+export const createVirtualBindingAllocator = (source: string): (() => string) => {
+  const identifiers = new Set(source.match(/[A-Za-z_$][\w$]*/g) ?? []);
+  let index = 0;
+
+  return () => {
+    let candidate = `__oxcTsDocgenSchema${index++}`;
+    while (identifiers.has(candidate)) {
+      candidate = `__oxcTsDocgenSchema${index++}`;
+    }
+    identifiers.add(candidate);
+    return candidate;
+  };
+};
+export const createVirtualModuleIndexAllocator = (): (() => number) => {
+  let index = 0;
+  return () => index++;
 };
 const formatDiagnostics = (
   diagnostics: DocgenProjectDiagnostic[],

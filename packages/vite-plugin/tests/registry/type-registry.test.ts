@@ -32,11 +32,6 @@ describe("TypeRegistry HMR invalidation", () => {
 
     expect(createConfigHash(firstConfig)).toBe(createConfigHash(equivalentConfig));
     expect(createConfigHash(firstConfig)).not.toBe(createConfigHash(changedConfig));
-
-    const registry = new TypeRegistry(firstConfig, { buildMode: "indexOnly" });
-    const key = registry.getSchemaCacheKey("ButtonProps", "src/button.ts");
-    expect(key).toContain(registry.getConfigHash());
-    expect(key).toContain("src/button.ts:ButtonProps");
   });
 
   it("can index startup declarations without eagerly building doc entries", () => {
@@ -213,14 +208,16 @@ describe("TypeRegistry HMR invalidation", () => {
     expect(registry.invalidateFile(typesFile).map(normalize)).toContain(normalize(consumerFile));
 
     let size = registry
-      .getEntry("ButtonProps", typesFile)
-      ?.properties.find((p) => p.name === "size");
+      .getSchema("ButtonProps", typesFile)
+      ?.entries[0].properties.find((p) => p.name === "size");
     expect(size?.defaultValue).toBeUndefined();
 
     writeFileSync(typesFile, source("@default m"));
     expect(registry.invalidateFile(typesFile).map(normalize)).toContain(normalize(consumerFile));
 
-    size = registry.getEntry("ButtonProps", typesFile)?.properties.find((p) => p.name === "size");
+    size = registry
+      .getSchema("ButtonProps", typesFile)
+      ?.entries[0].properties.find((p) => p.name === "size");
     expect(size?.defaultValue).toBe("m");
   });
 
@@ -641,8 +638,8 @@ describe("TypeRegistry HMR invalidation", () => {
     );
     registry.initialize(root);
 
-    expect(registry.getEntry("IncludedProps")).toBeDefined();
-    expect(registry.getEntry("ExcludedProps")).toBeUndefined();
+    expect(registry.getSchema("IncludedProps", includedFile)).toBeDefined();
+    expect(registry.getIndexedTypeCount()).toBe(1);
   });
 
   it("resets stale entries and consumers on repeated initialization", () => {
@@ -665,8 +662,8 @@ describe("TypeRegistry HMR invalidation", () => {
 
     registry.initialize(secondRoot);
 
-    expect(registry.getEntry("FirstProps")).toBeUndefined();
-    expect(registry.getEntry("SecondProps")).toBeDefined();
+    expect(registry.getIndexedTypeCount()).toBe(1);
+    expect(registry.getSchema("SecondProps", secondFile)).toBeDefined();
 
     writeFileSync(firstFile, "export interface FirstProps { label: string; changed: boolean }\n");
     expect(registry.invalidateFile(firstFile)).toEqual([]);
@@ -700,8 +697,7 @@ describe("TypeRegistry HMR invalidation", () => {
     const missingResult = transformGetDocs({
       code: consumerCode,
       id: consumerFile,
-      config: {},
-      options: { registry },
+      options: { compiler: registry },
     });
 
     expect(missingResult).toMatchObject({ code: consumerCode });
@@ -728,7 +724,7 @@ describe("TypeRegistry HMR invalidation", () => {
 
     unlinkSync(typesFile);
     expect(registry.invalidateFile(typesFile).map(normalize)).toContain(normalize(consumerFile));
-    expect(registry.getEntry("ButtonProps", typesFile)).toBeUndefined();
+    expect(registry.getSchema("ButtonProps", typesFile)).toBeUndefined();
 
     writeFileSync(typesFile, "export interface ButtonProps { label: string; restored: boolean }\n");
     expect(registry.invalidateFile(typesFile).map(normalize)).toContain(normalize(consumerFile));
@@ -759,8 +755,7 @@ describe("TypeRegistry HMR invalidation", () => {
       transformGetDocs({
         code: consumerCode,
         id: consumerFile,
-        config: {},
-        options: { registry },
+        options: { compiler: registry },
       }),
     ).not.toBeNull();
 
@@ -803,8 +798,7 @@ describe("TypeRegistry HMR invalidation", () => {
       transformGetDocs({
         code: consumerCode,
         id: consumerFile,
-        config: {},
-        options: { registry },
+        options: { compiler: registry },
       }),
     ).not.toBeNull();
 
@@ -857,8 +851,7 @@ describe("TypeRegistry HMR invalidation", () => {
       transformGetDocs({
         code: consumerCode,
         id: consumerFile,
-        config: {},
-        options: { registry },
+        options: { compiler: registry },
       }),
     ).not.toBeNull();
 

@@ -1,146 +1,100 @@
-import type { Dirent } from "node:fs";
-
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-const fsMock = vi.hoisted(() => ({
-  readdirSync: vi.fn(),
-}));
-
-vi.mock("node:fs", () => ({
-  readdirSync: fsMock.readdirSync,
-}));
+import { afterEach, describe, expect, it } from "vitest";
 
 import { resolveConfig } from "../../src/public/config";
 import { scanProjectFiles } from "../../src/resolver/project-file-scanner";
 import { normalizePath } from "../../src/utils/path-utils";
 
-const directoryEntry = (name: string): Dirent => {
-  return {
-    name,
-    isDirectory: () => true,
-    isFile: () => false,
-  } as Dirent;
-};
+const roots: string[] = [];
 
-const fileEntry = (name: string): Dirent => {
-  return {
-    name,
-    isDirectory: () => false,
-    isFile: () => true,
-  } as Dirent;
-};
+afterEach(() => {
+  for (const root of roots.splice(0)) {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
 
 describe("scanProjectFiles", () => {
-  beforeEach(() => {
-    fsMock.readdirSync.mockReset();
+  it("applies include and exclude patterns with exclusion precedence", () => {
+    const root = createRoot();
+    writeSource(root, "src/button.ts");
+    writeSource(root, "src/link.tsx");
+    writeSource(root, "src/generated/internal.ts");
+    writeSource(root, "dist/output.ts");
+    writeSource(root, "node_modules/pkg/index.ts");
+
+    const files = relativeFiles(
+      root,
+      scanProjectFiles(
+        root,
+        resolveConfig({
+          include: ["{src,dist}/**/*.{ts,tsx}"],
+          exclude: ["src/generated/**", "dist/**"],
+        }),
+      ),
+    );
+
+    expect(files).toEqual(["src/button.ts", "src/link.tsx"]);
   });
 
-  it("does not descend into excluded project directories", () => {
-    const root = normalizePath(join("C:/workspace", "app"));
-    const calls: string[] = [];
+  it("supports character classes and extglobs", () => {
+    const root = createRoot();
+    writeSource(root, "src/apple.ts");
+    writeSource(root, "src/button.tsx");
+    writeSource(root, "src/card.ts");
+    writeSource(root, "src/apple.js");
 
-    fsMock.readdirSync.mockImplementation((dirPath: string) => {
-      const normalized = normalizePath(dirPath);
-      calls.push(normalized);
+    const files = relativeFiles(
+      root,
+      scanProjectFiles(
+        root,
+        resolveConfig({
+          include: ["src/[ab]*.@(ts|tsx)"],
+          exclude: [],
+        }),
+      ),
+    );
 
-      if (normalized === root) {
-        return [directoryEntry("src"), directoryEntry("dist"), directoryEntry("node_modules")];
-      }
-
-      if (normalized === normalizePath(join(root, "src"))) {
-        return [fileEntry("button.ts"), directoryEntry("generated")];
-      }
-
-      if (
-        normalized === normalizePath(join(root, "dist")) ||
-        normalized === normalizePath(join(root, "node_modules")) ||
-        normalized === normalizePath(join(root, "src", "generated"))
-      ) {
-        return [fileEntry("should-not-be-read.ts")];
-      }
-
-      return [];
-    });
-
-    const config = resolveConfig({
-      exclude: ["dist/**", "src/generated/**", "**/node_modules/**"],
-    });
-
-    expect(scanProjectFiles(root, config).map(normalizePath)).toEqual([
-      normalizePath(join(root, "src", "button.ts")),
-    ]);
-    expect(calls).not.toContain(normalizePath(join(root, "dist")));
-    expect(calls).not.toContain(normalizePath(join(root, "node_modules")));
-    expect(calls).not.toContain(normalizePath(join(root, "src", "generated")));
+    expect(files).toEqual(["src/apple.ts", "src/button.tsx"]);
   });
 
-  it("does not descend into directories that cannot match include globs", () => {
-    const root = normalizePath(join("C:/workspace", "app"));
-    const calls: string[] = [];
+  it("treats an empty include list as all TypeScript sources and returns sorted paths", () => {
+    const root = createRoot();
+    writeSource(root, "zeta.ts");
+    writeSource(root, ".hidden/alpha.tsx");
+    writeSource(root, "src/types.d.ts");
 
-    fsMock.readdirSync.mockImplementation((dirPath: string) => {
-      const normalized = normalizePath(dirPath);
-      calls.push(normalized);
+    const files = relativeFiles(
+      root,
+      scanProjectFiles(root, resolveConfig({ include: [], exclude: [] })),
+    );
 
-      if (normalized === root) {
-        return [directoryEntry("src"), directoryEntry("docs"), directoryEntry("scripts")];
-      }
-
-      if (normalized === normalizePath(join(root, "src"))) {
-        return [directoryEntry("components")];
-      }
-
-      if (normalized === normalizePath(join(root, "src", "components"))) {
-        return [fileEntry("button.ts")];
-      }
-
-      if (
-        normalized === normalizePath(join(root, "docs")) ||
-        normalized === normalizePath(join(root, "scripts"))
-      ) {
-        return [fileEntry("should-not-be-read.ts")];
-      }
-
-      return [];
-    });
-
-    const config = resolveConfig({
-      include: ["src/**/*.ts"],
-      exclude: [],
-    });
-
-    expect(scanProjectFiles(root, config).map(normalizePath)).toEqual([
-      normalizePath(join(root, "src", "components", "button.ts")),
-    ]);
-    expect(calls).not.toContain(normalizePath(join(root, "docs")));
-    expect(calls).not.toContain(normalizePath(join(root, "scripts")));
+    expect(files).toEqual([".hidden/alpha.tsx", "zeta.ts"]);
   });
 
-  it("keeps include empty as include all during directory pruning", () => {
-    const root = normalizePath(join("C:/workspace", "app"));
+  it("reports a missing project root instead of returning a partial result", () => {
+    const missingRoot = join(tmpdir(), `oxc-docgen-missing-${Date.now()}`);
 
-    fsMock.readdirSync.mockImplementation((dirPath: string) => {
-      const normalized = normalizePath(dirPath);
-
-      if (normalized === root) {
-        return [directoryEntry("src")];
-      }
-
-      if (normalized === normalizePath(join(root, "src"))) {
-        return [fileEntry("button.ts")];
-      }
-
-      return [];
-    });
-
-    const config = resolveConfig({
-      include: [],
-      exclude: [],
-    });
-
-    expect(scanProjectFiles(root, config).map(normalizePath)).toEqual([
-      normalizePath(join(root, "src", "button.ts")),
-    ]);
+    expect(() => scanProjectFiles(missingRoot, resolveConfig())).toThrow(
+      `Failed to scan project files under "${normalizePath(missingRoot)}"`,
+    );
   });
 });
+
+const createRoot = (): string => {
+  const root = mkdtempSync(join(tmpdir(), "oxc-docgen-scan-"));
+  roots.push(root);
+  return root;
+};
+
+const writeSource = (root: string, relativePath: string): void => {
+  const filePath = join(root, relativePath);
+  mkdirSync(join(filePath, ".."), { recursive: true });
+  writeFileSync(filePath, "export interface Props {}\n");
+};
+
+const relativeFiles = (root: string, files: string[]): string[] => {
+  const normalizedRoot = normalizePath(root);
+  return files.map((file) => normalizePath(file).slice(normalizedRoot.length + 1));
+};

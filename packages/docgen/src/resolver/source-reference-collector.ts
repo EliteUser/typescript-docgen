@@ -1,5 +1,6 @@
 import type { DocEntry, DocProperty, DocType } from "../schema/doc-schema";
 
+import { visitDocTypeChildren } from "../model/doc-type-traversal";
 import { normalizePath } from "../utils/path-utils";
 
 export type ReferencedTypeRecord = {
@@ -42,72 +43,24 @@ type WalkDocTypeReferencesOptions = {
 const walkDocTypeReferences = (options: WalkDocTypeReferencesOptions): void => {
   const { type, sourceFiles, collector } = options;
 
-  switch (type.kind) {
-    case "reference":
-      addReferencedTypeRecord({ collector, name: type.name, sourceFiles });
-      for (const arg of type.typeArguments ?? []) {
-        walkDocTypeReferences({ type: arg, sourceFiles, collector });
-      }
-      break;
-    case "union":
-    case "intersection":
-      for (const member of type.members) {
-        walkDocTypeReferences({ type: member, sourceFiles, collector });
-      }
-      break;
-    case "array":
-      walkDocTypeReferences({ type: type.elementType, sourceFiles, collector });
-      break;
-    case "tuple":
-      for (const element of type.elements) {
-        walkDocTypeReferences({ type: element, sourceFiles, collector });
-      }
-      break;
-    case "object":
-      for (const property of type.properties) {
-        walkPropertyReferences({
-          property,
-          ownerFile: sourceFiles[0],
-          collector,
-        });
-      }
-      break;
-    case "function":
-      for (const param of type.parameters) {
-        walkDocTypeReferences({ type: param.type, sourceFiles, collector });
-      }
-      walkDocTypeReferences({ type: type.returnType, sourceFiles, collector });
-      break;
-    case "mapped":
-      walkDocTypeReferences({ type: type.constraint, sourceFiles, collector });
-      walkDocTypeReferences({ type: type.type, sourceFiles, collector });
-      break;
-    case "conditional":
-      walkDocTypeReferences({ type: type.checkType, sourceFiles, collector });
-      walkDocTypeReferences({ type: type.extendsType, sourceFiles, collector });
-      walkDocTypeReferences({ type: type.trueType, sourceFiles, collector });
-      walkDocTypeReferences({ type: type.falseType, sourceFiles, collector });
-      break;
-    case "indexedAccess":
-      walkDocTypeReferences({ type: type.objectType, sourceFiles, collector });
-      walkDocTypeReferences({ type: type.indexType, sourceFiles, collector });
-      break;
-    case "templateLiteral":
-      for (const span of type.spans) {
-        if ("type" in span) {
-          walkDocTypeReferences({ type: span.type, sourceFiles, collector });
-        }
-      }
-      break;
-    case "keyof":
-      walkDocTypeReferences({ type: type.type, sourceFiles, collector });
-      break;
-    case "rest":
-      walkDocTypeReferences({ type: type.type, sourceFiles, collector });
-      break;
-    default:
-      break;
+  if (type.kind === "reference") {
+    addReferencedTypeRecord({ collector, name: type.name, sourceFiles });
   }
+
+  if (type.kind === "object") {
+    for (const property of type.properties) {
+      walkPropertyReferences({
+        property,
+        ownerFile: sourceFiles[0],
+        collector,
+      });
+    }
+    return;
+  }
+
+  visitDocTypeChildren(type, (child) =>
+    walkDocTypeReferences({ type: child, sourceFiles, collector }),
+  );
 };
 
 type AddReferencedTypeRecordOptions = {

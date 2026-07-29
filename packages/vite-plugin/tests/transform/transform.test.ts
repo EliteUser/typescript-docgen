@@ -1,13 +1,24 @@
-import type { DocEntry, DocgenProjectBuildResult, DocSchema } from "@synthfall/oxc-ts-docgen";
+import type {
+  DocEntry,
+  DocgenConfig,
+  DocgenProjectBuildResult,
+  DocSchema,
+} from "@synthfall/oxc-ts-docgen";
 
 import { resolveConfig } from "@synthfall/oxc-ts-docgen";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { describe, it, expect } from "vitest";
 
 import { TypeRegistry } from "../../src/registry/type-registry";
-import { transformGetDocs } from "../../src/transform/transform";
+import {
+  transformGetDocs as transformGetDocsWithCompiler,
+  type TransformCompiler,
+  type TransformGetDocsOptions,
+  type TransformOptions,
+} from "../../src/transform/transform";
+import { transformVueSfcGetDocs } from "../../src/transform/vue-sfc-transform";
 
 const fixturesDir = resolve(
   __dirname,
@@ -20,6 +31,37 @@ const fixturesDir = resolve(
   "cross-file",
 );
 const pluginFixturesDir = resolve(__dirname, "..", "fixtures");
+
+type TestTransformOptions = Omit<TransformGetDocsOptions, "options"> & {
+  config?: Partial<DocgenConfig>;
+  options?: Omit<TransformOptions, "compiler"> & {
+    registry?: TransformCompiler;
+  };
+};
+
+const transformGetDocs = (input: TestTransformOptions) => {
+  const { config = {}, options, ...transformInput } = input;
+  const { registry, ...runtimeOptions } = options ?? {};
+  const ownedCompiler = registry
+    ? undefined
+    : new TypeRegistry(resolveConfig(config), { buildMode: "indexOnly" });
+  const compiler = registry ?? ownedCompiler;
+  if (ownedCompiler && existsSync(transformInput.id)) {
+    ownedCompiler.initialize(dirname(transformInput.id));
+  }
+
+  try {
+    return transformGetDocsWithCompiler({
+      ...transformInput,
+      options: {
+        ...runtimeOptions,
+        compiler,
+      },
+    });
+  } finally {
+    ownedCompiler?.dispose();
+  }
+};
 
 type BuildResultFixtureOptions = {
   /**
@@ -142,6 +184,33 @@ const docs = getDocs<BaseProps>()
     expect(parsed.entries).toHaveLength(1);
     expect(parsed.entries[0].name).toBe("BaseProps");
     expect(parsed.entries[0].properties.length).toBeGreaterThan(0);
+  });
+
+  it("preserves hostile documentation text in inline output", () => {
+    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-hostile-text-"));
+    const typesFile = resolve(root, "types.ts");
+    const consumerFile = resolve(root, "main.ts");
+    const hostile =
+      'quote " backtick ` interpolation ${value} </script> line\u2028separator\u2029end';
+    writeFileSync(
+      typesFile,
+      `export interface HostileProps {\n  /** ${hostile} */\n  label: string\n}\n`,
+    );
+    writeFileSync(consumerFile, "");
+
+    const code = `
+import { getDocs } from '@synthfall/oxc-ts-docgen'
+import type { HostileProps } from '${typesFile.replace(/\\/g, "/")}'
+
+export const docs = getDocs<HostileProps>()
+`;
+    const result = transformGetDocs({ code, id: consumerFile });
+    const jsonMatch = result?.code.match(/JSON\.parse\(("(?:[^"\\]|\\.)*")\)/);
+
+    expect(jsonMatch).not.toBeNull();
+    const parsed = JSON.parse(JSON.parse(jsonMatch![1]));
+    expect(parsed.entries[0].properties[0].description).toBe(hostile);
+    expect(() => new Function(`return JSON.parse(${jsonMatch![1]})`)()).not.toThrow();
   });
 
   it("transforms object getDocs options and produces valid JSON", () => {
@@ -339,6 +408,7 @@ const docs = getDocs({ path: './missing', symbol: 'MissingProps' })
       getSchemaBuildResult: () => buildResult,
       registerFileDependency: () => undefined,
       registerConsumer: () => undefined,
+      registerConsumerModule: () => undefined,
     } as unknown as TypeRegistry;
     const messages: string[] = [];
 
@@ -633,6 +703,116 @@ const docs = getDocs<BaseProps>()
     expect(result!.code).toContain("const docs = __oxcTsDocgenSchema0");
     expect(result!.code).not.toContain("JSON.parse(");
     expect(result!.code).not.toContain("getDocs<BaseProps>()");
+    expect(result!.map.mappings).not.toBe("");
+    expect(result!.map.sources).toEqual(["/test.tsx"]);
+    expect(result!.map.sourcesContent).toEqual([code]);
+  });
+
+  it("applies call and import edits in original coordinates", () => {
+    const typesFile = resolve(fixturesDir, "types.ts").replace(/\\/g, "/");
+    const code = `const docs = getDocs<BaseProps>()
+import { getDocs } from '@synthfall/oxc-ts-docgen'
+import type { BaseProps } from '${typesFile}'
+export const marker = 'unchanged'
+`;
+
+    const result = transformGetDocs({ code, id: "/call-before-import.ts" });
+
+    expect(result).not.toBeNull();
+    expect(result!.code).toContain(`import type { BaseProps } from '${typesFile}'`);
+    expect(result!.code).toContain("export const marker = 'unchanged'");
+    expect(result!.code).not.toContain("getDocs<BaseProps>()");
+    expect(result!.map.sourcesContent).toEqual([code]);
+
+    const jsonMatch = result!.code.match(/JSON\.parse\(("(?:[^"\\]|\\.)*")\)/);
+    expect(jsonMatch).not.toBeNull();
+    const parsed = JSON.parse(JSON.parse(jsonMatch![1]));
+    expect(parsed.entries[0].name).toBe("BaseProps");
+
+    const generatedMarker = positionOf(result!.code, "export const marker");
+    const originalMarker = positionOf(code, "export const marker");
+    expect(
+      originalPositionFor(result!.map.mappings, generatedMarker.line, generatedMarker.column),
+    ).toEqual(originalMarker);
+  });
+
+  it("retains a getDocs import when its binding is also used as a runtime value", () => {
+    const typesFile = resolve(fixturesDir, "types.ts").replace(/\\/g, "/");
+    const code = `import { getDocs } from '@synthfall/oxc-ts-docgen'
+import type { BaseProps } from '${typesFile}'
+export const compileDocs = getDocs
+export const docs = getDocs<BaseProps>()
+`;
+
+    const result = transformGetDocs({ code, id: "/runtime-binding.ts" });
+
+    expect(result!.code).toContain("import { getDocs } from '@synthfall/oxc-ts-docgen'");
+    expect(result!.code).toContain("export const compileDocs = getDocs");
+    expect(result!.code).not.toContain("getDocs<BaseProps>()");
+  });
+
+  it("allocates virtual bindings around pre-existing generated-name lookalikes", () => {
+    const typesFile = resolve(fixturesDir, "types.ts").replace(/\\/g, "/");
+    const code = `import { getDocs } from '@synthfall/oxc-ts-docgen'
+import type { BaseProps } from '${typesFile}'
+const __oxcTsDocgenSchema0 = 'occupied'
+const docs = getDocs<BaseProps>()
+`;
+
+    const result = transformGetDocs({
+      code,
+      id: "/binding-collision.ts",
+      options: { outputMode: "virtual" },
+    });
+
+    expect(result!.code).toContain("import __oxcTsDocgenSchema1 from");
+    expect(result!.code).toContain("const docs = __oxcTsDocgenSchema1");
+  });
+
+  it("plans both Vue script blocks with one source-wide binding allocator", () => {
+    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-dual-vue-"));
+    const typesFile = resolve(root, "types.ts");
+    const vueFile = resolve(root, "Docs.vue");
+    writeFileSync(
+      typesFile,
+      "export interface ButtonProps { label: string }\nexport interface LinkProps { href: string }\n",
+    );
+    const code = `<script lang="ts">
+import { getDocs } from '@synthfall/oxc-ts-docgen'
+import type { ButtonProps } from './types'
+export const buttonDocs = getDocs<ButtonProps>()
+</script>
+<script setup lang="ts">
+import { getDocs } from '@synthfall/oxc-ts-docgen'
+import type { LinkProps } from './types'
+const __oxcTsDocgenSchema0 = 'occupied'
+const linkDocs = getDocs<LinkProps>()
+</script>
+<template><div /></template>
+`;
+    const compiler = new TypeRegistry(resolveConfig(), { buildMode: "indexOnly" });
+
+    try {
+      const result = transformVueSfcGetDocs({
+        code,
+        id: vueFile,
+        options: { compiler, outputMode: "virtual" },
+      });
+
+      expect(result).not.toBeNull();
+      expect(result!.code).toContain("buttonDocs = __oxcTsDocgenSchema1");
+      expect(result!.code).toContain("linkDocs = __oxcTsDocgenSchema2");
+      expect(result!.virtualModules).toEqual([
+        "virtual:oxc-ts-docgen/schema/0",
+        "virtual:oxc-ts-docgen/schema/1",
+      ]);
+      expect(result!.code).toContain("<template><div /></template>");
+      expect(result!.map.mappings).not.toBe("");
+      expect(result!.map.sources).toEqual([vueFile.replace(/\\/g, "/")]);
+      expect(result!.map.sourcesContent).toEqual([code]);
+    } finally {
+      compiler.dispose();
+    }
   });
 
   it("compiles transitive related project types", () => {
@@ -1380,3 +1560,74 @@ const schema = getDocs<ButtonProps>()
     expect(messages.join("\n")).toMatch(/tsconfig-not-found.*missing\.tsconfig\.json/s);
   });
 });
+
+const BASE64_VLQ = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+const positionOf = (source: string, needle: string): { line: number; column: number } => {
+  const offset = source.indexOf(needle);
+  if (offset < 0) {
+    throw new Error(`Expected source to contain ${needle}`);
+  }
+  const before = source.slice(0, offset).split("\n");
+  return { line: before.length - 1, column: before.at(-1)?.length ?? 0 };
+};
+
+const originalPositionFor = (
+  mappings: string,
+  targetLine: number,
+  targetColumn: number,
+): { line: number; column: number } | undefined => {
+  let sourceIndex = 0;
+  let originalLine = 0;
+  let originalColumn = 0;
+  const lines = mappings.split(";");
+
+  for (let line = 0; line <= targetLine && line < lines.length; line++) {
+    let generatedColumn = 0;
+    let best: { line: number; column: number } | undefined;
+    for (const encodedSegment of lines[line].split(",")) {
+      if (!encodedSegment) {
+        continue;
+      }
+      const segment = decodeVlqSegment(encodedSegment);
+      generatedColumn += segment[0] ?? 0;
+      if (segment.length < 4) {
+        continue;
+      }
+      sourceIndex += segment[1] ?? 0;
+      originalLine += segment[2] ?? 0;
+      originalColumn += segment[3] ?? 0;
+      if (line === targetLine && sourceIndex === 0 && generatedColumn <= targetColumn) {
+        best = { line: originalLine, column: originalColumn };
+      }
+    }
+    if (line === targetLine) {
+      return best;
+    }
+  }
+
+  return undefined;
+};
+
+const decodeVlqSegment = (segment: string): number[] => {
+  const values: number[] = [];
+  let value = 0;
+  let shift = 0;
+
+  for (const char of segment) {
+    const digit = BASE64_VLQ.indexOf(char);
+    if (digit < 0) {
+      throw new Error(`Invalid source-map VLQ character: ${char}`);
+    }
+    value += (digit & 31) << shift;
+    if ((digit & 32) !== 0) {
+      shift += 5;
+      continue;
+    }
+    values.push((value & 1) === 1 ? -(value >> 1) : value >> 1);
+    value = 0;
+    shift = 0;
+  }
+
+  return values;
+};

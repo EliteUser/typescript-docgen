@@ -2,7 +2,7 @@ import type { DocgenConfig, DocgenProjectDiagnostic } from "@synthfall/oxc-ts-do
 import type { ModuleNode, Plugin } from "vite";
 
 import { resolveConfig } from "@synthfall/oxc-ts-docgen";
-import { basename, isAbsolute, resolve as resolvePath } from "node:path";
+import { isAbsolute, resolve as resolvePath } from "node:path";
 
 import type { TransformOptions } from "./transform/transform";
 
@@ -110,7 +110,7 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
       });
       const unresolvedMessages: string[] = [];
       const transformOptions: TransformOptions = {
-        registry: activeRegistry,
+        compiler: activeRegistry,
         failOnUnresolved: command === "build",
         onUnresolved: (messages: string[]) => unresolvedMessages.push(...messages),
         outputMode: options.outputMode ?? "inline",
@@ -129,13 +129,11 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
           ? transformVueSfcGetDocs({
               code,
               id,
-              config: options,
               options: transformOptions,
             })
           : transformGetDocs({
               code,
               id,
-              config: options,
               options: transformOptions,
             });
       if (unresolvedMessages.length > 0 && command === "serve") {
@@ -165,14 +163,12 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
       }
       return {
         code: result.code,
-        map: null,
+        map: result.map,
       };
     },
     handleHotUpdate(ctx) {
       const activeRegistry = getRegistry();
-      const affectedConsumers = isTsconfigFile(ctx.file)
-        ? activeRegistry.rebuild(rootDir)
-        : activeRegistry.invalidateFile(ctx.file);
+      const affectedConsumers = activeRegistry.invalidateFile(ctx.file);
       if (affectedConsumers.length === 0) {
         return;
       }
@@ -240,10 +236,6 @@ const formatDocgenDiagnostic = (diagnostic: DocgenProjectDiagnostic): string => 
     diagnostic.cause ? `cause: ${diagnostic.cause}` : undefined,
   ].filter(Boolean);
   return details.join(" ");
-};
-const isTsconfigFile = (filePath: string): boolean => {
-  const name = basename(filePath);
-  return name === "tsconfig.json" || (name.startsWith("tsconfig.") && name.endsWith(".json"));
 };
 const resolvePluginOptions = (
   options: DocgenPluginOptions,

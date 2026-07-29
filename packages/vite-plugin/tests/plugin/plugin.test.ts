@@ -1,11 +1,12 @@
 import type { AddressInfo } from "node:net";
 import type { ModuleNode, Plugin } from "vite";
 
+import vue from "@vitejs/plugin-vue";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createServer } from "vite";
+import { build, createServer } from "vite";
 import { describe, expect, it } from "vitest";
 
 import { docgenPlugin } from "../../src/plugin";
@@ -251,7 +252,9 @@ const docs = getDocs<ButtonProps>()
       consumerFile,
     );
 
-    expect(transformed).toMatchObject({ map: null });
+    expect(transformed).toMatchObject({
+      map: { sources: [normalize(consumerFile)], sourcesContent: [consumerCode] },
+    });
     const transformedCode =
       typeof transformed === "object" &&
       transformed &&
@@ -264,6 +267,66 @@ const docs = getDocs<ButtonProps>()
     expect(transformedCode).toContain("JSON.parse(");
     expect(transformedCode).not.toContain("getDocs<ButtonProps>");
     expect(watchedFiles).toContain(normalize(typesFile));
+  });
+
+  it("builds both Vue script blocks through the production Vite and Vue pipeline", async () => {
+    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-plugin-dual-vue-build-"));
+    const srcDir = join(root, "src");
+    mkdirSync(srcDir, { recursive: true });
+    writeFileSync(
+      join(srcDir, "types.ts"),
+      [
+        "export interface ButtonProps { label: string }",
+        "export interface LinkProps { href: string }",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(srcDir, "App.vue"),
+      `<script lang="ts">
+import { getDocs } from '@synthfall/oxc-ts-docgen'
+import type { ButtonProps } from './types'
+const buttonDocs = getDocs<ButtonProps>()
+console.log(buttonDocs)
+</script>
+<script setup lang="ts">
+import { getDocs } from '@synthfall/oxc-ts-docgen'
+import type { LinkProps } from './types'
+const linkDocs = getDocs<LinkProps>()
+console.log(linkDocs)
+</script>
+<template><main>dual block</main></template>
+`,
+    );
+    writeFileSync(
+      join(srcDir, "main.ts"),
+      "import { createApp } from 'vue'\nimport App from './App.vue'\ncreateApp(App).mount('#app')\n",
+    );
+    writeFileSync(
+      join(root, "index.html"),
+      '<!doctype html><div id="app"></div><script type="module" src="/src/main.ts"></script>\n',
+    );
+
+    await build({
+      root,
+      logLevel: "silent",
+      plugins: [docgenPlugin(), vue()],
+      resolve: {
+        alias: {
+          vue: join(__dirname, "../../../..", "node_modules/vue/dist/vue.runtime.esm-bundler.js"),
+        },
+      },
+      build: { minify: false },
+    });
+
+    const output = readdirSync(join(root, "dist", "assets"))
+      .filter((fileName) => fileName.endsWith(".js"))
+      .map((fileName) => readFileSync(join(root, "dist", "assets", fileName), "utf-8"))
+      .join("\n");
+    expect(output).toContain("ButtonProps");
+    expect(output).toContain("LinkProps");
+    expect(output).toContain("label");
+    expect(output).toContain("href");
+    expect(output).not.toContain("getDocs(");
   });
 
   it("throws a clear build-mode error for malformed scanned source files", () => {
@@ -315,7 +378,10 @@ const docs = getDocs<ButtonProps>()
       consumerFile,
     );
 
-    expect(transformed).toMatchObject({ code: consumerCode, map: null });
+    expect(transformed).toMatchObject({
+      code: consumerCode,
+      map: { sources: [normalize(consumerFile)], sourcesContent: [consumerCode] },
+    });
     expect(warnings.join("\n")).toMatch(/source-parse-failed.*button\.ts/s);
   });
 
@@ -363,7 +429,10 @@ const docs = getDocs<ButtonProps>()
     expect(await getHook(plugin, "handleHotUpdate")(hotContext)).toContain(consumerModule);
     expect(
       await getHook(plugin, "transform").call({ warn() {} } as never, consumerCode, consumerFile),
-    ).toMatchObject({ code: consumerCode, map: null });
+    ).toMatchObject({
+      code: consumerCode,
+      map: { sources: [normalize(consumerFile)], sourcesContent: [consumerCode] },
+    });
 
     writeFileSync(typesFile, "export interface ButtonProps { label: string; restored: boolean }\n");
     expect(await getHook(plugin, "handleHotUpdate")(hotContext)).toContain(consumerModule);
@@ -623,6 +692,58 @@ const docs = getDocs<ButtonProps>()
     expect(invalidated).toContain(consumerModule);
   });
 
+  it("invalidates unresolved consumers when a missing tsconfig becomes valid", async () => {
+    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-plugin-tsconfig-recovery-"));
+    const srcDir = join(root, "src");
+    const sharedDir = join(srcDir, "shared");
+    mkdirSync(sharedDir, { recursive: true });
+    const tsconfigFile = join(root, "tsconfig.json");
+    const consumerFile = join(srcDir, "main.tsx");
+    const consumerCode = `
+      import { getDocs } from '@synthfall/oxc-ts-docgen'
+      import type { ButtonProps } from '@shared/button'
+
+      export const docs = getDocs<ButtonProps>()
+    `;
+    writeFileSync(consumerFile, consumerCode);
+
+    const plugin = docgenPlugin({ tsconfig: "./tsconfig.json" });
+    getHook(plugin, "configResolved")({ root, command: "serve" } as never);
+    getHook(plugin, "buildStart").call({ warn() {} } as never, {} as never);
+    expect(
+      await getHook(plugin, "transform").call({ warn() {} } as never, consumerCode, consumerFile),
+    ).toBeNull();
+
+    writeFileSync(join(sharedDir, "button.ts"), "export interface ButtonProps { label: string }\n");
+    writeFileSync(
+      tsconfigFile,
+      JSON.stringify({
+        compilerOptions: { baseUrl: ".", paths: { "@shared/*": ["src/shared/*"] } },
+      }),
+    );
+
+    const normalizedConsumerFile = normalize(consumerFile);
+    const consumerModule = { id: normalizedConsumerFile } as ModuleNode;
+    const returned = await getHook(
+      plugin,
+      "handleHotUpdate",
+    )({
+      file: tsconfigFile,
+      timestamp: Date.now(),
+      modules: [],
+      read: () => "",
+      server: {
+        moduleGraph: {
+          getModuleById: (id: string) =>
+            id === normalizedConsumerFile ? consumerModule : undefined,
+          invalidateModule() {},
+        },
+      },
+    } as never);
+
+    expect(returned).toContain(consumerModule);
+  });
+
   it("resolves explicit relative tsconfig paths from the Vite root", async () => {
     const root = mkdtempSync(join(tmpdir(), "oxc-docgen-plugin-root-tsconfig-"));
     const sharedDir = join(root, "src", "shared");
@@ -717,6 +838,44 @@ const docs = getDocs<ButtonProps>()
 
     const loaded = await getHook(plugin, "load").call({} as never, resolvedId as string);
     expect(loaded).toContain("Virtual module label");
+  });
+
+  it("preserves hostile documentation text in virtual module output", async () => {
+    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-plugin-virtual-hostile-"));
+    const typesFile = join(root, "hostile.ts");
+    const consumerFile = join(root, "main.tsx");
+    const normalizedTypesFile = normalize(typesFile);
+    const hostile =
+      'quote " backtick ` interpolation ${value} </script> line\u2028separator\u2029end';
+
+    writeFileSync(
+      typesFile,
+      `export interface HostileProps {\n  /** ${hostile} */\n  label: string\n}\n`,
+    );
+    const consumerCode = `
+      import { getDocs } from '@synthfall/oxc-ts-docgen'
+      import type { HostileProps } from '${normalizedTypesFile}'
+      export const docs = getDocs<HostileProps>()
+    `;
+
+    const plugin = docgenPlugin({ outputMode: "virtual" });
+    getHook(plugin, "configResolved")({ root } as never);
+    getHook(plugin, "buildStart").call({} as never, {} as never);
+    const transformed = await getHook(plugin, "transform").call(
+      {} as never,
+      consumerCode,
+      consumerFile,
+    );
+    const moduleId = (transformed as { code: string }).code.match(/from "([^"]+)"/)?.[1];
+    const loaded = await getHook(plugin, "load").call({} as never, `\0${moduleId}`);
+    const jsonMatch = (loaded as string).match(/JSON\.parse\(("(?:[^"\\]|\\.)*")\)/);
+
+    expect(jsonMatch).not.toBeNull();
+    const schema = JSON.parse(JSON.parse(jsonMatch![1]));
+    expect(schema.entries[0].properties[0].description).toBe(hostile);
+    expect(
+      () => new Function((loaded as string).replace("export default", "return")),
+    ).not.toThrow();
   });
 
   it("changes virtual schema module ids when schema-affecting plugin options change", async () => {

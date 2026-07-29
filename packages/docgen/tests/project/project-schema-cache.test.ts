@@ -168,16 +168,179 @@ describe("ProjectSchemaCache", () => {
     project.initialize(root);
 
     const oldKey = project.getTypeKey({ filePath: typesFile, typeName: "OldProps" });
-    expect(project.ensureSchema(oldKey)?.schema?.entries[0].name).toBe("OldProps");
+    expect(
+      project.getSchemaBuildResult({ sourceFile: typesFile, typeName: "OldProps" })?.schema
+        ?.entries[0].name,
+    ).toBe("OldProps");
 
     writeFileSync(typesFile, "export interface NewProps { label: string }\n");
-    project.invalidateFile(typesFile);
-    project.processFile(typesFile);
+    const refresh = project.refreshFile(typesFile);
 
     const newKey = project.getTypeKey({ filePath: typesFile, typeName: "NewProps" });
 
-    expect(project.hasCacheEntry(oldKey)).toBe(false);
-    expect(project.ensureSchema(oldKey)).toBeUndefined();
-    expect(project.ensureSchema(newKey)?.schema?.entries[0].name).toBe("NewProps");
+    expect(refresh.removedKeys).toEqual([oldKey]);
+    expect(refresh.affectedKeys).toEqual([newKey, oldKey].sort());
+    expect(
+      project.getSchemaBuildResult({ sourceFile: typesFile, typeName: "OldProps" }),
+    ).toBeUndefined();
+    expect(
+      project.getSchemaBuildResult({ sourceFile: typesFile, typeName: "NewProps" })?.schema
+        ?.entries[0].name,
+    ).toBe("NewProps");
+  });
+
+  it("atomically rebuilds schemas affected through source dependencies", () => {
+    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-project-refresh-deps-"));
+    const baseFile = join(root, "base.ts");
+    const buttonFile = join(root, "button.ts");
+    writeFileSync(baseFile, "export interface BaseProps { base: string }\n");
+    writeFileSync(
+      buttonFile,
+      "import type { BaseProps } from './base'\nexport interface ButtonProps extends BaseProps { label: string }\n",
+    );
+    const project = new DocgenProject({
+      config: resolveConfig(),
+      buildMode: "indexOnly",
+    });
+    project.initialize(root);
+    const buttonKey = project.getTypeKey({ filePath: buttonFile, typeName: "ButtonProps" });
+    expect(
+      project
+        .getSchemaBuildResult({ sourceFile: buttonFile, typeName: "ButtonProps" })
+        ?.schema?.entries[0].properties.map((prop) => prop.name),
+    ).toEqual(["base", "label"]);
+
+    writeFileSync(baseFile, "export interface BaseProps { base: string; added: boolean }\n");
+    const refresh = project.refreshFile(baseFile);
+
+    expect(refresh.kind).toBe("source");
+    expect(refresh.affectedKeys).toContain(buttonKey);
+    expect(
+      project
+        .getSchemaBuildResult({ sourceFile: buttonFile, typeName: "ButtonProps" })
+        ?.schema?.entries[0].properties.map((prop) => prop.name),
+    ).toEqual(["base", "added", "label"]);
+  });
+
+  it("rebuilds dependent schemas when a removed referenced type is restored", () => {
+    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-project-restore-dependency-"));
+    const baseFile = join(root, "base.ts");
+    const buttonFile = join(root, "button.ts");
+    writeFileSync(baseFile, "export interface BaseProps { base: string }\n");
+    writeFileSync(
+      buttonFile,
+      "import type { BaseProps } from './base'\nexport interface ButtonProps extends BaseProps { label: string }\n",
+    );
+    const project = new DocgenProject({
+      config: resolveConfig(),
+      buildMode: "indexOnly",
+    });
+    project.initialize(root);
+    const buttonKey = project.getTypeKey({ filePath: buttonFile, typeName: "ButtonProps" });
+    project.getSchemaBuildResult({ sourceFile: buttonFile, typeName: "ButtonProps" });
+
+    unlinkSync(baseFile);
+    expect(project.refreshFile(baseFile).affectedKeys).toContain(buttonKey);
+
+    writeFileSync(baseFile, "export interface BaseProps { restored: boolean }\n");
+    const restored = project.refreshFile(baseFile);
+
+    expect(restored.affectedKeys).toContain(buttonKey);
+    expect(
+      project
+        .getSchemaBuildResult({ sourceFile: buttonFile, typeName: "ButtonProps" })
+        ?.schema?.entries[0].properties.map((property) => property.name),
+    ).toEqual(["restored", "label"]);
+  });
+
+  it("recovers dependents when a declaration-free barrel file is restored", () => {
+    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-project-restore-barrel-"));
+    const baseFile = join(root, "base.ts");
+    const barrelFile = join(root, "index.ts");
+    const buttonFile = join(root, "button.ts");
+    writeFileSync(baseFile, "export interface BaseProps { base: string }\n");
+    writeFileSync(barrelFile, "export type { BaseProps } from './base'\n");
+    writeFileSync(
+      buttonFile,
+      "import type { BaseProps } from './index'\nexport interface ButtonProps extends BaseProps { label: string }\n",
+    );
+    const project = new DocgenProject({
+      config: resolveConfig(),
+      buildMode: "indexOnly",
+    });
+    project.initialize(root);
+    const buttonKey = project.getTypeKey({ filePath: buttonFile, typeName: "ButtonProps" });
+    project.getSchemaBuildResult({ sourceFile: buttonFile, typeName: "ButtonProps" });
+
+    unlinkSync(barrelFile);
+    expect(project.refreshFile(barrelFile).affectedKeys).toContain(buttonKey);
+
+    writeFileSync(barrelFile, "export type { BaseProps } from './base'\n");
+    expect(project.refreshFile(barrelFile).affectedKeys).toContain(buttonKey);
+  });
+
+  it("tracks custom and extended tsconfig files for atomic project refresh", () => {
+    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-project-refresh-config-"));
+    const baseConfig = join(root, "base.json");
+    const customConfig = join(root, "custom.tsconfig.json");
+    const typesFile = join(root, "types.ts");
+    writeFileSync(baseConfig, JSON.stringify({ compilerOptions: { strict: true } }));
+    writeFileSync(customConfig, JSON.stringify({ extends: "./base.json", include: ["*.ts"] }));
+    writeFileSync(typesFile, "export interface Props { label: string }\n");
+    const project = new DocgenProject({
+      config: resolveConfig({ tsconfig: customConfig }),
+      buildMode: "indexOnly",
+    });
+    project.initialize(root);
+    const initial = project.getSchemaBuildResult({ sourceFile: typesFile, typeName: "Props" });
+    const key = project.getTypeKey({ filePath: typesFile, typeName: "Props" });
+
+    expect(initial?.dependencyRecords).toContainEqual({
+      kind: "projectConfig",
+      filePath: customConfig.replace(/\\/g, "/"),
+    });
+    expect(initial?.dependencyRecords).toContainEqual({
+      kind: "projectConfig",
+      filePath: baseConfig.replace(/\\/g, "/"),
+    });
+    const unrelatedConfig = join(root, "tsconfig.json");
+    writeFileSync(unrelatedConfig, JSON.stringify({ compilerOptions: { strict: false } }));
+    expect(project.refreshFile(unrelatedConfig).kind).toBe("source");
+    expect(project.getDiagnostics()).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: expect.stringMatching(/^source-/),
+          filePath: unrelatedConfig.replace(/\\/g, "/"),
+        }),
+      ]),
+    );
+
+    writeFileSync(baseConfig, JSON.stringify({ compilerOptions: { strict: false } }));
+    const refresh = project.refreshFile(baseConfig);
+
+    expect(refresh.kind).toBe("config");
+    expect(refresh.affectedKeys).toContain(key);
+    expect(refresh.buildResults.some((result) => result.key === key)).toBe(true);
+  });
+
+  it("does not discard a built schema when another requested type is absent", () => {
+    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-project-missing-lookup-"));
+    const typesFile = join(root, "types.ts");
+    writeFileSync(typesFile, "export interface Props { label: string }\n");
+    const project = new DocgenProject({
+      config: resolveConfig(),
+      buildMode: "indexOnly",
+    });
+    project.initialize(root);
+
+    expect(
+      project.getSchemaBuildResult({ sourceFile: typesFile, typeName: "Props" })?.rebuilt,
+    ).toBe(true);
+    expect(
+      project.getSchemaBuildResult({ sourceFile: typesFile, typeName: "MissingProps" }),
+    ).toBeUndefined();
+    expect(
+      project.getSchemaBuildResult({ sourceFile: typesFile, typeName: "Props" })?.rebuilt,
+    ).toBe(false);
   });
 });

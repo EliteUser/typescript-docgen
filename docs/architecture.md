@@ -7,8 +7,8 @@ JSON for custom documentation UIs.
 flowchart LR
   source["Vite source\ngetDocs target"]
   scanner["OXC scanner\nbinding + calls"]
-  registry["TypeRegistry\nconsumer + dependency state"]
-  project["DocgenProject\nindex + cache facade"]
+  registry["TypeRegistry\nVite consumer state"]
+  project["DocgenProject\nindex + cache + dependency state"]
   resolver["TypeResolver\nparser + module resolver"]
   static["Static builders\nOXC property extraction"]
   semantic["TypeScript semantic fallback\npersistent service"]
@@ -72,10 +72,8 @@ Vite plugin:
 - `packages/vite-plugin/src/scanner`: `getDocs()` call scanner.
 - `packages/vite-plugin/src/transform`: module transform, writer, Vue SFC
   transform.
-- `packages/vite-plugin/src/registry`: `TypeRegistry`, dependency collector,
-  source resolver.
-- `packages/vite-plugin/src/graph`, `utils`: consumer/dependency graph and path
-  helpers.
+- `packages/vite-plugin/src/registry`: `TypeRegistry` and source resolver.
+- `packages/vite-plugin/src/graph`, `utils`: consumer graph and path helpers.
 
 Tests mirror the source domains under `packages/*/tests/{public,resolver,...}`.
 
@@ -90,11 +88,12 @@ Tests mirror the source domains under `packages/*/tests/{public,resolver,...}`.
    bindings.
 6. Generic targets resolve local or imported named types; imported, object, and
    batch targets resolve exported TypeScript module symbols.
-7. The registry asks core for a schema and records dependency/consumer edges.
+7. Core records schema dependencies; the registry only records Vite consumer
+   relationships.
 8. The transform emits inline `JSON.parse(...)` output or a virtual schema
    module import.
-9. HMR invalidates consumers and virtual modules from explicit dependency
-   records.
+9. HMR calls `DocgenProject.refreshFile()`, then invalidates consumers and
+   virtual modules for the affected schema keys returned by core.
 
 Unresolved but recoverable dev calls are left in place with watch dependencies.
 Build mode fails so incomplete schemas are not shipped.
@@ -160,9 +159,10 @@ published packages are fixed together so the schema/runtime and Vite adapter
 versions stay aligned.
 
 Development changes add a changeset with `pnpm changeset`. The unified `CI`
-workflow runs lint, typecheck, tests, and release artifact checks for pull
-requests and non-`master` branches. Pushes to `master` open a version PR or
-publish packages after the version PR is merged. `pnpm release:publish` builds,
+workflow runs verification, dependency security, fixed performance budgets,
+release artifact checks, and the Node 22.12/Vite 7–8 compatibility matrix for
+pull requests and every branch push. Pushes to `master` open a version PR or
+publish packages only after those jobs pass. `pnpm release:publish` builds,
 verifies publishable artifacts, and publishes with npm provenance; it does not
 repeat the code-quality pipeline.
 
@@ -175,6 +175,10 @@ pnpm test
 pnpm typecheck
 pnpm lint
 pnpm format
+pnpm format:check
+pnpm security:check
+pnpm perf:check
+pnpm bench
 pnpm build
 pnpm release:check
 pnpm changeset
@@ -209,6 +213,8 @@ Broader release confidence:
 pnpm test
 pnpm typecheck
 pnpm lint
+pnpm security:check
+pnpm perf:check
 pnpm build
 pnpm release:check
 ```

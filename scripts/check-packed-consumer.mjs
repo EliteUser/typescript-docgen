@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 
 const pnpmPath = process.env.npm_execpath;
+const HOSTILE_DESCRIPTION =
+  'quote " backtick ` interpolation ${value} </script> line\u2028separator\u2029end';
 const pnpmExecutable = pnpmPath
   ? /\.[cm]?js$/u.test(pnpmPath)
     ? {
@@ -31,7 +33,7 @@ const pnpmExecutable = pnpmPath
       };
 
 export const checkPackedConsumer = (options) => {
-  const { packageDirs, workspaceRoot } = options;
+  const { packageDirs, workspaceRoot, viteVersion } = options;
   const consumerDir = mkdtempSync(join(tmpdir(), "oxc-ts-docgen-release-"));
   const packsDir = join(consumerDir, "packs");
 
@@ -56,6 +58,7 @@ export const checkPackedConsumer = (options) => {
       consumerDir,
       manifests,
       tarballs,
+      viteVersion,
     });
     runPnpm(
       ["install", "--prefer-offline", "--frozen-lockfile=false", "--ignore-scripts"],
@@ -135,7 +138,7 @@ const readTarString = (value) => {
 };
 
 const writePackedConsumerFiles = (options) => {
-  const { consumerDir, manifests, tarballs } = options;
+  const { consumerDir, manifests, tarballs, viteVersion } = options;
   const coreTarball = tarballs.get("@synthfall/oxc-ts-docgen");
   const viteTarball = tarballs.get("@synthfall/oxc-ts-docgen-vite");
   const coreManifest = manifests.get("@synthfall/oxc-ts-docgen");
@@ -157,7 +160,7 @@ const writePackedConsumerFiles = (options) => {
           "@synthfall/oxc-ts-docgen": `file:${coreTarball}`,
           "@synthfall/oxc-ts-docgen-vite": `file:${viteTarball}`,
           typescript: coreManifest.dependencies.typescript,
-          vite: viteManifest.devDependencies.vite,
+          vite: viteVersion ?? viteManifest.devDependencies.vite,
         },
       },
       null,
@@ -173,7 +176,7 @@ const writePackedConsumerFiles = (options) => {
     `${JSON.stringify(
       {
         compilerOptions: {
-          lib: ["ESNext"],
+          lib: ["DOM", "ESNext"],
           module: "NodeNext",
           moduleResolution: "NodeNext",
           noEmit: true,
@@ -181,7 +184,7 @@ const writePackedConsumerFiles = (options) => {
           target: "ESNext",
           types: ["node"],
         },
-        include: ["consumer.ts"],
+        include: ["consumer.ts", "src/**/*.ts"],
       },
       null,
       2,
@@ -189,7 +192,24 @@ const writePackedConsumerFiles = (options) => {
   );
   writeFileSync(
     join(consumerDir, "consumer.ts"),
-    `import type { DocSchema } from "@synthfall/oxc-ts-docgen";\nimport { docgenPlugin, type DocgenPluginOptions } from "@synthfall/oxc-ts-docgen-vite";\n\nconst schema: DocSchema = { version: 1, entries: [] };\nconst options: DocgenPluginOptions = {};\n\nvoid schema;\nvoid docgenPlugin(options);\n`,
+    `import type { DocGenerationResult, DocSchema } from "@synthfall/oxc-ts-docgen";\nimport { docgenPlugin, type DocgenPluginOptions } from "@synthfall/oxc-ts-docgen-vite";\n\nconst schema: DocSchema = { version: 1, entries: [] };\nconst generation: DocGenerationResult = { schema, dependencyRecords: [], diagnostics: [] };\nconst options: DocgenPluginOptions = {};\n\nvoid generation;\nvoid docgenPlugin(options);\n`,
+  );
+  mkdirSync(join(consumerDir, "src"));
+  writeFileSync(
+    join(consumerDir, "src", "types.ts"),
+    `export interface ButtonProps {\n  /** ${HOSTILE_DESCRIPTION} */\n  label: string;\n}\n`,
+  );
+  writeFileSync(
+    join(consumerDir, "src", "main.ts"),
+    `import { getDocs } from "@synthfall/oxc-ts-docgen";\nimport type { ButtonProps } from "./types.js";\n\nconst docs = getDocs<ButtonProps>();\nconsole.log(JSON.stringify(docs));\n`,
+  );
+  writeFileSync(
+    join(consumerDir, "vite.config.mjs"),
+    `import { defineConfig } from "vite";\nimport { docgenPlugin } from "@synthfall/oxc-ts-docgen-vite";\n\nexport default defineConfig({ build: { modulePreload: false }, plugins: [docgenPlugin()] });\n`,
+  );
+  writeFileSync(
+    join(consumerDir, "index.html"),
+    `<!doctype html><html><body><script type="module" src="/src/main.ts"></script></body></html>\n`,
   );
 };
 
@@ -210,6 +230,37 @@ const runPackedConsumerSmokeTests = (consumerDir) => {
   );
   runPnpm(["exec", "tsc", "--project", "tsconfig.json"], consumerDir);
   runPnpm(["exec", "oxc-ts-docgen", "--help"], consumerDir);
+  runPnpm(["exec", "vite", "build"], consumerDir);
+  verifyPackedViteOutput(consumerDir);
+};
+
+const verifyPackedViteOutput = (consumerDir) => {
+  const assetsDir = join(consumerDir, "dist", "assets");
+  const javaScriptFiles = readdirSync(assetsDir).filter((fileName) => fileName.endsWith(".js"));
+  const output = javaScriptFiles
+    .map((fileName) => readFileSync(join(assetsDir, fileName), "utf-8"))
+    .join("\n");
+
+  if (output.includes("getDocs(")) {
+    throw new Error("Packed Vite consumer retained a runtime getDocs() call.");
+  }
+
+  if (!output.includes("ButtonProps") || !output.includes("label")) {
+    throw new Error(
+      "Packed Vite consumer output does not contain the generated ButtonProps schema.",
+    );
+  }
+
+  const runtimeOutput = javaScriptFiles
+    .map((fileName) =>
+      execFileSync(process.execPath, [join(assetsDir, fileName)], commandOptions(consumerDir)),
+    )
+    .join("")
+    .trim();
+  const schema = JSON.parse(runtimeOutput.split(/\r?\n/).at(-1));
+  if (schema.entries?.[0]?.properties?.[0]?.description !== HOSTILE_DESCRIPTION) {
+    throw new Error("Packed Vite consumer did not preserve hostile documentation text at runtime.");
+  }
 };
 
 const runPnpm = (args, cwd) => {

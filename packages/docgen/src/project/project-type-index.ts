@@ -168,6 +168,10 @@ export class ProjectTypeIndex {
     return new Set(keys);
   }
 
+  hasFile(filePath: string): boolean {
+    return this.fileToKeys.has(normalizePath(filePath));
+  }
+
   getTypeKey(options: ProjectTypeKeyOptions): string {
     const { filePath, typeName } = options;
     return createProjectTypeKey({ filePath, typeName, configHash: this.configHash });

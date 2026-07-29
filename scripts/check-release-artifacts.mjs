@@ -63,6 +63,24 @@ const checkPackage = async (packageDir) => {
     packageName,
     manifest,
   });
+
+  if (manifest.name === "@synthfall/oxc-ts-docgen") {
+    checkPublicDeclarationBoundary({ packageDir, packageName, manifest });
+  }
+};
+
+const checkPublicDeclarationBoundary = (options) => {
+  const { packageDir, packageName, manifest } = options;
+  const declarationEntry = manifest.types;
+  if (!declarationEntry) {
+    failures.push(`${packageName} must declare a types entry.`);
+    return;
+  }
+
+  const source = readFileSync(resolveManifestPath(packageDir, declarationEntry), "utf-8");
+  if (source.includes("ParsedSource") || source.includes('from "oxc-parser"')) {
+    failures.push(`${packageName} public declarations expose internal parser types.`);
+  }
 };
 
 const checkPublishedFilePolicy = (options) => {
@@ -273,6 +291,7 @@ try {
   checkPackedConsumer({
     packageDirs: findPublishablePackageDirs(),
     workspaceRoot,
+    viteVersion: process.env.DOCGEN_VITE_VERSION,
   });
 } catch (error) {
   failures.push(`Packed consumer smoke test failed: ${errorMessage(error)}`);

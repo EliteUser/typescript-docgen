@@ -9,7 +9,7 @@ type SemanticPropertyPolicyContext = {
   /**
    * Effective docgen config used for nested semantic property filtering.
    */
-  config: Pick<DocgenConfig, "externalTypes" | "skipPropsWithName" | "skipPropsWithoutDoc">;
+  config: Pick<DocgenConfig, "externalTypes">;
 };
 
 export type ShouldKeepSemanticPropertyOptions = {
@@ -25,14 +25,6 @@ export type ShouldKeepSemanticPropertyOptions = {
 
 export const shouldKeepSemanticProperty = (options: ShouldKeepSemanticPropertyOptions): boolean => {
   const { prop, context } = options;
-
-  if (context.config.skipPropsWithName.includes(prop.name)) {
-    return false;
-  }
-
-  if (context.config.skipPropsWithoutDoc && prop.description.trim() === "") {
-    return false;
-  }
 
   if (context.config.externalTypes !== "resolve" && isExternalPath(prop.source.filePath)) {
     return false;

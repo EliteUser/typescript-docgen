@@ -10,16 +10,16 @@
     "vite",
     "vue"
   ],
+  "homepage": "https://github.com/EliteUser/oxc-ts-docgen#readme",
+  "bugs": {
+    "url": "https://github.com/EliteUser/oxc-ts-docgen/issues"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/EliteUser/oxc-ts-docgen.git",
     "directory": "packages/vite-plugin"
   },
-  "bugs": {
-    "url": "https://github.com/EliteUser/oxc-ts-docgen/issues"
-  },
-  "homepage": "https://github.com/EliteUser/oxc-ts-docgen#readme",
   "files": [
     "dist"
   ],
@@ -51,9 +51,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@oxc-project/types": "^0.137.0",
+    "@oxc-project/types": "^0.140.0",
     "@synthfall/oxc-ts-docgen": "workspace:*",
-    "oxc-parser": "^0.137.0",
+    "magic-string": "^0.30.21",
+    "oxc-parser": "^0.140.0",
     "oxc-walker": "^1.0.0"
   },
   "devDependencies": {
@@ -61,7 +62,7 @@
     "vite": "^8.1.0"
   },
   "peerDependencies": {
-    "vite": "^6.0.0 || ^7.0.0 || ^8.0.0"
+    "vite": "^7.0.0 || ^8.0.0"
   },
   "engines": {
     "node": ">=22.12.0"

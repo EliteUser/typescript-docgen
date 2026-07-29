@@ -44,7 +44,7 @@ const docs = getDocs<ButtonProps>();
 ```
 
 Vue SFC consumers are supported in inline `<script>` and
-`<script setup lang="ts">` blocks:
+`<script setup lang="ts">` blocks, including calls in both blocks of one SFC:
 
 ```vue
 <script setup lang="ts">
@@ -131,7 +131,7 @@ included, and the configured `tsconfig` is valid.
 ## Requirements
 
 Published packages support Node.js >=22.12.0. The Vite plugin declares support
-for Vite 6, 7, and 8 through its peer dependency range.
+for Vite 7 and 8 through its peer dependency range.
 
 Report adapter problems in the
 [issue tracker](https://github.com/EliteUser/oxc-ts-docgen/issues).

@@ -13,6 +13,7 @@ import {
   createTupleDocType,
   createUnionDocType,
 } from "../model/doc-type-factory";
+import { visitDocType } from "../model/doc-type-traversal";
 import { resolvePresetDisplayAlias } from "../public/presets";
 import { isIgnoredTypeName } from "../resolver/ignored-types";
 import { getSemanticJSDoc, getSemanticSignatureJSDoc } from "./semantic-jsdoc";
@@ -1181,42 +1182,11 @@ const buildLiteralTypeAnnotation = (
 };
 
 const containsReferenceType = (type: DocType): boolean => {
-  switch (type.kind) {
-    case "reference":
-      return true;
-    case "array":
-      return containsReferenceType(type.elementType);
-    case "tuple":
-      return type.elements.some(containsReferenceType);
-    case "object":
-      return type.properties.some((property) => containsReferenceType(property.type));
-    case "function":
-      return (
-        type.parameters.some((parameter) => containsReferenceType(parameter.type)) ||
-        containsReferenceType(type.returnType)
-      );
-    case "mapped":
-      return containsReferenceType(type.constraint) || containsReferenceType(type.type);
-    case "conditional":
-      return (
-        containsReferenceType(type.checkType) ||
-        containsReferenceType(type.extendsType) ||
-        containsReferenceType(type.trueType) ||
-        containsReferenceType(type.falseType)
-      );
-    case "indexedAccess":
-      return containsReferenceType(type.objectType) || containsReferenceType(type.indexType);
-    case "templateLiteral":
-      return type.spans.some((span) => "type" in span && containsReferenceType(span.type));
-    case "keyof":
-    case "rest":
-      return containsReferenceType(type.type);
-    case "union":
-    case "intersection":
-      return type.members.some(containsReferenceType);
-    default:
-      return false;
-  }
+  let containsReference = false;
+  visitDocType(type, (candidate) => {
+    containsReference ||= candidate.kind === "reference";
+  });
+  return containsReference;
 };
 
 const buildIndexedAccessPropertyAnnotation = (

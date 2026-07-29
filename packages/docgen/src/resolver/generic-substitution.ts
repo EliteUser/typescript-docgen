@@ -4,6 +4,8 @@ import type { DocgenConfig } from "../public/config";
 import type { DocProperty, DocType } from "../schema/doc-schema";
 import type { GenericDocPolicy } from "./generic-doc-policy";
 import type { ParsedSource } from "./parser";
+
+import { mapDocTypeChildren } from "../model/doc-type-traversal";
 export type BuildDocTypeOptions = {
   tsType: TSType;
   parsed: ParsedSource;
@@ -93,105 +95,22 @@ export const applyTypeSubstitutionsToProperties = (
 export const substituteDocType = (options: SubstituteDocTypeOptions): DocType => {
   const { type, substitutions } = options;
   const resolving = options.resolving ?? new Set<string>();
-  switch (type.kind) {
-    case "reference": {
-      const replacement = substitutions.get(type.name);
-      if (replacement) {
-        if (resolving.has(type.name)) {
-          return type;
-        }
-        resolving.add(type.name);
-        const substituted = substituteDocType({ type: replacement, substitutions, resolving });
-        resolving.delete(type.name);
-        return substituted;
-      }
-      if (!type.typeArguments?.length) {
+  if (type.kind === "reference") {
+    const replacement = substitutions.get(type.name);
+    if (replacement) {
+      if (resolving.has(type.name)) {
         return type;
       }
-      return {
-        ...type,
-        typeArguments: type.typeArguments.map((arg) =>
-          substituteDocType({ type: arg, substitutions, resolving }),
-        ),
-      };
+
+      resolving.add(type.name);
+      const substituted = substituteDocType({ type: replacement, substitutions, resolving });
+      resolving.delete(type.name);
+      return substituted;
     }
-    case "union":
-      return {
-        ...type,
-        members: type.members.map((member) =>
-          substituteDocType({ type: member, substitutions, resolving }),
-        ),
-      };
-    case "intersection":
-      return {
-        ...type,
-        members: type.members.map((member) =>
-          substituteDocType({ type: member, substitutions, resolving }),
-        ),
-      };
-    case "array":
-      return {
-        ...type,
-        elementType: substituteDocType({ type: type.elementType, substitutions, resolving }),
-      };
-    case "tuple":
-      return {
-        ...type,
-        elements: type.elements.map((element) =>
-          substituteDocType({ type: element, substitutions, resolving }),
-        ),
-      };
-    case "object":
-      return {
-        ...type,
-        properties: applyTypeSubstitutionsToProperties({
-          properties: type.properties,
-          substitutions,
-        }),
-      };
-    case "function":
-      return {
-        ...type,
-        parameters: type.parameters.map((param) => ({
-          ...param,
-          type: substituteDocType({ type: param.type, substitutions, resolving }),
-        })),
-        returnType: substituteDocType({ type: type.returnType, substitutions, resolving }),
-      };
-    case "mapped":
-      return {
-        ...type,
-        constraint: substituteDocType({ type: type.constraint, substitutions, resolving }),
-        type: substituteDocType({ type: type.type, substitutions, resolving }),
-      };
-    case "conditional":
-      return {
-        ...type,
-        checkType: substituteDocType({ type: type.checkType, substitutions, resolving }),
-        extendsType: substituteDocType({ type: type.extendsType, substitutions, resolving }),
-        trueType: substituteDocType({ type: type.trueType, substitutions, resolving }),
-        falseType: substituteDocType({ type: type.falseType, substitutions, resolving }),
-      };
-    case "indexedAccess":
-      return {
-        ...type,
-        objectType: substituteDocType({ type: type.objectType, substitutions, resolving }),
-        indexType: substituteDocType({ type: type.indexType, substitutions, resolving }),
-      };
-    case "templateLiteral":
-      return {
-        ...type,
-        spans: type.spans.map((span) =>
-          "type" in span
-            ? { type: substituteDocType({ type: span.type, substitutions, resolving }) }
-            : span,
-        ),
-      };
-    case "keyof":
-      return { ...type, type: substituteDocType({ type: type.type, substitutions, resolving }) };
-    case "rest":
-      return { ...type, type: substituteDocType({ type: type.type, substitutions, resolving }) };
-    default:
-      return type;
   }
+
+  const substitutedChildren = mapDocTypeChildren(type, (child) =>
+    substituteDocType({ type: child, substitutions, resolving }),
+  );
+  return substitutedChildren;
 };

@@ -31,6 +31,7 @@ export class DependencyGraph {
   }
 
   addDependencies(dependent: string, sources: Iterable<string>): void {
+    this.clearDependent(dependent);
     for (const source of sources) {
       this.addDependency(source, dependent);
     }
@@ -89,6 +90,24 @@ export class DependencyGraph {
     this.dependentToSources.delete(dep);
   }
 
+  clearSource(source: string): void {
+    const src = normalizePath(source);
+    const dependents = this.sourceToDependents.get(src);
+    if (!dependents) {
+      return;
+    }
+
+    for (const dependent of dependents) {
+      const sources = this.dependentToSources.get(dependent);
+      sources?.delete(src);
+      if (sources?.size === 0) {
+        this.dependentToSources.delete(dependent);
+      }
+    }
+
+    this.sourceToDependents.delete(src);
+  }
+
   clear(): void {
     this.sourceToDependents.clear();
     this.dependentToSources.clear();
@@ -96,17 +115,5 @@ export class DependencyGraph {
 
   isTrackedSource(source: string): boolean {
     return this.sourceToDependents.has(normalizePath(source));
-  }
-
-  addConsumerDependency(sourceFile: string, consumerModule: string): void {
-    this.addDependency(sourceFile, consumerModule);
-  }
-
-  getConsumers(sourceFile: string): Set<string> {
-    return this.getDependents(sourceFile);
-  }
-
-  clearConsumer(consumerModule: string): void {
-    this.clearDependent(consumerModule);
   }
 }

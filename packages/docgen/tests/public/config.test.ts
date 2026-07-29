@@ -36,4 +36,16 @@ describe("resolveConfig", () => {
     expect(config.skipPropsWithName).toEqual(["internal"]);
     expect(config.tags.default(" value ")).toBe("value");
   });
+
+  it("rejects leading negation patterns and preserves negative extglobs", () => {
+    expect(() => resolveConfig({ include: ["!src/generated/**"] })).toThrow(
+      "Use the exclude option instead of a leading negation pattern.",
+    );
+    expect(() => resolveConfig({ exclude: ["!src/generated/**"] })).toThrow(
+      "Use the exclude option instead of a leading negation pattern.",
+    );
+    expect(resolveConfig({ include: ["src/!(generated)/*.ts"] }).include).toEqual([
+      "src/!(generated)/*.ts",
+    ]);
+  });
 });

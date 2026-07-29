@@ -6,8 +6,11 @@ import type { ResolutionResult, SemanticFallbackResolver } from "../resolver/res
 import type { TypeResolver } from "../resolver/resolver";
 import type { DocEntry, DocSchema } from "./doc-schema";
 
-import { collectResolvedDocSchemaDependencyRecords } from "../graph/dependency-records";
+import { SchemaBuildDependencyRecorder } from "../graph/schema-build-dependency-recorder";
+import { collectStaticTypeReferenceNames } from "../model/static-type-references";
 import { emitDebugRecord } from "../public/debug";
+import { isIgnoredTypeName } from "../resolver/ignored-types";
+import { findTypeDeclaration } from "../resolver/parser";
 import { attachRelatedToSchema } from "../resolver/related-types";
 import { ResolutionController } from "../resolver/resolution-controller";
 import { TypeScriptSemanticFallbackResolver } from "../semantic/semantic-property-resolver";
@@ -64,6 +67,8 @@ export type DocSchemaBuildResult = {
 
 export const buildDocSchema = (options: DocSchemaBuildOptions): DocSchemaBuildResult => {
   const { parsed, typeName, filePath, config, resolver, sourceText } = options;
+  const dependencyRecorder = new SchemaBuildDependencyRecorder();
+  dependencyRecorder.recordSchemaOwner(filePath);
   const semanticFallback = new TypeScriptSemanticFallbackResolver(config, resolver);
   const controller = new ResolutionController({
     config,
@@ -76,6 +81,14 @@ export const buildDocSchema = (options: DocSchemaBuildOptions): DocSchemaBuildRe
     filePath,
     sourceText,
   });
+  recordStaticReferenceDependencies({
+    recorder: dependencyRecorder,
+    parsed,
+    resolver,
+    config,
+    ownerFile: filePath,
+    entryName: resolution.entry?.name,
+  });
   const schema = buildSchemaFromResolution({
     resolution,
     parsed,
@@ -84,14 +97,10 @@ export const buildDocSchema = (options: DocSchemaBuildOptions): DocSchemaBuildRe
     config,
     semanticFallback,
     sourceText,
+    dependencyRecorder,
   });
-  const dependencyRecords = collectResolvedDocSchemaDependencyRecords({
-    schema,
-    ownerFile: filePath,
-    parsed,
-    resolver,
-    config,
-  });
+  dependencyRecorder.recordProjectConfigs(resolver.getProjectConfigDependencies(filePath));
+  const dependencyRecords = dependencyRecorder.finish();
 
   emitSchemaDependencyDebug({ config, dependencyRecords });
 
@@ -133,10 +142,20 @@ type BuildSchemaFromResolutionOptions = {
    * In-memory source text for the root file when no on-disk file exists.
    */
   sourceText?: string;
+  dependencyRecorder: SchemaBuildDependencyRecorder;
 };
 
 const buildSchemaFromResolution = (options: BuildSchemaFromResolutionOptions): DocSchema => {
-  const { resolution, parsed, ownerFile, resolver, config, semanticFallback, sourceText } = options;
+  const {
+    resolution,
+    parsed,
+    ownerFile,
+    resolver,
+    config,
+    semanticFallback,
+    sourceText,
+    dependencyRecorder,
+  } = options;
   const entries: DocEntry[] = [];
   if (resolution.entry) {
     entries.push(resolution.entry);
@@ -155,7 +174,47 @@ const buildSchemaFromResolution = (options: BuildSchemaFromResolutionOptions): D
     semanticFallback,
     parsedOverride: parsed,
     sourceTextOverride: sourceText,
+    dependencyRecorder,
   });
+};
+
+const recordStaticReferenceDependencies = (options: {
+  recorder: SchemaBuildDependencyRecorder;
+  parsed: ParsedSource;
+  resolver: TypeResolver;
+  config: DocgenConfig;
+  ownerFile: string;
+  entryName: string | undefined;
+}): void => {
+  const { recorder, parsed, resolver, config, ownerFile, entryName } = options;
+  if (!entryName) {
+    return;
+  }
+  const found = findTypeDeclaration(parsed, entryName);
+  if (!found) {
+    return;
+  }
+
+  for (const referencedName of collectStaticTypeReferenceNames(found.decl)) {
+    if (isIgnoredTypeName({ config, name: referencedName })) {
+      continue;
+    }
+    const resolved = resolver.resolveTypeReference({
+      typeName: referencedName,
+      fromFile: ownerFile,
+      fromParsed: parsed,
+    });
+    if (!resolved) {
+      continue;
+    }
+    recorder.recordResolvedType({
+      resolved,
+      ownerFile,
+      entryName,
+      referencedName,
+      staticReference: true,
+    });
+  }
 };
 
 const mergeDiagnostics = (

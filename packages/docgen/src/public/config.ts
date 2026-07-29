@@ -49,11 +49,14 @@ export type DocgenConfig = {
    */
   presets: DocgenPresetName[];
   /**
-   * Project scan globs included by adapter-level indexing.
+   * Positive project scan globs included by adapter-level indexing. Supports standard braces,
+   * character classes, extglobs, question marks, stars, and globstars. Use `exclude` instead of
+   * leading negation patterns.
    */
   include: string[];
   /**
-   * Project scan globs excluded by adapter-level indexing.
+   * Positive project scan globs excluded by adapter-level indexing. Uses the same standard glob
+   * syntax as `include`.
    */
   exclude: string[];
   /**
@@ -77,7 +80,8 @@ export type DocgenConfig = {
    */
   tags: Record<string, DocTagParser>;
   /**
-   * User property filter invoked after built-in filtering decisions.
+   * User property filter invoked recursively after built-in filtering decisions. Nested calls
+   * retain the top-level documented entry as ownerName/ownerKind.
    */
   propFilter: ((prop: DocProperty, context: PropFilterContext) => boolean) | undefined;
   /**
@@ -85,15 +89,15 @@ export type DocgenConfig = {
    */
   experimentalDebug: DocgenDebugCallback | undefined;
   /**
-   * Property names to omit from generated entries.
+   * Property names to omit recursively from generated entries.
    */
   skipPropsWithName: string[];
   /**
-   * Whether to omit properties that do not have JSDoc descriptions or tags.
+   * Whether to recursively omit properties that do not have JSDoc descriptions or tags.
    */
   skipPropsWithoutDoc: boolean;
   /**
-   * Whether to omit properties whose source file is external to the root project.
+   * Whether to recursively omit properties whose source file is external to the root project.
    */
   skipPropsFromExternalFiles: boolean;
 };
@@ -130,8 +134,8 @@ export const resolveConfig = (partial?: Partial<DocgenConfig>): DocgenConfig => 
     ...options,
     analysis,
     presets,
-    include: normalizeStringArrayOption("include", options.include) ?? [...DEFAULT_CONFIG.include],
-    exclude: normalizeStringArrayOption("exclude", options.exclude) ?? [...DEFAULT_CONFIG.exclude],
+    include: normalizeGlobArrayOption("include", options.include) ?? [...DEFAULT_CONFIG.include],
+    exclude: normalizeGlobArrayOption("exclude", options.exclude) ?? [...DEFAULT_CONFIG.exclude],
     ignoreTypes,
     maxDepth: normalizeMaxDepth(options.maxDepth),
     externalTypes: normalizeExternalTypes(options.externalTypes),
@@ -202,6 +206,21 @@ const normalizeStringArrayOption = (name: string, value: unknown): string[] | un
     throw new Error(`Invalid docgen config ${name}. Expected an array of strings.`);
   }
   return [...value];
+};
+const normalizeGlobArrayOption = (name: string, value: unknown): string[] | undefined => {
+  const patterns = normalizeStringArrayOption(name, value);
+  if (!patterns) {
+    return undefined;
+  }
+  const negativePattern = patterns.find(
+    (pattern) => pattern.startsWith("!") && !pattern.startsWith("!("),
+  );
+  if (negativePattern) {
+    throw new Error(
+      `Invalid docgen config ${name} pattern "${negativePattern}". Use the exclude option instead of a leading negation pattern.`,
+    );
+  }
+  return patterns;
 };
 const normalizeOptionalStringOption = (name: string, value: unknown): string | undefined => {
   if (value === undefined) {

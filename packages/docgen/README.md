@@ -40,9 +40,10 @@ const schema = generateDocs({
 
 `generateDocs()` returns a `DocSchema` for one requested type. The package also
 exports schema/config types, `generateDocsFromSource()`,
-`generateDocsResultFromSource()` for diagnostics/dependencies, and
-`DocgenProject` for official adapter integrations that need cache and dependency
-records.
+`generateDocsResultFromSource()` for a JSON-safe result containing the schema,
+diagnostics, and dependency records, and `DocgenProject` for official adapter
+integrations. Adapters use `getSchemaBuildResult()` to read cached results and
+`refreshFile()` to atomically refresh source or TypeScript configuration files.
 
 ## Vite Runtime Stub
 
@@ -69,6 +70,12 @@ npx oxc-ts-docgen src/Button.ts ButtonProps --config docgen.config.json
 The CLI prints `DocSchema` JSON and supports serializable config options such as
 `include`, `exclude`, `ignoreTypes`, `maxDepth`, `externalTypes`, and
 `tsconfig`.
+
+`include` and `exclude` are positive standard glob patterns supporting braces,
+character classes, extglobs, `?`, `*`, and `**`; use `exclude` instead of a
+leading negation. Scans include hidden sources, skip `.git`, `node_modules`,
+`.d.ts` files, and directory symlinks, and fail explicitly when the project root
+cannot be read. An empty `include` list includes every `.ts` and `.tsx` source.
 
 ## Requirements
 

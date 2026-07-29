@@ -10,7 +10,6 @@ concurrency:
 
 jobs:
   verify:
-    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/master'
     name: Verify (Node 24)
     runs-on: ubuntu-latest
     steps:
@@ -37,12 +36,65 @@ jobs:
       - name: Test
         run: pnpm test
 
+      - name: Dependency security audit
+        run: pnpm security:check
+
       - name: Release artifact check
         run: pnpm release:check
+
+  compatibility:
+    name: Compatibility (Node 22.12, Vite ${{ matrix.vite }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        vite: [7.0.0, 8.0.0]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+
+      - name: Install pnpm
+        run: npm install --global pnpm@11.9.0
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build packages
+        run: pnpm build
+
+      - name: Check packed consumer
+        run: DOCGEN_VITE_VERSION=${{ matrix.vite }} node scripts/check-release-artifacts.mjs
+
+  performance:
+    name: Performance budgets (Node 22.18)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
+
+      - name: Install pnpm
+        run: npm install --global pnpm@11.9.0
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Check performance budgets
+        run: pnpm perf:check
 
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     name: Version or publish packages
+    needs: [verify, compatibility, performance]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -26,8 +26,14 @@ getDocs([{ id: "my-type", path: "./types", symbol: "MyType" }] as const);
 ```
 
 `packages/vite-plugin/src/transform/vue-sfc-transform.ts` extracts inline
-`<script>` and `<script setup lang="ts">` content, applies the same module
-transform, and splices the result back without touching template/style blocks.
+`<script>` and `<script setup lang="ts">` content and applies the same module
+transform without touching template/style blocks.
+
+The transform plans every overwrite, removal, and virtual import in original
+source coordinates, then applies the complete plan once with `magic-string`.
+Vue plans both supported script blocks against one full-SFC editor and one
+source-wide virtual-binding allocator. Module and SFC transforms return
+boundary-high-resolution source maps with embedded original source.
 
 The transform resolves targets through the registry. It does not call
 TypeScript checker APIs. Dev mode preserves recoverable unresolved calls so HMR
@@ -39,21 +45,14 @@ can recover; build mode fails.
 `DocgenProject`:
 
 - map consumer modules to requested type keys;
-- initialize and rebuild project indexes;
-- ask core for schemas;
-- collect dependency records from schema build results;
-- update semantic snapshots on changed files;
+- initialize the core project;
+- ask core for schemas and build results;
+- call the atomic core refresh API for source and configuration changes;
 - return affected consumers for Vite invalidation.
 
-`packages/vite-plugin/src/registry/registry-dependency-collector.ts` is the
-compatibility layer for dependency records that originate from core schema
-builds, resolver traces, related entries, property source files, static
-reference walking, semantic declarations, and unresolved exported-target
-recovery.
-
-`packages/vite-plugin/src/graph` stores Vite-side dependency and consumer
-relationships. Core owns adapter-neutral dependency records; the plugin owns
-Vite module invalidation.
+`DocgenProject` owns adapter-neutral dependency records, source/configuration
+invalidation, and schema rebuild closure. `packages/vite-plugin/src/graph`
+stores only consumer relationships needed for Vite module invalidation.
 
 ## Core Flow
 
@@ -71,12 +70,21 @@ Generation steps:
 3. Resolve the target through `ResolutionController`.
 4. Build static output with `packages/docgen/src/builders`.
 5. Route to semantic fallback when static extraction marks a semantic boundary.
-6. Attach related entries and dependency records.
+6. Attach related entries while a build-scoped recorder captures completed-entry
+   sources, property provenance, heritage and reference targets, actual resolver
+   traces, static references, and project configuration files.
 7. Return `DocSchema` plus build metadata for adapters.
+
+Dependency records are not reconstructed by resolving the completed schema a
+second time. Structural facts are recorded when an entry is completed, and
+resolver-trace records come from the resolution result that established the
+target.
 
 `packages/docgen/src/project/docgen-project.ts` is the official adapter facade.
 It hides `ProjectTypeIndex`, `ProjectSchemaCache`, `TypeResolver`, diagnostics,
-and semantic service lifetime behind a stable package-root export.
+dependency indexes, and semantic service lifetime behind a stable package-root
+export. Adapters read through `getSchemaBuildResult()` and mutate project state
+atomically through `refreshFile()`.
 
 ## Resolver Rules
 
@@ -134,8 +142,10 @@ Changesets is the release source of truth:
 - `pnpm changeset` records user-visible package changes.
 - `pnpm release:version` applies versions and changelogs.
 - `pnpm release:publish` builds, verifies release artifacts, and publishes.
-- `.github/workflows/ci.yml` runs code quality for pull requests and non-`master`
-  branches, then creates the release PR or publishes on pushes to `master`.
+- `.github/workflows/ci.yml` runs verification, security, performance, and the
+  Node 22.12/Vite 7–8 compatibility matrix on every pull request and branch push.
+- The Changesets release job waits for verification, compatibility, and
+  performance jobs before it can run on `master`.
 - CI installs pnpm directly with npm; it does not use Corepack.
 - Publishing requires `NPM_TOKEN` and emits npm provenance metadata.
 

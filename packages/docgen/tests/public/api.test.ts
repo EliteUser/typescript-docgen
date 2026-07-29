@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it, expect } from "vitest";
 
-import type { DocEntry, DocFnParam, DocProperty, DocType } from "../../src/index";
+import type { DocEntry, DocFnParam, DocProperty, DocSchema, DocType } from "../../src/index";
 
 import {
   generateDocs,
@@ -126,6 +126,8 @@ describe("generateDocsFromSource", () => {
       resolver,
     });
 
+    expect(Object.keys(result).sort()).toEqual(["dependencyRecords", "diagnostics", "schema"]);
+    expect(JSON.parse(JSON.stringify(result))).toEqual(result);
     expect(result.diagnostics).toEqual([
       expect.objectContaining({
         code: "static-extraction-incomplete",
@@ -158,6 +160,19 @@ describe("generateDocsFromSource", () => {
       "__unresolved",
       "label",
     ]);
+  });
+
+  it("returns an exact JSON-safe public generation result", () => {
+    const result = generateDocsResultFromSource({
+      source: "export interface Props { label: string }",
+      typeName: "Props",
+      fileName: "public-result.ts",
+    });
+
+    expect(Object.keys(result).sort()).toEqual(["dependencyRecords", "diagnostics", "schema"]);
+    expect("parsed" in result).toBe(false);
+    expect("resolution" in result).toBe(false);
+    expect(JSON.parse(JSON.stringify(result))).toEqual(result);
   });
 
   describe("simple interface", () => {
@@ -2532,6 +2547,97 @@ interface TableProps {
   });
 
   describe("prop filtering", () => {
+    it("treats tag-only properties as documented", () => {
+      const result = generateDocsFromSource({
+        source: `
+          interface Props {
+            /** @default ready */
+            status: string
+            undocumented: number
+          }
+        `,
+        typeName: "Props",
+        fileName: "tag-only-prop-filter.ts",
+        config: {
+          skipPropsWithoutDoc: true,
+        },
+      });
+
+      expect(result.entries[0].properties.map((prop) => prop.name)).toEqual(["status"]);
+      expect(result.entries[0].properties[0].tags.default).toBe("ready");
+    });
+
+    it("applies the same recursive policy to static and semantic object properties", () => {
+      const config = {
+        skipPropsWithName: ["hidden"],
+      };
+      const staticResult = generateDocsFromSource({
+        source: `
+          type StaticProps = {
+            nested: {
+              hidden: string
+              shown: string
+            }
+          }
+        `,
+        typeName: "StaticProps",
+        fileName: "static-nested-filter.ts",
+        config,
+      });
+      const semanticResult = generateDocsFromSource({
+        source: `
+          type Resolve<T> = T extends unknown ? T : never
+          type SemanticProps = Resolve<{
+            nested: {
+              hidden: string
+              shown: string
+            }
+          }>
+        `,
+        typeName: "SemanticProps",
+        fileName: "semantic-nested-filter.ts",
+        config,
+      });
+      const nestedNames = (entry: DocSchema["entries"][number]): string[] => {
+        const nested = entry.properties.find((prop) => prop.name === "nested");
+        return nested?.type.kind === "object"
+          ? nested.type.properties.map((prop) => prop.name)
+          : [];
+      };
+
+      expect(nestedNames(staticResult.entries[0])).toEqual(["shown"]);
+      expect(nestedNames(semanticResult.entries[0])).toEqual(["shown"]);
+    });
+
+    it("provides the root entry context to recursive propFilter calls", () => {
+      const contexts: string[] = [];
+      const result = generateDocsFromSource({
+        source: `
+          type Props = {
+            nested: {
+              hidden: string
+              shown: string
+            }
+          }
+        `,
+        typeName: "Props",
+        fileName: "recursive-callback-filter.ts",
+        config: {
+          propFilter: (_prop, context) => {
+            contexts.push(`${context.ownerName}:${context.ownerKind}:${context.propertyName}`);
+            return context.propertyName !== "hidden";
+          },
+        },
+      });
+      const nested = result.entries[0].properties.find((prop) => prop.name === "nested");
+
+      expect(
+        nested?.type.kind === "object" ? nested.type.properties.map((prop) => prop.name) : [],
+      ).toEqual(["shown"]);
+      expect(contexts).toContain("Props:typeAlias:hidden");
+      expect(contexts).toContain("Props:typeAlias:shown");
+    });
+
     it("filters after inherited and utility-composed props are resolved", () => {
       const result = generateDocsFromSource({
         source: `

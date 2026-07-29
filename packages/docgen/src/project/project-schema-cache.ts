@@ -128,6 +128,12 @@ export class ProjectSchemaCache {
     return count;
   }
 
+  getBuiltKeys(): string[] {
+    return [...this.entries.values()]
+      .filter((entry) => entry.entry !== undefined || entry.schema !== undefined)
+      .map((entry) => entry.key);
+  }
+
   getDiagnostics(): ResolverDiagnostic[] {
     const diagnostics: ResolverDiagnostic[] = [];
     const seen = new Set<string>();

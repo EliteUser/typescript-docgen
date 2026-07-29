@@ -23,6 +23,10 @@ export type SemanticProjectSelection = {
    */
   currentDirectory: string;
 };
+export type GetTypeScriptConfigDependenciesOptions = {
+  config: DocgenConfig;
+  filePath?: string;
+};
 type GetSemanticProjectSelectionOptions = {
   /**
    * Effective docgen config carrying optional tsconfig override.
@@ -68,6 +72,16 @@ export const getSemanticProjectSelection = (
     currentDirectory: process.cwd(),
   };
 };
+export const getTypeScriptConfigDependencies = (
+  options: GetTypeScriptConfigDependenciesOptions,
+): string[] => {
+  const selection = getSemanticProjectSelection(options);
+  return readProjectConfig({
+    ts: loadTypeScript(),
+    config: options.config,
+    currentDirectory: selection.currentDirectory,
+  }).configFiles;
+};
 export class TypeScriptSemanticService {
   private readonly config: DocgenConfig;
   private readonly currentDirectory: string;
@@ -76,6 +90,7 @@ export class TypeScriptSemanticService {
   private readonly ts: typeof TypeScript;
   private readonly compilerOptions: TypeScript.CompilerOptions;
   private readonly tsconfigFile: string | undefined;
+  private readonly configFiles: string[];
   private readonly diagnostics: ResolverDiagnostic[];
   private languageService: TypeScript.LanguageService | undefined;
   private languageServiceCreateCount = 0;
@@ -90,6 +105,7 @@ export class TypeScriptSemanticService {
     });
     this.compilerOptions = project.options;
     this.tsconfigFile = project.tsconfigFile;
+    this.configFiles = project.configFiles;
     this.diagnostics = project.diagnostics;
     for (const filePath of project.fileNames) this.rootFiles.add(normalizePath(filePath));
     for (const filePath of options.rootFiles ?? []) this.ensureFile(filePath);
@@ -132,6 +148,9 @@ export class TypeScriptSemanticService {
   }
   getTsconfigFile(): string | undefined {
     return this.tsconfigFile;
+  }
+  getConfigFiles(): string[] {
+    return [...this.configFiles];
   }
   getTypeScript(): typeof TypeScript {
     return this.ts;
@@ -195,6 +214,7 @@ type ProjectConfig = {
   options: TypeScript.CompilerOptions;
   fileNames: string[];
   tsconfigFile: string | undefined;
+  configFiles: string[];
   diagnostics: ResolverDiagnostic[];
 };
 type ReadProjectConfigOptions = {
@@ -221,6 +241,7 @@ const readProjectConfig = (options: ReadProjectConfigOptions): ProjectConfig => 
       options: defaultCompilerOptions(ts),
       fileNames: [],
       tsconfigFile: undefined,
+      configFiles: [],
       diagnostics: [],
     };
   }
@@ -230,6 +251,7 @@ const readProjectConfig = (options: ReadProjectConfigOptions): ProjectConfig => 
       options: defaultCompilerOptions(ts),
       fileNames: [],
       tsconfigFile,
+      configFiles: [tsconfigFile],
       diagnostics: [
         {
           code: "tsconfig-invalid",
@@ -240,9 +262,19 @@ const readProjectConfig = (options: ReadProjectConfigOptions): ProjectConfig => 
       ],
     };
   }
+  const configFiles = new Set([tsconfigFile]);
+  const parseHost: TypeScript.ParseConfigHost = {
+    useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
+    readDirectory: ts.sys.readDirectory,
+    fileExists: ts.sys.fileExists,
+    readFile: (filePath) => {
+      configFiles.add(normalizePath(resolve(filePath)));
+      return ts.sys.readFile(filePath);
+    },
+  };
   const parsed = ts.parseJsonConfigFileContent(
     read.config,
-    ts.sys,
+    parseHost,
     dirname(tsconfigFile),
     defaultCompilerOptions(ts),
     tsconfigFile,
@@ -251,6 +283,7 @@ const readProjectConfig = (options: ReadProjectConfigOptions): ProjectConfig => 
     options: parsed.options,
     fileNames: parsed.fileNames.map(normalizePath),
     tsconfigFile,
+    configFiles: [...configFiles],
     diagnostics: parsed.errors.map((diagnostic) => ({
       code: "tsconfig-invalid",
       filePath: tsconfigFile,

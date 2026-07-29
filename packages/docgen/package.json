@@ -9,16 +9,16 @@
     "oxc",
     "typescript"
   ],
+  "homepage": "https://github.com/EliteUser/oxc-ts-docgen#readme",
+  "bugs": {
+    "url": "https://github.com/EliteUser/oxc-ts-docgen/issues"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/EliteUser/oxc-ts-docgen.git",
     "directory": "packages/docgen"
   },
-  "bugs": {
-    "url": "https://github.com/EliteUser/oxc-ts-docgen/issues"
-  },
-  "homepage": "https://github.com/EliteUser/oxc-ts-docgen#readme",
   "bin": {
     "oxc-ts-docgen": "./dist/cli.mjs"
   },
@@ -53,14 +53,17 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@oxc-project/types": "^0.137.0",
+    "@oxc-project/types": "^0.140.0",
     "comment-parser": "^1.4.7",
-    "oxc-parser": "^0.137.0",
-    "oxc-resolver": "^11.21.3",
+    "fast-glob": "^3.3.3",
+    "oxc-parser": "^0.140.0",
+    "oxc-resolver": "^11.24.2",
+    "picomatch": "^4.0.4",
     "typescript": "~6.0.3"
   },
   "devDependencies": {
-    "@types/node": "^24.12.4"
+    "@types/node": "^24.12.4",
+    "@types/picomatch": "^4.0.3"
   },
   "engines": {
     "node": ">=22.12.0"
