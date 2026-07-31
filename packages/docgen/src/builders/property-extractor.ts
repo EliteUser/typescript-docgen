@@ -4,18 +4,18 @@ import type { DocgenConfig } from "../public/config";
 import type { GenericDocPolicy } from "../resolver/generic-doc-policy";
 import type { ParsedSource } from "../resolver/parser";
 import type { TypeResolver } from "../resolver/resolver";
-import type { DocProperty, DocType, DocTypeParam } from "../schema/doc-schema";
+import type { DocProperty, DocTypeParam } from "../schema/doc-schema";
 import type { StaticExtractionState } from "./property-extraction-diagnostics";
 
-import { createUnionDocType } from "../model/doc-type-factory";
+import { mergeUnionDocProperty } from "../model/property-merge";
 import { isPresetSemanticFallbackType, isPresetTransparentType } from "../public/presets";
 import { createGenericDocPolicy } from "../resolver/generic-doc-policy";
 import {
   applyTypeSubstitutionsToProperties,
   buildTypeSubstitutions,
 } from "../resolver/generic-substitution";
-import { resolveExtends } from "../resolver/heritage";
 import { isIgnoredTypeName } from "../resolver/ignored-types";
+import { resolveExtends } from "./heritage-builder";
 import { recordBoundedExtractionDiagnostic } from "./property-extraction-diagnostics";
 import {
   isKnownUtilityType,
@@ -256,7 +256,6 @@ export const extractPropertiesFromType = (
         declarationParsed: resolved.parsed,
         declarationFilePath: resolved.filePath,
         config,
-        buildDocType,
         genericPolicy,
       });
       let properties = buildPropertiesFromSignatures({
@@ -298,7 +297,6 @@ export const extractPropertiesFromType = (
         declarationParsed: resolved.parsed,
         declarationFilePath: resolved.filePath,
         config,
-        buildDocType,
         genericPolicy,
       });
       const properties = extractPropertiesFromType({
@@ -345,40 +343,8 @@ const mergeUnionProperties = (target: DocProperty[], additions: DocProperty[]): 
       continue;
     }
 
-    target[existingIndex] = mergeUnionProperty(target[existingIndex], prop);
+    target[existingIndex] = mergeUnionDocProperty(target[existingIndex], prop);
   }
-};
-const mergeUnionProperty = (left: DocProperty, right: DocProperty): DocProperty => {
-  return {
-    ...left,
-    type: createUnionDocType(
-      uniqueDocTypes([...flattenUnion(left.type), ...flattenUnion(right.type)]),
-    ),
-    optional: left.optional || right.optional,
-    readonly: left.readonly && right.readonly,
-    description: left.description || right.description,
-    tags: { ...right.tags, ...left.tags },
-    defaultValue: left.defaultValue ?? right.defaultValue,
-  };
-};
-const flattenUnion = (type: DocType): DocType[] => {
-  return type.kind === "union" ? type.members : [type];
-};
-const uniqueDocTypes = (types: DocType[]): DocType[] => {
-  const seen = new Set<string>();
-  const unique: DocType[] = [];
-  for (const type of types) {
-    const key = JSON.stringify(type);
-    if (seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    unique.push(type);
-  }
-  return unique;
-};
-export const buildObjectDocType = (properties: DocProperty[]): DocType => {
-  return { kind: "object", properties };
 };
 export const extractPropertiesFromTypeForHeritage = (
   options: ExtractPropertiesFromTypeForHeritageOptions,

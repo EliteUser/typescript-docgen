@@ -97,10 +97,6 @@ export class ProjectTypeIndex {
     this.buildMode = buildMode;
   }
 
-  get size(): number {
-    return this.entriesByKey.size;
-  }
-
   initialize(rootDir: string): ProjectTypeIndexEntry[] {
     this.clear();
 
@@ -149,10 +145,6 @@ export class ProjectTypeIndex {
     }
 
     return { previousKeys, entries };
-  }
-
-  get(key: string): ProjectTypeIndexEntry | undefined {
-    return this.entriesByKey.get(key);
   }
 
   keys(): IterableIterator<string> {

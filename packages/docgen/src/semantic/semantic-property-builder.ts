@@ -4,7 +4,6 @@ import type { DocFnParam, DocProperty, DocType } from "../schema/doc-schema";
 import type { SemanticResolverContext } from "./semantic-doc-type-builder";
 
 import { normalizeBooleanLiteralUnion, removeIntrinsicUnionMembers } from "../model/doc-type-utils";
-import { emitDocProperty, normalizeDocProperty } from "../model/property-model";
 import { buildSemanticDocType } from "./semantic-doc-type-builder";
 import { getSemanticJSDoc } from "./semantic-jsdoc";
 import { shouldKeepSemanticProperty } from "./semantic-property-policy";
@@ -50,19 +49,16 @@ export const buildSemanticProperty = (options: BuildSemanticPropertyOptions): Do
     ? semanticSourceLocation(declaration)
     : { filePath: context.rootFile, line: 1, column: 0 };
 
-  return emitDocProperty(
-    normalizeDocProperty({
-      name: symbol.getName(),
-      type: optional ? removeUndefinedFromDocType(docType) : docType,
-      optional,
-      readonly: declaration ? hasReadonlyModifier(context.ts, declaration) : false,
-      description: jsdoc.description,
-      tags: jsdoc.tags,
-      defaultValue: jsdoc.defaultValue,
-      source,
-      provenance: { kind: "semantic", filePath: source.filePath },
-    }),
-  );
+  return {
+    name: symbol.getName(),
+    type: optional ? removeUndefinedFromDocType(docType) : docType,
+    optional,
+    readonly: declaration ? hasReadonlyModifier(context.ts, declaration) : false,
+    description: jsdoc.description,
+    tags: jsdoc.tags,
+    defaultValue: jsdoc.defaultValue,
+    source,
+  };
 };
 
 const removeUndefinedFromDocType = (type: DocType): DocType => {
@@ -107,7 +103,7 @@ export const buildSemanticObjectProperties = (
         depth,
       }),
     )
-    .filter((prop) => shouldKeepSemanticProperty({ prop, context }));
+    .filter((prop) => shouldKeepSemanticProperty({ prop, config: context.config }));
 
   if (properties.length > 0 || allowEmpty) {
     return properties;

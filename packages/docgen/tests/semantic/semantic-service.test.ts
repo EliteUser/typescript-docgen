@@ -7,7 +7,7 @@ import { resolveConfig } from "../../src/public/config";
 import { TypeScriptSemanticService } from "../../src/semantic/semantic-service";
 
 describe("TypeScriptSemanticService", () => {
-  it("creates the TypeScript language service lazily and reuses it", () => {
+  it("reuses the same TypeScript program between reads", () => {
     const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-semantic-lazy-"));
     const filePath = resolve(root, "types.ts");
     writeFileSync(filePath, "export interface ButtonProps { label: string }\n");
@@ -18,16 +18,14 @@ describe("TypeScriptSemanticService", () => {
       currentDirectory: root,
     });
 
-    expect(service.getLanguageServiceCreateCount()).toBe(0);
-    expect(service.getProgram()?.getSourceFile(filePath.replace(/\\/g, "/"))).toBeDefined();
-    expect(service.getLanguageServiceCreateCount()).toBe(1);
-    expect(service.getTypeChecker()).toBeDefined();
-    expect(service.getLanguageServiceCreateCount()).toBe(1);
+    const program = service.getProgram();
+    expect(program?.getSourceFile(filePath.replace(/\\/g, "/"))).toBeDefined();
+    expect(service.getProgram()).toBe(program);
 
     service.dispose();
   });
 
-  it("tracks in-memory file updates through script versions and program snapshots", () => {
+  it("tracks in-memory file updates through program snapshots", () => {
     const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-semantic-update-"));
     const filePath = resolve(root, "types.ts");
     writeFileSync(filePath, "export interface ButtonProps { label: string }\n");
@@ -38,13 +36,10 @@ describe("TypeScriptSemanticService", () => {
       currentDirectory: root,
     });
 
-    expect(service.getVersion(filePath)).toBe(0);
     service.updateFile(
       filePath,
       "export interface ButtonProps { label: string; count?: number }\n",
     );
-    expect(service.getVersion(filePath)).toBe(1);
-
     const sourceFile = service.getProgram()?.getSourceFile(filePath.replace(/\\/g, "/"));
     expect(sourceFile?.text).toContain("count?: number");
 
@@ -63,14 +58,11 @@ describe("TypeScriptSemanticService", () => {
     });
 
     expect(service.getProgram()).toBeDefined();
-    expect(service.getLanguageServiceCreateCount()).toBe(1);
 
     writeFileSync(filePath, "export interface ButtonProps { disabled?: boolean }\n");
     service.invalidateFile(filePath);
 
     const sourceFile = service.getProgram()?.getSourceFile(filePath.replace(/\\/g, "/"));
-    expect(service.getLanguageServiceCreateCount()).toBe(1);
-    expect(service.getVersion(filePath)).toBe(1);
     expect(sourceFile?.text).toContain("disabled?: boolean");
 
     service.dispose();
@@ -98,7 +90,7 @@ describe("TypeScriptSemanticService", () => {
       currentDirectory: root,
     });
 
-    expect(service.getTsconfigFile()).toBe(resolve(root, "tsconfig.json").replace(/\\/g, "/"));
+    expect(service.getConfigFiles()).toContain(resolve(root, "tsconfig.json").replace(/\\/g, "/"));
     expect(service.getProgram()?.getSourceFile(filePath.replace(/\\/g, "/"))).toBeDefined();
 
     service.dispose();

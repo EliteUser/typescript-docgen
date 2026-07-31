@@ -40,9 +40,6 @@ export type GetDocsBatchCall = {
   unsupportedReason: string | undefined;
 };
 export type GetDocsCall = GetDocsGenericCall | GetDocsObjectCall | GetDocsBatchCall;
-export type GetDocsBinding = {
-  localName: string;
-};
 type ExpandImportRangeOptions = {
   code: string;
   start: number;
@@ -70,27 +67,6 @@ type StaticOptionsResult =
       unsupportedReason: string | undefined;
     };
 const DOCGEN_IMPORT_SOURCE = "@synthfall/oxc-ts-docgen";
-export const findGetDocsBindings = (program: Program): GetDocsBinding[] => {
-  const bindings: GetDocsBinding[] = [];
-  for (const stmt of program.body) {
-    if (stmt.type !== "ImportDeclaration") {
-      continue;
-    }
-    const source = stmt.source.value;
-    if (!isDocgenImportSource(source)) {
-      continue;
-    }
-    for (const spec of stmt.specifiers ?? []) {
-      if (spec.type === "ImportSpecifier") {
-        const imported = spec.imported;
-        if (imported.type === "Identifier" && imported.name === "getDocs") {
-          bindings.push({ localName: spec.local.name });
-        }
-      }
-    }
-  }
-  return bindings;
-};
 export const findGetDocsOnlyImportRanges = (
   program: Program,
   code: string,
@@ -291,7 +267,6 @@ const evaluateGetDocsOptions = (options: {
   }
   const expression = resolveStaticExpression({
     expression: argument,
-    constExpressions,
     resolveIdentifier,
     seenIdentifiers: new Set(),
   });
@@ -331,7 +306,6 @@ const evaluateStaticTargetList = (options: {
     }
     const resolvedElement = resolveStaticExpression({
       expression: element,
-      constExpressions,
       seenIdentifiers: new Set(),
     });
     if (resolvedElement.type !== "ObjectExpression") {
@@ -441,9 +415,9 @@ const evaluateJsonValue = (options: {
   return undefined;
 };
 const resolveStaticExpression = (
-  options: StaticEvaluationContext & { expression: Expression },
+  options: Omit<StaticEvaluationContext, "constExpressions"> & { expression: Expression },
 ): Expression => {
-  const { expression, constExpressions, resolveIdentifier, seenIdentifiers } = options;
+  const { expression, resolveIdentifier, seenIdentifiers } = options;
   const unwrapped = unwrapExpression(expression);
   if (unwrapped.type !== "Identifier") {
     return unwrapped;
@@ -458,7 +432,6 @@ const resolveStaticExpression = (
   seenIdentifiers.add(unwrapped.name);
   return resolveStaticExpression({
     expression: init,
-    constExpressions,
     resolveIdentifier,
     seenIdentifiers,
   });

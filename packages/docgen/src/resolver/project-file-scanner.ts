@@ -4,6 +4,7 @@ import { extname, resolve } from "node:path";
 
 import type { DocgenConfig } from "../public/config";
 
+import { errorMessage } from "../utils/errors";
 import { normalizePath } from "../utils/path-utils";
 
 const FALLBACK_INCLUDE_PATTERNS = ["**/*.ts", "**/*.tsx"];
@@ -31,7 +32,7 @@ export const scanProjectFiles = (rootDir: string, config: DocgenConfig): string[
 
     return files.map(normalizePath).filter(isTypeScriptSourceFile).sort(comparePaths);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     throw new Error(
       `Failed to scan project files under "${normalizePath(absoluteRoot)}": ${message}`,
       {

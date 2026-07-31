@@ -183,7 +183,7 @@ const schema = generateDocs({
 });
 ```
 
-The package also exports schema/config types, preset constants,
+The package also exports schema/config types, preset names,
 `generateDocsFromSource()`, and `generateDocsResultFromSource()` for a JSON-safe
 result containing `schema`, `dependencyRecords`, and `diagnostics`.
 
@@ -229,7 +229,6 @@ Common options:
 - `skipPropsWithName`: property names to omit.
 - `skipPropsWithoutDoc`: omit properties without descriptions or tags.
 - `skipPropsFromExternalFiles`: omit properties declared outside the project.
-- `experimentalDebug`: opt-in callback for diagnostic and dependency records.
 
 Property filtering is recursive: the built-in `skipProps*` rules and `propFilter`
 apply to every nested object property in arrays, tuples, functions, mappings,

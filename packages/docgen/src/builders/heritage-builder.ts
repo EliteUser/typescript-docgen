@@ -6,26 +6,28 @@ import type {
   TSTypeParameterDeclaration,
 } from "oxc-parser";
 
-import type { StaticExtractionState } from "../builders/property-extraction-diagnostics";
 import type { DocgenConfig } from "../public/config";
+import type { GenericDocPolicy } from "../resolver/generic-doc-policy";
+import type { ParsedSource } from "../resolver/parser";
+import type { TypeResolver } from "../resolver/resolver";
 import type {
   DocHeritageReference,
   DocProperty,
   DocTypeParam,
   DocTypeReferenceTarget,
 } from "../schema/doc-schema";
-import type { GenericDocPolicy } from "./generic-doc-policy";
-import type { ParsedSource } from "./parser";
-import type { TypeResolver } from "./resolver";
+import type { StaticExtractionState } from "./property-extraction-diagnostics";
 
-import { getTypeArgumentParams } from "../builders/oxc-ast-compat";
-import { isKnownUtilityType } from "../builders/property-extraction-policy";
-import { buildDocType } from "../builders/type-builder";
+import { createGenericDocPolicy } from "../resolver/generic-doc-policy";
+import {
+  applyTypeSubstitutionsToProperties,
+  buildTypeSubstitutions,
+} from "../resolver/generic-substitution";
+import { isIgnoredTypeName } from "../resolver/ignored-types";
 import { normalizePath } from "../utils/path-utils";
 import { offsetToLocation } from "../utils/source-location";
-import { createGenericDocPolicy } from "./generic-doc-policy";
-import { applyTypeSubstitutionsToProperties, buildTypeSubstitutions } from "./generic-substitution";
-import { isIgnoredTypeName } from "./ignored-types";
+import { getTypeArgumentParams } from "./oxc-ast-compat";
+import { isKnownUtilityType } from "./property-extraction-policy";
 const MAX_HERITAGE_DEPTH = 10;
 export type BuildTypeParamsFn = (decl: TSTypeParameterDeclaration | null) => DocTypeParam[];
 export type BuildPropertiesFromSignaturesOptions = {
@@ -188,7 +190,6 @@ export const resolveExtends = (input: ResolveExtendsInput): ResolveExtendsResult
         declarationParsed: resolved.parsed,
         declarationFilePath: resolved.filePath,
         config,
-        buildDocType,
         genericPolicy: options.genericPolicy,
       });
       const substitutedParentProps = applyTypeSubstitutionsToProperties({
@@ -239,7 +240,6 @@ export const resolveExtends = (input: ResolveExtendsInput): ResolveExtendsResult
         declarationParsed: resolved.parsed,
         declarationFilePath: resolved.filePath,
         config,
-        buildDocType,
         genericPolicy: options.genericPolicy,
       });
       allProps.push(

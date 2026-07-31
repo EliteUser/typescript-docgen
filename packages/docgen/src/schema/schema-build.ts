@@ -8,12 +8,12 @@ import type { DocEntry, DocSchema } from "./doc-schema";
 
 import { SchemaBuildDependencyRecorder } from "../graph/schema-build-dependency-recorder";
 import { collectStaticTypeReferenceNames } from "../model/static-type-references";
-import { emitDebugRecord } from "../public/debug";
 import { isIgnoredTypeName } from "../resolver/ignored-types";
 import { findTypeDeclaration } from "../resolver/parser";
 import { attachRelatedToSchema } from "../resolver/related-types";
-import { ResolutionController } from "../resolver/resolution-controller";
-import { TypeScriptSemanticFallbackResolver } from "../semantic/semantic-property-resolver";
+import { resolveDocEntry } from "../resolver/resolution-controller";
+import { createTypeScriptSemanticFallbackResolver } from "../semantic/semantic-property-resolver";
+import { dedupeDiagnostics } from "../utils/diagnostics";
 
 export type DocSchemaBuildOptions = {
   /**
@@ -47,14 +47,7 @@ export type DocSchemaBuildResult = {
    * Generated documentation schema.
    */
   schema: DocSchema;
-  /**
-   * Resolution outcome used to build the primary schema entry.
-   */
-  resolution: ResolutionResult;
-  /**
-   * Parsed source used for dependency analysis.
-   */
-  parsed: ParsedSource;
+  fallbackReason: ResolutionResult["fallbackReason"];
   /**
    * Schema dependency records collected at generation time.
    */
@@ -69,17 +62,12 @@ export const buildDocSchema = (options: DocSchemaBuildOptions): DocSchemaBuildRe
   const { parsed, typeName, filePath, config, resolver, sourceText } = options;
   const dependencyRecorder = new SchemaBuildDependencyRecorder();
   dependencyRecorder.recordSchemaOwner(filePath);
-  const semanticFallback = new TypeScriptSemanticFallbackResolver(config, resolver);
-  const controller = new ResolutionController({
+  const semanticFallback = createTypeScriptSemanticFallbackResolver(config, resolver);
+  const resolution = resolveDocEntry({
     config,
     resolver,
     semanticFallback,
-  });
-  const resolution = controller.resolveEntry({
-    parsed,
-    typeName,
-    filePath,
-    sourceText,
+    request: { parsed, typeName, filePath, sourceText },
   });
   recordStaticReferenceDependencies({
     recorder: dependencyRecorder,
@@ -102,14 +90,11 @@ export const buildDocSchema = (options: DocSchemaBuildOptions): DocSchemaBuildRe
   dependencyRecorder.recordProjectConfigs(resolver.getProjectConfigDependencies(filePath));
   const dependencyRecords = dependencyRecorder.finish();
 
-  emitSchemaDependencyDebug({ config, dependencyRecords });
-
   return {
     schema,
-    resolution,
-    parsed,
+    fallbackReason: resolution.fallbackReason,
     dependencyRecords,
-    diagnostics: mergeDiagnostics(resolution.diagnostics, resolver.getDiagnostics()),
+    diagnostics: dedupeDiagnostics([...resolution.diagnostics, ...resolver.getDiagnostics()]),
   };
 };
 
@@ -214,47 +199,5 @@ const recordStaticReferenceDependencies = (options: {
       referencedName,
       staticReference: true,
     });
-  }
-};
-
-const mergeDiagnostics = (
-  first: ResolverDiagnostic[],
-  second: ResolverDiagnostic[],
-): ResolverDiagnostic[] => {
-  const diagnostics: ResolverDiagnostic[] = [];
-  const seen = new Set<string>();
-
-  for (const diagnostic of [...first, ...second]) {
-    const key = JSON.stringify(diagnostic);
-    if (seen.has(key)) {
-      continue;
-    }
-
-    seen.add(key);
-    diagnostics.push(diagnostic);
-  }
-
-  return diagnostics;
-};
-
-type EmitSchemaDependencyDebugOptions = {
-  /**
-   * Resolved docgen configuration for this build.
-   */
-  config: DocgenConfig;
-  /**
-   * Dependency records produced by this schema build.
-   */
-  dependencyRecords: DocSchemaDependencyRecord[];
-};
-
-const emitSchemaDependencyDebug = (options: EmitSchemaDependencyDebugOptions): void => {
-  const { config, dependencyRecords } = options;
-  if (!config.experimentalDebug) {
-    return;
-  }
-
-  for (const dependency of dependencyRecords) {
-    emitDebugRecord(config, { kind: "schemaDependency", dependency });
   }
 };

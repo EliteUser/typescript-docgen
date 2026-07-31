@@ -12,7 +12,7 @@ import { getLiteralLike } from "./oxc-ast-compat";
 import { recordBoundedExtractionDiagnostic } from "./property-extraction-diagnostics";
 import { isUnsupportedKnownUtilityType, MAX_EXTENDS_DEPTH } from "./property-extraction-policy";
 import { hasUnresolvedExtraction } from "./property-extraction-result";
-import { buildStaticProperty, buildUnresolvedExtractionProperty } from "./static-property-builder";
+import { buildUnresolvedExtractionProperty } from "./static-property-builder";
 import { buildDocType, resolveTypeName } from "./type-builder";
 
 export type RecursivePropertyExtractorOptions = {
@@ -294,21 +294,19 @@ export const extractPropertiesFromUtilityType = (
     });
     const source = offsetToLocation({ parsed, offset: sourceType.start, filePath });
     if (keys) {
-      return [...keys].sort().map((key) =>
-        buildStaticProperty({
-          name: key,
-          type: valueType,
-          optional: false,
-          readonly: false,
-          description: "",
-          tags: {},
-          defaultValue: undefined,
-          source,
-        }),
-      );
+      return [...keys].sort().map((key) => ({
+        name: key,
+        type: valueType,
+        optional: false,
+        readonly: false,
+        description: "",
+        tags: {},
+        defaultValue: undefined,
+        source,
+      }));
     }
     return [
-      buildStaticProperty({
+      {
         name: "[key: string]",
         type: valueType,
         optional: false,
@@ -317,7 +315,7 @@ export const extractPropertiesFromUtilityType = (
         tags: {},
         defaultValue: undefined,
         source,
-      }),
+      },
     ];
   }
 

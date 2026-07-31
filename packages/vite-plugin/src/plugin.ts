@@ -1,7 +1,7 @@
-import type { DocgenConfig, DocgenProjectDiagnostic } from "@synthfall/oxc-ts-docgen";
+import type { DocgenConfig } from "@synthfall/oxc-ts-docgen";
 import type { ModuleNode, Plugin } from "vite";
 
-import { resolveConfig } from "@synthfall/oxc-ts-docgen";
+import { formatDocgenDiagnostic, resolveConfig } from "@synthfall/oxc-ts-docgen";
 import { isAbsolute, resolve as resolvePath } from "node:path";
 
 import type { TransformOptions } from "./transform/transform";
@@ -104,10 +104,7 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
 
       const activeRegistry = getRegistry();
       activeRegistry.clearConsumer(id);
-      clearVirtualModules({
-        map: consumerToVirtualModules,
-        consumerModule: id,
-      });
+      consumerToVirtualModules.delete(normalizePath(id));
       const unresolvedMessages: string[] = [];
       const transformOptions: TransformOptions = {
         compiler: activeRegistry,
@@ -226,17 +223,6 @@ const formatResolverDiagnostics = (registry: TypeRegistry): string[] => {
     .map(formatDocgenDiagnostic);
 };
 
-const formatDocgenDiagnostic = (diagnostic: DocgenProjectDiagnostic): string => {
-  const fileLabel = diagnostic.code.startsWith("tsconfig") ? "tsconfig" : "file";
-  const details = [
-    `[${diagnostic.code}] ${diagnostic.message}`,
-    diagnostic.filePath ? `${fileLabel}: ${diagnostic.filePath}` : undefined,
-    diagnostic.specifier ? `specifier: ${diagnostic.specifier}` : undefined,
-    diagnostic.importer ? `importer: ${diagnostic.importer}` : undefined,
-    diagnostic.cause ? `cause: ${diagnostic.cause}` : undefined,
-  ].filter(Boolean);
-  return details.join(" ");
-};
 const resolvePluginOptions = (
   options: DocgenPluginOptions,
   rootDir: string,
@@ -302,18 +288,4 @@ const parseVirtualDocModuleId = (
   }
 
   return { configHash, sourceFile, typeName };
-};
-type ClearVirtualModulesOptions = {
-  /**
-   * Consumer module whose generated virtual modules should be forgotten.
-   */
-  consumerModule: string;
-  /**
-   * Consumer-to-virtual-module index.
-   */
-  map: Map<string, Set<string>>;
-};
-const clearVirtualModules = (options: ClearVirtualModulesOptions): void => {
-  const { map, consumerModule } = options;
-  map.delete(normalizePath(consumerModule));
 };

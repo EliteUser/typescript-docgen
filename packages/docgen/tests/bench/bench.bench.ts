@@ -48,7 +48,7 @@ const firstFallbackStats = createFallbackBenchmarkStats("first semantic fallback
 const repeatedFallbackStats = createFallbackBenchmarkStats(
   "repeated semantic fallback schema build",
 );
-const repeatedFallbackConfig = createFallbackBenchmarkConfig(repeatedFallbackStats);
+const repeatedFallbackConfig = resolveConfig();
 const repeatedFallbackResolver = new TypeResolver(repeatedFallbackConfig);
 const warmSemanticService = new TypeScriptSemanticService({
   config: resolveConfig(),
@@ -180,7 +180,7 @@ describe("benchmarks", () => {
   });
 
   bench("semantic service warm checker query", () => {
-    warmSemanticService.getTypeChecker();
+    warmSemanticService.getProgram()?.getTypeChecker();
   });
 
   bench("hybrid LinkProps semantic fallback", () => {
@@ -199,7 +199,7 @@ describe("benchmarks", () => {
   });
 
   bench("large first semantic fallback schema build", () => {
-    const config = createFallbackBenchmarkConfig(firstFallbackStats);
+    const config = resolveConfig();
     const resolver = new TypeResolver(config);
     runMeasuredFallbackBuild({
       label: firstFallbackStats.label,
@@ -411,7 +411,6 @@ type FallbackBenchmarkStats = {
   /**
    * Number of builds that reported semantic fallback through debug records.
    */
-  fallbackCount: number;
   /**
    * Sum of measured schema build durations.
    */
@@ -453,7 +452,6 @@ function createFallbackBenchmarkStats(label: string): FallbackBenchmarkStats {
   return {
     label,
     runs: 0,
-    fallbackCount: 0,
     totalDurationMs: 0,
     minDurationMs: Number.POSITIVE_INFINITY,
     maxDurationMs: 0,
@@ -462,26 +460,9 @@ function createFallbackBenchmarkStats(label: string): FallbackBenchmarkStats {
 
 function resetFallbackBenchmarkStats(stats: FallbackBenchmarkStats): void {
   stats.runs = 0;
-  stats.fallbackCount = 0;
   stats.totalDurationMs = 0;
   stats.minDurationMs = Number.POSITIVE_INFINITY;
   stats.maxDurationMs = 0;
-}
-
-function createFallbackBenchmarkConfig(stats: FallbackBenchmarkStats): DocgenConfig {
-  return resolveConfig({
-    experimentalDebug: (record) => {
-      if (record.kind !== "resolution") {
-        return;
-      }
-
-      if (!record.usedSemanticFallback) {
-        return;
-      }
-
-      stats.fallbackCount++;
-    },
-  });
 }
 
 function runMeasuredFallbackBuild(options: RunMeasuredFallbackBuildOptions): void {
@@ -517,7 +498,6 @@ function printFallbackBenchmarkNotes(statsList: FallbackBenchmarkStats[]): void 
       [
         `[bench-note] ${stats.label}`,
         `runs=${stats.runs}`,
-        `semanticFallbacks=${stats.fallbackCount}`,
         `avgMs=${average.toFixed(3)}`,
         `minMs=${stats.minDurationMs.toFixed(3)}`,
         `maxMs=${stats.maxDurationMs.toFixed(3)}`,

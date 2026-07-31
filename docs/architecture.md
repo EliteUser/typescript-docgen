@@ -53,13 +53,14 @@ Core:
 
 - `packages/docgen/src/index.ts`: public package root.
 - `packages/docgen/src/cli.ts`: CLI entry.
-- `packages/docgen/src/public`: API, config, debug records, presets.
+- `packages/docgen/src/public`: API, config, and presets.
 - `packages/docgen/src/schema`: schema types and schema build pipeline.
 - `packages/docgen/src/project`: `DocgenProject`, project type index, schema
   cache.
-- `packages/docgen/src/builders`: static OXC entry/property/type builders.
+- `packages/docgen/src/builders`: static OXC entry/property/type and heritage
+  builders.
 - `packages/docgen/src/resolver`: parser indexes, module resolver, re-export
-  traversal, heritage, generics, related entries, source references.
+  traversal, generics, related entries, source references.
 - `packages/docgen/src/semantic`: TypeScript language service fallback and
   semantic property/type/JSDoc/source conversion.
 - `packages/docgen/src/graph`, `model`, `utils`: dependency records, normalized
@@ -167,6 +168,14 @@ verifies publishable artifacts, and publishes with npm provenance; it does not
 repeat the code-quality pipeline.
 
 ## Maintainer Commands
+
+Enable Corepack once so plain `pnpm` commands use the version pinned by the
+root `packageManager` field:
+
+```bash
+corepack enable pnpm
+pnpm install --frozen-lockfile
+```
 
 Root commands:
 

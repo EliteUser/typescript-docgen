@@ -34,20 +34,18 @@ describe("ProjectSchemaCache", () => {
     const cache = new ProjectSchemaCache({ config, resolver });
     const entries = index.initialize(root);
 
-    expect(cache.registerAll(entries)).toEqual([]);
-    expect(cache.getBuiltEntryCount()).toBe(0);
+    expect(entries.map((entry) => cache.register(entry)).filter(Boolean)).toEqual([]);
 
     const key = index.getTypeKey({ filePath: typesFile, typeName: "ButtonProps" });
     const firstResult = cache.ensureSchema(key);
 
     expect(firstResult?.schema?.entries[0].name).toBe("ButtonProps");
     expect(firstResult?.schema?.related?.map((entry) => entry.name)).toEqual(["TokenName"]);
-    expect(firstResult?.resolution?.fallbackReason).toBe("staticResolved");
+    expect(firstResult?.fallbackReason).toBe("staticResolved");
     expect(firstResult?.dependencyRecords.map((record) => record.kind)).toEqual(
       expect.arrayContaining(["schemaOwner", "entrySource", "relatedEntrySource"]),
     );
     expect(firstResult?.rebuilt).toBe(true);
-    expect(cache.getBuiltEntryCount()).toBe(1);
 
     const secondResult = cache.ensureSchema(key);
 
@@ -78,16 +76,20 @@ describe("ProjectSchemaCache", () => {
       buildMode: "eagerPublic",
     });
     const cache = new ProjectSchemaCache({ config, resolver });
-    const buildResults = cache.registerAll(index.initialize(root));
+    const buildResults = index
+      .initialize(root)
+      .map((entry) => cache.register(entry))
+      .filter((result) => result !== undefined);
 
-    expect(buildResults.map((result) => result.entry?.name)).toEqual(["TokenName", "PublicProps"]);
+    expect(buildResults.map((result) => result.schema?.entries[0]?.name)).toEqual([
+      "TokenName",
+      "PublicProps",
+    ]);
     expect(buildResults[1]?.schema?.related?.map((entry) => entry.name)).toEqual(["TokenName"]);
-    expect(cache.getBuiltEntryCount()).toBe(2);
 
     const internalKey = index.getTypeKey({ filePath: typesFile, typeName: "InternalProps" });
 
-    expect(cache.ensureEntry(internalKey)?.entry?.name).toBe("InternalProps");
-    expect(cache.getBuiltEntryCount()).toBe(3);
+    expect(cache.ensureSchema(internalKey)?.schema?.entries[0]?.name).toBe("InternalProps");
   });
 
   it("rebuilds cached schemas with the shared resolver after invalidation", () => {
@@ -106,7 +108,9 @@ describe("ProjectSchemaCache", () => {
     });
     const cache = new ProjectSchemaCache({ config, resolver });
 
-    cache.registerAll(index.initialize(root));
+    for (const entry of index.initialize(root)) {
+      cache.register(entry);
+    }
 
     const key = index.getTypeKey({ filePath: typesFile, typeName: "ButtonProps" });
     expect(cache.ensureSchema(key)?.schema?.entries[0].properties.map((prop) => prop.name)).toEqual(
@@ -137,7 +141,9 @@ describe("ProjectSchemaCache", () => {
     });
     const cache = new ProjectSchemaCache({ config, resolver });
 
-    cache.registerAll(index.initialize(root));
+    for (const entry of index.initialize(root)) {
+      cache.register(entry);
+    }
 
     const key = index.getTypeKey({ filePath: typesFile, typeName: "ButtonProps" });
     expect(cache.ensureSchema(key)?.schema?.entries[0].name).toBe("ButtonProps");
@@ -149,7 +155,6 @@ describe("ProjectSchemaCache", () => {
 
     expect(result?.rebuilt).toBe(true);
     expect(result?.schema).toBeUndefined();
-    expect(cache.get(key)?.schema).toBeUndefined();
   });
 
   it("clears stale facade cache entries when a processed file changes type names", () => {

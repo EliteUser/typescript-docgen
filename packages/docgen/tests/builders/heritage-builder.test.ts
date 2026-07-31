@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { generateDocs } from "../../src/index";
 
-describe("heritage resolution", () => {
+describe("heritage builder", () => {
   it("merges multi-level inherited interface properties with generic substitution", () => {
     const root = mkdtempSync(join(tmpdir(), "oxc-docgen-heritage-"));
     const baseFile = join(root, "base.ts");

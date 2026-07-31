@@ -5,15 +5,8 @@ import type { DocProperty, DocType } from "../schema/doc-schema";
 import type { GenericDocPolicy } from "./generic-doc-policy";
 import type { ParsedSource } from "./parser";
 
+import { buildDocType } from "../builders/type-builder";
 import { mapDocTypeChildren } from "../model/doc-type-traversal";
-export type BuildDocTypeOptions = {
-  tsType: TSType;
-  parsed: ParsedSource;
-  filePath: string;
-  config: DocgenConfig;
-  genericPolicy?: GenericDocPolicy;
-};
-export type BuildDocTypeFn = (options: BuildDocTypeOptions) => DocType;
 export type BuildTypeSubstitutionsOptions = {
   decl: TSInterfaceDeclaration | TSTypeAliasDeclaration;
   args: TSType[];
@@ -22,7 +15,6 @@ export type BuildTypeSubstitutionsOptions = {
   declarationParsed: ParsedSource;
   declarationFilePath: string;
   config: DocgenConfig;
-  buildDocType: BuildDocTypeFn;
   genericPolicy?: GenericDocPolicy;
 };
 export type ApplyTypeSubstitutionsToPropertiesOptions = {
@@ -46,7 +38,6 @@ export const buildTypeSubstitutions = (
     declarationParsed,
     declarationFilePath,
     config,
-    buildDocType,
     genericPolicy,
   } = options;
   const params = decl.typeParameters?.params ?? [];

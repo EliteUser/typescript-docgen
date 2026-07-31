@@ -41,7 +41,6 @@ describe("ProjectTypeIndex", () => {
 
     const entries = index.initialize(root);
 
-    expect(index.size).toBe(2);
     expect(entries.map((entry) => entry.typeName).sort()).toEqual(["ButtonProps", "LinkProps"]);
     expect(index.getTypeKey({ filePath: buttonFile, typeName: "ButtonProps" })).toBe(
       `stable:${normalize(buttonFile)}:ButtonProps`,

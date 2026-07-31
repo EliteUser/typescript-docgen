@@ -1,5 +1,7 @@
 import type { ParsedSource } from "../resolver/parser";
 import type { DocSourceLocation } from "../schema/doc-schema";
+
+import { normalizePath } from "./path-utils";
 export type OffsetToLocationOptions = {
   parsed: ParsedSource;
   offset: number;
@@ -22,5 +24,5 @@ export const offsetToLocation = (options: OffsetToLocationOptions): DocSourceLoc
   }
   const line = lineIndex + 1;
   const column = offset - lineStarts[lineIndex];
-  return { filePath, line, column };
+  return { filePath: normalizePath(filePath), line, column };
 };

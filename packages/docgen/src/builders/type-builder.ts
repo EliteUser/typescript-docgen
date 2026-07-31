@@ -72,31 +72,11 @@ const buildDocTypeInternal = (options: BuildDocTypeInternalOptions): DocType => 
       depth: depth + 1,
       genericPolicy,
     });
+  const scalar = buildScalarDocType(tsType);
+  if (scalar) {
+    return scalar;
+  }
   switch (tsType.type) {
-    case "TSStringKeyword":
-      return createPrimitiveDocType("string");
-    case "TSNumberKeyword":
-      return createPrimitiveDocType("number");
-    case "TSBooleanKeyword":
-      return createPrimitiveDocType("boolean");
-    case "TSBigIntKeyword":
-      return createPrimitiveDocType("bigint");
-    case "TSSymbolKeyword":
-      return createPrimitiveDocType("symbol");
-    case "TSObjectKeyword":
-      return createPrimitiveDocType("object");
-    case "TSAnyKeyword":
-      return createIntrinsicDocType("any");
-    case "TSUnknownKeyword":
-      return createIntrinsicDocType("unknown");
-    case "TSNeverKeyword":
-      return createIntrinsicDocType("never");
-    case "TSVoidKeyword":
-      return createIntrinsicDocType("void");
-    case "TSNullKeyword":
-      return createIntrinsicDocType("null");
-    case "TSUndefinedKeyword":
-      return createIntrinsicDocType("undefined");
     case "TSIntrinsicKeyword":
       return createIntrinsicDocType("intrinsic");
     case "TSThisType":
@@ -378,6 +358,38 @@ const buildFunctionType = (input: {
   return { kind: "function", parameters: params, returnType };
 };
 export const buildDocTypeShallow = (tsType: TSType, genericPolicy?: GenericDocPolicy): DocType => {
+  const scalar = buildScalarDocType(tsType);
+  if (scalar) {
+    return scalar;
+  }
+  switch (tsType.type) {
+    case "TSLiteralType":
+      return buildLiteralType(tsType.literal);
+    case "TSTypeReference": {
+      const name = resolveTypeName(tsType.typeName);
+      const displayType = resolveGenericDisplayType(name, genericPolicy);
+      if (displayType) {
+        return displayType;
+      }
+      return createReferenceDocType({ name });
+    }
+    case "TSArrayType":
+      return createArrayDocType(buildDocTypeShallow(tsType.elementType, genericPolicy));
+    case "TSUnionType":
+      return createUnionDocType(
+        tsType.types.map((type) => buildDocTypeShallow(type, genericPolicy)),
+      );
+    case "TSIntersectionType":
+      return createIntersectionDocType(
+        tsType.types.map((type) => buildDocTypeShallow(type, genericPolicy)),
+      );
+    case "TSParenthesizedType":
+      return buildDocTypeShallow(tsType.typeAnnotation, genericPolicy);
+    default:
+      return createUnresolvedDocType("<shallow>");
+  }
+};
+const buildScalarDocType = (tsType: TSType): DocType | undefined => {
   switch (tsType.type) {
     case "TSStringKeyword":
       return createPrimitiveDocType("string");
@@ -403,30 +415,8 @@ export const buildDocTypeShallow = (tsType: TSType, genericPolicy?: GenericDocPo
       return createIntrinsicDocType("null");
     case "TSUndefinedKeyword":
       return createIntrinsicDocType("undefined");
-    case "TSLiteralType":
-      return buildLiteralType(tsType.literal);
-    case "TSTypeReference": {
-      const name = resolveTypeName(tsType.typeName);
-      const displayType = resolveGenericDisplayType(name, genericPolicy);
-      if (displayType) {
-        return displayType;
-      }
-      return createReferenceDocType({ name });
-    }
-    case "TSArrayType":
-      return createArrayDocType(buildDocTypeShallow(tsType.elementType, genericPolicy));
-    case "TSUnionType":
-      return createUnionDocType(
-        tsType.types.map((type) => buildDocTypeShallow(type, genericPolicy)),
-      );
-    case "TSIntersectionType":
-      return createIntersectionDocType(
-        tsType.types.map((type) => buildDocTypeShallow(type, genericPolicy)),
-      );
-    case "TSParenthesizedType":
-      return buildDocTypeShallow(tsType.typeAnnotation, genericPolicy);
     default:
-      return createUnresolvedDocType("<shallow>");
+      return undefined;
   }
 };
 const buildMappedType = (tsType: TSMappedType, recurse: (t: TSType) => DocType): DocType => {

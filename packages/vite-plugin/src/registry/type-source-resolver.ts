@@ -10,7 +10,7 @@ export type TypeSourceImportResolver = {
   /**
    * Return files inspected while resolving an imported type, even when the type is not exported.
    */
-  resolveImportedTypeDependencies?: (options: ResolveImportedTypeSourceOptions) => string[];
+  resolveImportedTypeDependencies: (options: ResolveImportedTypeSourceOptions) => string[];
   /**
    * Resolve an import specifier to a concrete source file when declaration lookup fails.
    */
@@ -182,7 +182,7 @@ export const resolveExportedTarget = (
     importedName,
     fromFile,
   };
-  const dependencyFiles = resolver.resolveImportedTypeDependencies?.(dependencyOptions) ?? [];
+  const dependencyFiles = resolver.resolveImportedTypeDependencies(dependencyOptions);
   const unresolvedSourceFile =
     dependencyFiles[0] ??
     resolver.resolveImportPath({

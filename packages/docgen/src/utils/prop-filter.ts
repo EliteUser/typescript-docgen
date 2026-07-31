@@ -2,7 +2,6 @@ import type { DocgenConfig, PropFilterContext } from "../public/config";
 import type { DocEntry, DocProperty } from "../schema/doc-schema";
 
 import { mapDocType } from "../model/doc-type-traversal";
-import { createFilteredPropertyDebugRecord, emitDebugRecord } from "../public/debug";
 import { normalizePath } from "./path-utils";
 export const filterEntryProperties = (input: {
   entry: DocEntry;
@@ -68,7 +67,6 @@ const shouldKeepProperty = (
 ): boolean => {
   const { prop, config, ...context } = input;
   if (config.skipPropsWithName.includes(prop.name)) {
-    emitFilteredProperty({ config, context, reason: "skipPropsWithName" });
     return false;
   }
   if (
@@ -76,25 +74,13 @@ const shouldKeepProperty = (
     prop.description.trim() === "" &&
     Object.keys(prop.tags).length === 0
   ) {
-    emitFilteredProperty({ config, context, reason: "skipPropsWithoutDoc" });
     return false;
   }
   if (config.skipPropsFromExternalFiles && context.external) {
-    emitFilteredProperty({ config, context, reason: "skipPropsFromExternalFiles" });
     return false;
   }
   if (config.propFilter && !config.propFilter(prop, context)) {
-    emitFilteredProperty({ config, context, reason: "propFilter" });
     return false;
   }
   return true;
-};
-type EmitFilteredPropertyOptions = {
-  config: DocgenConfig;
-  context: PropFilterContext;
-  reason: "skipPropsWithName" | "skipPropsWithoutDoc" | "skipPropsFromExternalFiles" | "propFilter";
-};
-const emitFilteredProperty = (options: EmitFilteredPropertyOptions): void => {
-  const { config, context, reason } = options;
-  emitDebugRecord(config, createFilteredPropertyDebugRecord(reason, context));
 };

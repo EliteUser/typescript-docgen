@@ -10,7 +10,6 @@ import type { DocgenConfig } from "../public/config";
 import type { ParsedSource } from "../resolver/parser";
 import type { DocFnParam, DocProperty, DocType } from "../schema/doc-schema";
 
-import { emitDocProperty, normalizeDocProperty } from "../model/property-model";
 import { extractJSDocForNode } from "../utils/jsdoc";
 import { offsetToLocation } from "../utils/source-location";
 import { getCallSignatureLike, getIndexSignatureLike, getLiteralKeyValue } from "./oxc-ast-compat";
@@ -203,7 +202,7 @@ const buildDocumentedStaticProperty = (input: {
     nodeStart,
     tagParsers: context.config.tags,
   });
-  return buildStaticProperty({
+  return {
     ...property,
     description: jsdoc.description,
     tags: jsdoc.tags,
@@ -213,7 +212,7 @@ const buildDocumentedStaticProperty = (input: {
       offset: nodeStart,
       filePath: context.filePath,
     }),
-  });
+  };
 };
 export const extractPropertyName = (
   key: TSPropertySignature["key"] | TSMethodSignature["key"],
@@ -238,7 +237,7 @@ export const buildUnresolvedExtractionProperty = (
   options: BuildUnresolvedExtractionPropertyOptions,
 ): DocProperty => {
   const { text, parsed, filePath, start } = options;
-  return buildStaticProperty({
+  return {
     name: UNRESOLVED_PROPERTY_NAME,
     type: { kind: "unresolved", text },
     optional: false,
@@ -247,13 +246,5 @@ export const buildUnresolvedExtractionProperty = (
     tags: {},
     defaultValue: undefined,
     source: offsetToLocation({ parsed, offset: start, filePath }),
-  });
-};
-export const buildStaticProperty = (property: DocProperty): DocProperty => {
-  return emitDocProperty(
-    normalizeDocProperty({
-      ...property,
-      provenance: { kind: "static", filePath: property.source.filePath },
-    }),
-  );
+  };
 };

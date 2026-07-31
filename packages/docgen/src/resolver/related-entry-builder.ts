@@ -7,7 +7,7 @@ import type { SemanticFallbackResolver } from "./resolution-controller";
 import type { TypeResolver } from "./resolver";
 import type { ReferencedTypeRecord } from "./source-reference-collector";
 
-import { TypeScriptSemanticFallbackResolver } from "../semantic/semantic-property-resolver";
+import { createTypeScriptSemanticFallbackResolver } from "../semantic/semantic-property-resolver";
 import { normalizePath } from "../utils/path-utils";
 import { isIgnoredTypeName } from "./ignored-types";
 import {
@@ -54,7 +54,7 @@ export const buildRelatedDocEntries = (options: BuildRelatedDocEntriesOptions): 
   }
 
   const semanticFallback =
-    inputSemanticFallback ?? new TypeScriptSemanticFallbackResolver(config, resolver);
+    inputSemanticFallback ?? createTypeScriptSemanticFallbackResolver(config, resolver);
   const result: DocEntry[] = [];
   const seenEntries = new Set<string>([typeKey(primary.source.filePath || filePath, primary.name)]);
   const processedRefs = new Set<string>();

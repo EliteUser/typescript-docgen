@@ -6,8 +6,9 @@ import type { DocgenConfig } from "./public/config";
 
 import { generateDocsResultWithResolver } from "./public/api";
 import { resolveConfig } from "./public/config";
-import { formatResolverDiagnostic } from "./resolver/module-resolver";
 import { TypeResolver } from "./resolver/resolver";
+import { formatDocgenDiagnostic } from "./utils/diagnostics";
+import { errorMessage } from "./utils/errors";
 import { matchesGlob, normalizePath } from "./utils/path-utils";
 export type CliIO = {
   cwd: string;
@@ -104,7 +105,7 @@ export const runCli = (args: string[], io: CliIO = defaultIO()): number => {
     if (diagnostics.length > 0) {
       const message = [
         "Resolver diagnostics:",
-        ...diagnostics.map((diagnostic) => `- ${formatResolverDiagnostic(diagnostic)}`),
+        ...diagnostics.map((diagnostic) => `- ${formatDocgenDiagnostic(diagnostic)}`),
       ].join("\n");
       if (parsed.failOnDiagnostics) {
         io.stderr.error(`Error [resolver-diagnostics]: ${message}`);
@@ -118,7 +119,7 @@ export const runCli = (args: string[], io: CliIO = defaultIO()): number => {
     io.stdout.log(output);
     return 0;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     io.stderr.error(`Error ${classifyError(message)}: ${message}`);
     return 1;
   }
@@ -185,7 +186,7 @@ const loadConfigFile = (filePath: string): CliConfigFile => {
   try {
     parsed = JSON.parse(readFileSync(filePath, "utf-8"));
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     throw new Error(`Invalid config JSON in ${filePath}: ${message}`);
   }
   if (!isRecord(parsed)) {

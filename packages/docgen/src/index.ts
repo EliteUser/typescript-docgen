@@ -12,14 +12,8 @@ export type {
   DocHeritageReferenceReason,
 } from "./schema/doc-schema";
 export type { DocgenConfig, DocTagParser, PropFilterContext } from "./public/config";
-export type {
-  DocgenDebugCallback,
-  DocgenDebugRecord,
-  DocgenFilteredPropertyDebugRecord,
-  DocgenResolutionDebugRecord,
-  DocgenSchemaDependencyDebugRecord,
-} from "./public/debug";
 export { resolveConfig, DEFAULT_CONFIG } from "./public/config";
+export { formatDocgenDiagnostic } from "./utils/diagnostics";
 export {
   generateDocsFromSource,
   generateDocsResultFromSource,
@@ -34,12 +28,6 @@ export type {
   GetDocsBatchResult,
   GetDocsTarget,
 } from "./public/api";
-export {
-  DEFAULT_PRESETS,
-  TYPESCRIPT_IGNORE_TYPES,
-  REACT_IGNORE_TYPES,
-  DOM_IGNORE_TYPES,
-} from "./public/presets";
 export type { DocgenPresetName } from "./public/presets";
 
 /**
@@ -51,9 +39,9 @@ export type { DocgenPresetName } from "./public/presets";
 export type {
   DocgenProjectBuildMode,
   DocgenProjectBuildResult,
-  DocgenProjectCacheEntry,
   DocgenProjectDependencyRecord,
   DocgenProjectDiagnostic,
+  DocgenProjectFallbackReason,
   DocgenProjectOptions,
   DocgenProjectRefreshResult,
   DocgenProjectResolveImportedTypeOptions,

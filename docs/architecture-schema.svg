@@ -71,7 +71,7 @@
   <text class="small" x="366" y="474">comments and line starts</text>
 
   <rect class="box core" x="622" y="396" width="246" height="92"/>
-  <text class="label" x="644" y="426">ResolutionController</text>
+  <text class="label" x="644" y="426">resolveDocEntry()</text>
   <text class="small" x="644" y="451">static result classification</text>
   <text class="small" x="644" y="474">semantic fallback routing</text>
 
@@ -108,7 +108,7 @@
   <text class="label" x="150" y="733">TypeScriptSemanticService</text>
 
   <rect class="box semantic" x="480" y="704" width="294" height="46"/>
-  <text class="label" x="502" y="733">TypeScriptSemanticFallbackResolver</text>
+  <text class="label" x="502" y="733">semantic fallback function</text>
 
   <rect class="box schema" x="870" y="704" width="230" height="46"/>
   <text class="label" x="892" y="733">DocSchema v1</text>

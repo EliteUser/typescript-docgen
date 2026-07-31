@@ -10,14 +10,13 @@ import type { DocEntry, DocProperty, DocType } from "../schema/doc-schema";
 import type { SemanticResolverContext } from "./semantic-doc-type-builder";
 
 import { createUnionDocType } from "../model/doc-type-factory";
-import { flattenUnion } from "../model/doc-type-utils";
+import { mergeUnionDocProperty } from "../model/property-merge";
 import { isIgnoredTypeName } from "../resolver/ignored-types";
-import { getSemanticService, updateSemanticFile } from "../resolver/resolver";
 import { normalizePath } from "../utils/path-utils";
 import { filterEntryProperties } from "../utils/prop-filter";
 import { isSemanticObjectLikeType } from "./semantic-doc-type-builder";
 import { buildSemanticProperty } from "./semantic-property-builder";
-import { shouldKeepSemanticExternalProperty } from "./semantic-property-policy";
+import { shouldKeepSemanticProperty } from "./semantic-property-policy";
 
 type TargetDeclaration =
   | TypeScript.InterfaceDeclaration
@@ -64,25 +63,16 @@ type BuildSemanticPropertiesOptions = {
   type: TypeScript.Type;
 };
 
-export class TypeScriptSemanticFallbackResolver implements SemanticFallbackResolver {
-  private readonly config: DocgenConfig;
-  private readonly resolver: TypeResolver;
-
-  constructor(config: DocgenConfig, resolver: TypeResolver) {
-    this.config = config;
-    this.resolver = resolver;
-  }
-
-  resolveEntry(request: SemanticFallbackRequest): DocEntry | undefined {
+export const createTypeScriptSemanticFallbackResolver = (
+  config: DocgenConfig,
+  resolver: TypeResolver,
+): SemanticFallbackResolver => {
+  return (request: SemanticFallbackRequest): DocEntry | undefined => {
     if (request.sourceText !== undefined) {
-      updateSemanticFile({
-        resolver: this.resolver,
-        filePath: request.filePath,
-        source: request.sourceText,
-      });
+      resolver.updateSemanticFile(request.filePath, request.sourceText);
     }
 
-    const service = getSemanticService(this.resolver, request.filePath);
+    const service = resolver.getSemanticService(request.filePath);
     const program = service.getProgram();
     const checker = program?.getTypeChecker();
 
@@ -117,7 +107,7 @@ export class TypeScriptSemanticFallbackResolver implements SemanticFallbackResol
       ts,
       checker,
       rootFile: normalizePath(request.filePath),
-      config: this.config,
+      config,
     };
 
     if (!isSemanticObjectLikeType({ context, type })) {
@@ -130,11 +120,9 @@ export class TypeScriptSemanticFallbackResolver implements SemanticFallbackResol
         ? new Map(request.staticEntry.properties.map((property) => [property.name, property]))
         : undefined;
     const filteredSemanticProperties = buildSemanticProperties({ context, type }).filter((prop) =>
-      shouldKeepSemanticExternalProperty({
+      shouldKeepSemanticProperty({
         prop,
-        config: this.config,
-        rootFile,
-        owner: request.staticEntry,
+        config,
       }),
     );
     const filteredProperties = staticPropertiesByName
@@ -153,11 +141,11 @@ export class TypeScriptSemanticFallbackResolver implements SemanticFallbackResol
             ? request.staticEntry.type
             : { kind: "object", properties: filteredProperties },
       },
-      config: this.config,
+      config,
       rootFile,
     });
-  }
-}
+  };
+};
 
 type MergeStaticAndSemanticUnionPropertiesOptions = {
   /**
@@ -344,23 +332,10 @@ const mergeUnionProperties = (target: DocProperty[], additions: DocProperty[]): 
       continue;
     }
 
-    target[existingIndex] = mergeUnionProperty(target[existingIndex], prop);
+    target[existingIndex] = normalizeUnionPropertyType(
+      mergeUnionDocProperty(target[existingIndex], prop),
+    );
   }
-};
-
-const mergeUnionProperty = (left: DocProperty, right: DocProperty): DocProperty => {
-  return {
-    ...left,
-    type: normalizeMergedUnionDocType(
-      createUnionDocType([...flattenUnion(left.type), ...flattenUnion(right.type)]),
-      left.optional || right.optional,
-    ),
-    optional: left.optional || right.optional,
-    readonly: left.readonly && right.readonly,
-    description: left.description || right.description,
-    tags: { ...right.tags, ...left.tags },
-    defaultValue: left.defaultValue ?? right.defaultValue,
-  };
 };
 
 const findTargetDeclaration = (

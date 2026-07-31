@@ -2,15 +2,15 @@ import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 
 import { ArgTable } from "./components/arg-table/ArgTable";
+import { RelatedEntries } from "./components/related-entries/RelatedEntries";
 import { componentCaseExamples } from "./docs";
 import styles from "./styles.module.css";
 
-const examples = componentCaseExamples;
-
 function App() {
-  const [selectedId, setSelectedId] = useState(examples[0]?.id ?? "");
+  const [selectedId, setSelectedId] = useState(componentCaseExamples[0]?.id ?? "");
 
-  const selectedExample = examples.find((example) => example.id === selectedId) ?? examples[0];
+  const selectedExample =
+    componentCaseExamples.find((example) => example.id === selectedId) ?? componentCaseExamples[0];
   const docs = selectedExample.docs;
   const entry = docs.entries[0];
 
@@ -26,7 +26,7 @@ function App() {
             Examples
           </div>
           <nav className={styles.nav} aria-label="Doc examples">
-            {examples.map((example) => {
+            {componentCaseExamples.map((example) => {
               const selected = example.id === selectedExample.id;
 
               return (
@@ -59,8 +59,10 @@ function App() {
               </div>
 
               <div className={styles.card}>
-                <ArgTable properties={entry.properties} related={docs.related} />
+                <ArgTable properties={entry.properties} />
               </div>
+
+              <RelatedEntries entries={docs.related} />
 
               <details className={styles.json}>
                 <summary className={styles.jsonSummary}>Raw JSON</summary>

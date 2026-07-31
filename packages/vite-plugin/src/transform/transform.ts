@@ -5,6 +5,7 @@ import type {
 } from "@synthfall/oxc-ts-docgen";
 import type { SourceMap } from "magic-string";
 
+import { formatDocgenDiagnostic } from "@synthfall/oxc-ts-docgen";
 import MagicString from "magic-string";
 import { parseSync } from "oxc-parser";
 
@@ -18,7 +19,6 @@ import {
   resolveTypeSource,
 } from "../registry/type-source-resolver";
 import {
-  findGetDocsBindings,
   findGetDocsCalls,
   findGetDocsOnlyImportRanges,
   findVirtualImportInsertionOffset,
@@ -220,11 +220,6 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
     preserveParens: false,
   });
   const program = result.program;
-  const getDocsBindings = findGetDocsBindings(program);
-  if (getDocsBindings.length === 0) {
-    return null;
-  }
-
   const calls = findGetDocsCalls(program, code);
   if (calls.length === 0) {
     return null;
@@ -545,19 +540,13 @@ const resolveStaticTarget = (options: ResolveStaticTargetOptions): TargetResolut
 };
 const recordUnresolvedTarget = (options: RecordUnresolvedTargetOptions): boolean => {
   const { target, compiler, consumerModule, deps, unresolved } = options;
-  deps.push(...target.deps);
-  for (const dep of target.deps) {
-    compiler.registerFileDependency(consumerModule, dep);
-  }
+  registerFileDependencies({ files: target.deps, compiler, consumerModule, deps });
   unresolved.push(target.message);
   return target.watchOnUnchanged === true && target.deps.length > 0;
 };
 const compileSchema = (options: CompileSchemaOptions): DocSchema | undefined => {
   const { request, compiler, consumerModule, deps, unresolved } = options;
-  deps.push(...request.deps);
-  for (const dep of request.deps) {
-    compiler.registerFileDependency(consumerModule, dep);
-  }
+  registerFileDependencies({ files: request.deps, compiler, consumerModule, deps });
   const result = compiler.getSchemaBuildResult(request.resolvedTypeName, request.sourceFile);
   if (!result?.schema) {
     compiler.registerConsumer({
@@ -574,13 +563,25 @@ const compileSchema = (options: CompileSchemaOptions): DocSchema | undefined => 
     typeName: request.resolvedTypeName,
     sourceFile: request.sourceFile,
   });
-  if (result.resolution?.fallbackReason === "semanticFallbackUnavailable") {
+  if (result.fallbackReason === "semanticFallbackUnavailable") {
     unresolved.push(
       `${request.label} requires semantic fallback, but semantic fallback was unavailable for ${request.sourceFile}`,
     );
     return undefined;
   }
   return result.schema;
+};
+const registerFileDependencies = (options: {
+  files: string[];
+  compiler: TransformCompiler;
+  consumerModule: string;
+  deps: string[];
+}): void => {
+  const { files, compiler, consumerModule, deps } = options;
+  deps.push(...files);
+  for (const file of files) {
+    compiler.registerFileDependency(consumerModule, file);
+  }
 };
 const getBuildResultFileDependencies = (options: BuildResultFileDependenciesOptions): string[] => {
   const { result, sourceFile } = options;
@@ -726,17 +727,6 @@ const formatDiagnostics = (
 };
 const uniqueMessages = (messages: string[]): string[] => {
   return [...new Set(messages)];
-};
-const formatDocgenDiagnostic = (diagnostic: DocgenProjectDiagnostic): string => {
-  const fileLabel = diagnostic.code.startsWith("tsconfig") ? "tsconfig" : "file";
-  const details = [
-    `[${diagnostic.code}] ${diagnostic.message}`,
-    diagnostic.filePath ? `${fileLabel}: ${diagnostic.filePath}` : undefined,
-    diagnostic.specifier ? `specifier: ${diagnostic.specifier}` : undefined,
-    diagnostic.importer ? `importer: ${diagnostic.importer}` : undefined,
-    diagnostic.cause ? `cause: ${diagnostic.cause}` : undefined,
-  ].filter(Boolean);
-  return details.join(" ");
 };
 const formatUnsupportedOptionsMessage = (
   unsupportedReason: string | undefined,

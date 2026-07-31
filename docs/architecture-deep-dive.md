@@ -67,18 +67,17 @@ Generation steps:
 
 1. Resolve config from `packages/docgen/src/public/config.ts`.
 2. Parse with `TypeResolver.parseFileCached()`.
-3. Resolve the target through `ResolutionController`.
+3. Resolve the target through the pure `resolveDocEntry()` pipeline.
 4. Build static output with `packages/docgen/src/builders`.
 5. Route to semantic fallback when static extraction marks a semantic boundary.
 6. Attach related entries while a build-scoped recorder captures completed-entry
-   sources, property provenance, heritage and reference targets, actual resolver
+   sources, property locations, heritage and reference targets, actual resolver
    traces, static references, and project configuration files.
 7. Return `DocSchema` plus build metadata for adapters.
 
 Dependency records are not reconstructed by resolving the completed schema a
 second time. Structural facts are recorded when an entry is completed, and
-resolver-trace records come from the resolution result that established the
-target.
+resolver traces are captured while references are annotated.
 
 `packages/docgen/src/project/docgen-project.ts` is the official adapter facade.
 It hides `ProjectTypeIndex`, `ProjectSchemaCache`, `TypeResolver`, diagnostics,
@@ -146,7 +145,8 @@ Changesets is the release source of truth:
   Node 22.12/Vite 7–8 compatibility matrix on every pull request and branch push.
 - The Changesets release job waits for verification, compatibility, and
   performance jobs before it can run on `master`.
-- CI installs pnpm directly with npm; it does not use Corepack.
+- CI uses `pnpm/action-setup`, which reads the version from the root
+  `packageManager` field.
 - Publishing requires `NPM_TOKEN` and emits npm provenance metadata.
 
 The two packages are fixed together because the Vite adapter depends on the

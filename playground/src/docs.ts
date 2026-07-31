@@ -2,82 +2,59 @@ import type { DocSchema } from "@synthfall/oxc-ts-docgen";
 
 import { getDocs } from "@synthfall/oxc-ts-docgen";
 
-import type {
-  ComponentComposedProps,
-  ComponentContractProps,
-  ComponentDomainProps,
-  ComponentFlatProps,
-  ComponentInputProps,
-  ComponentPolymorphicProps,
-  ComponentTextAreaProps,
-  ComponentUnionProps,
-} from "./examples";
-
 export type PlaygroundExample = {
-  /**
-   * Stable key used by the playground sidebar.
-   */
   id: string;
-
-  /**
-   * Requested TypeScript type.
-   */
   typeName: string;
-
-  /**
-   * Generated docgen schema for the requested type.
-   */
   docs: DocSchema;
 };
 
-const componentFlatPropsDocs = getDocs<ComponentFlatProps>();
-const componentPolymorphicPropsDocs = getDocs<ComponentPolymorphicProps>();
-const componentInputPropsDocs = getDocs<ComponentInputProps>();
-const componentTextAreaPropsDocs = getDocs<ComponentTextAreaProps>();
-const componentUnionPropsDocs = getDocs<ComponentUnionProps>();
-const componentDomainPropsDocs = getDocs<ComponentDomainProps>();
-const componentComposedPropsDocs = getDocs<ComponentComposedProps>();
-const componentContractPropsDocs = getDocs<ComponentContractProps>();
-
-export const componentCaseExamples: PlaygroundExample[] = [
+export const componentCaseExamples: readonly PlaygroundExample[] = getDocs([
   {
     id: "component-flat-props",
     typeName: "FlatProps",
-    docs: componentFlatPropsDocs,
+    path: "./examples",
+    symbol: "ComponentFlatProps",
   },
   {
     id: "component-polymorphic-props",
     typeName: "PolymorphicProps",
-    docs: componentPolymorphicPropsDocs,
+    path: "./examples",
+    symbol: "ComponentPolymorphicProps",
   },
   {
     id: "component-input-props",
     typeName: "InputProps",
-    docs: componentInputPropsDocs,
+    path: "./examples",
+    symbol: "ComponentInputProps",
   },
   {
     id: "component-text-area-props",
     typeName: "TextAreaProps",
-    docs: componentTextAreaPropsDocs,
+    path: "./examples",
+    symbol: "ComponentTextAreaProps",
   },
   {
     id: "component-union-props",
     typeName: "UnionProps",
-    docs: componentUnionPropsDocs,
+    path: "./examples",
+    symbol: "ComponentUnionProps",
   },
   {
     id: "component-domain-props",
     typeName: "DomainProps",
-    docs: componentDomainPropsDocs,
+    path: "./examples",
+    symbol: "ComponentDomainProps",
   },
   {
     id: "component-composed-props",
     typeName: "ComposedProps",
-    docs: componentComposedPropsDocs,
+    path: "./examples",
+    symbol: "ComponentComposedProps",
   },
   {
     id: "component-contract-props",
     typeName: "ContractProps",
-    docs: componentContractPropsDocs,
+    path: "./examples",
+    symbol: "ComponentContractProps",
   },
-];
+] as const);

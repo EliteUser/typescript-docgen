@@ -35,10 +35,6 @@ export class ConsumerGraph {
     return new Set(this.typeToConsumers.get(typeKey) ?? []);
   }
 
-  hasTypeConsumers(typeKey: string): boolean {
-    return this.typeToConsumers.has(typeKey);
-  }
-
   getFileConsumers(sourceFile: string): Set<string> {
     return new Set(this.fileToConsumers.get(normalizePath(sourceFile)) ?? []);
   }

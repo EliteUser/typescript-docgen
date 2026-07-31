@@ -2,17 +2,15 @@ import { resolve as resolvePath } from "node:path";
 
 import type { DocSchemaDependencyRecord } from "../graph/dependency-record-types";
 import type { DocgenConfig } from "../public/config";
-import type { ResolverDiagnostic } from "../resolver/module-resolver";
-import type { ResolutionResult } from "../resolver/resolution-controller";
-import type { DocEntry, DocSchema } from "../schema/doc-schema";
-import type {
-  ProjectSchemaCacheBuildResult,
-  ProjectSchemaCacheEntry,
-} from "./project-schema-cache";
+import type { ResolutionFallbackReason } from "../resolver/resolution-controller";
+import type { DocSchema } from "../schema/doc-schema";
+import type { DocgenProjectDiagnostic } from "../utils/diagnostics";
+import type { DocgenProjectBuildResult } from "./project-schema-cache";
 import type { ProjectIndexBuildMode, ProjectTypeIndexEntry } from "./project-type-index";
 
 import { createConfigHash } from "../public/config";
 import { TypeResolver } from "../resolver/resolver";
+import { dedupeDiagnostics } from "../utils/diagnostics";
 import { normalizePath } from "../utils/path-utils";
 import { ProjectDependencyIndex } from "./project-dependency-index";
 import { ProjectSchemaCache } from "./project-schema-cache";
@@ -20,79 +18,13 @@ import { ProjectTypeIndex } from "./project-type-index";
 
 export type DocgenProjectBuildMode = ProjectIndexBuildMode;
 
-export type DocgenProjectDiagnostic = ResolverDiagnostic;
+export type { DocgenProjectDiagnostic } from "../utils/diagnostics";
 
 export type DocgenProjectDependencyRecord = DocSchemaDependencyRecord;
 
-export type DocgenProjectCacheEntry = {
-  /**
-   * Registry/cache key for this schema entry.
-   */
-  key: string;
-  /**
-   * Source file that owns the cached type declaration.
-   */
-  filePath: string;
-  /**
-   * Cached type declaration name.
-   */
-  typeName: string;
-  /**
-   * Lazily or eagerly built primary doc entry.
-   */
-  entry: DocEntry | undefined;
-  /**
-   * Lazily or eagerly built full doc schema, including related entries.
-   */
-  schema: DocSchema | undefined;
-  /**
-   * Resolution outcome used to build the cached entry.
-   */
-  resolution: ResolutionResult | undefined;
-  /**
-   * Dependency records produced with the cached schema.
-   */
-  dependencyRecords: DocSchemaDependencyRecord[];
-  /**
-   * Diagnostics produced while building the cached schema.
-   */
-  diagnostics: DocgenProjectDiagnostic[];
-};
+export type DocgenProjectFallbackReason = ResolutionFallbackReason;
 
-export type DocgenProjectBuildResult = {
-  /**
-   * Registry/cache key that was requested.
-   */
-  key: string;
-  /**
-   * Current cache entry after the build or cache hit.
-   */
-  cacheEntry: DocgenProjectCacheEntry;
-  /**
-   * Built primary doc entry when resolution succeeds.
-   */
-  entry: DocEntry | undefined;
-  /**
-   * Built full doc schema when resolution succeeds.
-   */
-  schema: DocSchema | undefined;
-  /**
-   * Resolution outcome used to build the primary schema entry.
-   */
-  resolution: ResolutionResult | undefined;
-  /**
-   * Schema dependency records collected during the build.
-   */
-  dependencyRecords: DocSchemaDependencyRecord[];
-  /**
-   * Resolver and semantic setup diagnostics collected during the build.
-   */
-  diagnostics: DocgenProjectDiagnostic[];
-  /**
-   * Whether this result came from rebuilding rather than an existing cache hit.
-   */
-  rebuilt: boolean;
-};
+export type { DocgenProjectBuildResult } from "./project-schema-cache";
 
 export type DocgenProjectOptions = {
   /**
@@ -225,32 +157,11 @@ export class DocgenProject {
     return this.configHash;
   }
 
-  getIndexedTypeCount(): number {
-    return this.projectIndex.size;
-  }
-
-  getBuiltEntryCount(): number {
-    return this.schemaCache.getBuiltEntryCount();
-  }
-
-  getDiagnostics(): ResolverDiagnostic[] {
-    const diagnostics: ResolverDiagnostic[] = [];
-    const seen = new Set<string>();
-
-    for (const diagnostic of [
+  getDiagnostics(): DocgenProjectDiagnostic[] {
+    return dedupeDiagnostics([
       ...this.resolver.getDiagnostics(),
       ...this.schemaCache.getDiagnostics(),
-    ]) {
-      const key = JSON.stringify(diagnostic);
-      if (seen.has(key)) {
-        continue;
-      }
-
-      seen.add(key);
-      diagnostics.push(diagnostic);
-    }
-
-    return diagnostics;
+    ]);
   }
 
   initialize(rootDir: string): DocgenProjectBuildResult[] {
@@ -275,27 +186,19 @@ export class DocgenProject {
     return this.registerIndexedEntries(result.entries);
   }
 
-  private hasCacheEntry(key: string): boolean {
-    return this.schemaCache.has(key);
-  }
-
-  private ensureSchema(key: string): DocgenProjectBuildResult | undefined {
-    return this.trackBuildResult(mapBuildResult(this.schemaCache.ensureSchema(key)));
-  }
-
   private rebuildEntry(key: string): DocgenProjectBuildResult | undefined {
     this.dependencyIndex.clearKey(key);
-    return this.trackBuildResult(mapBuildResult(this.schemaCache.rebuildEntry(key)));
+    return this.trackBuildResult(this.schemaCache.rebuildEntry(key));
   }
 
   getSchemaBuildResult(options: DocgenProjectSchemaOptions): DocgenProjectBuildResult | undefined {
     const { sourceFile, typeName } = options;
     const key = this.getTypeKey({ filePath: sourceFile, typeName });
-    if (!this.hasCacheEntry(key) && !this.projectIndex.hasFile(sourceFile)) {
+    if (!this.schemaCache.has(key) && !this.projectIndex.hasFile(sourceFile)) {
       this.processFile(sourceFile);
     }
 
-    return this.ensureSchema(key);
+    return this.trackBuildResult(this.schemaCache.ensureSchema(key));
   }
 
   getSchema(options: DocgenProjectSchemaOptions): DocSchema | undefined {
@@ -357,10 +260,10 @@ export class DocgenProject {
   }
 
   private registerIndexedEntries(entries: ProjectTypeIndexEntry[]): DocgenProjectBuildResult[] {
-    return this.schemaCache
-      .registerAll(entries)
-      .map(mapRequiredBuildResult)
-      .map((result) => this.trackRequiredBuildResult(result));
+    return entries.flatMap((entry) => {
+      const result = this.schemaCache.register(entry);
+      return result ? [this.trackRequiredBuildResult(result)] : [];
+    });
   }
 
   private refreshSourceFile(filePath: string): DocgenProjectRefreshResult {
@@ -466,58 +369,9 @@ export class DocgenProject {
   }
 }
 
-const mapCacheEntry = (
-  entry: ProjectSchemaCacheEntry | undefined,
-): DocgenProjectCacheEntry | undefined => {
-  if (!entry) {
-    return undefined;
-  }
-
-  return {
-    key: entry.key,
-    filePath: entry.filePath,
-    typeName: entry.typeName,
-    entry: entry.entry,
-    schema: entry.schema,
-    resolution: entry.resolution,
-    dependencyRecords: entry.dependencyRecords,
-    diagnostics: entry.diagnostics,
-  };
-};
-
 const shouldIndexProjectFile = (filePath: string, indexed: boolean): boolean => {
   if (indexed) {
     return true;
   }
   return !filePath.endsWith(".d.ts") && (filePath.endsWith(".ts") || filePath.endsWith(".tsx"));
-};
-
-const mapBuildResult = (
-  result: ProjectSchemaCacheBuildResult | undefined,
-): DocgenProjectBuildResult | undefined => {
-  if (!result) {
-    return undefined;
-  }
-
-  return mapRequiredBuildResult(result);
-};
-
-const mapRequiredBuildResult = (
-  result: ProjectSchemaCacheBuildResult,
-): DocgenProjectBuildResult => {
-  const cacheEntry = mapCacheEntry(result.cacheEntry);
-  if (!cacheEntry) {
-    throw new Error("DocgenProject received a schema build result without a cache entry.");
-  }
-
-  return {
-    key: result.key,
-    cacheEntry,
-    entry: result.entry,
-    schema: result.schema,
-    resolution: result.resolution,
-    dependencyRecords: result.dependencyRecords,
-    diagnostics: result.diagnostics,
-    rebuilt: result.rebuilt,
-  };
 };

@@ -102,29 +102,10 @@ const createSemanticFallbackUnavailableResult = (
     version: 1,
     entries: [entry],
   };
-  const resolution = {
-    status: "semanticFallbackRequired",
-    entry,
-    usedSemanticFallback: false,
-    fallbackReason: "semanticFallbackUnavailable",
-    diagnostics: [],
-  } satisfies DocgenProjectBuildResult["resolution"];
-
   return {
     key,
-    cacheEntry: {
-      key,
-      filePath: normalizedSourceFile,
-      typeName,
-      entry,
-      schema,
-      resolution,
-      dependencyRecords: [],
-      diagnostics: [],
-    },
-    entry,
     schema,
-    resolution,
+    fallbackReason: "semanticFallbackUnavailable",
     dependencyRecords: [],
     diagnostics: [],
     rebuilt: true,

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { generateDocsWithResolver } from "../../src/public/api";
 import { resolveConfig } from "../../src/public/config";
-import { getSemanticService, TypeResolver, updateSemanticFile } from "../../src/resolver/resolver";
+import { TypeResolver } from "../../src/resolver/resolver";
 
 describe("TypeResolver semantic service lifecycle", () => {
   it("reuses one semantic service and refreshes snapshots on invalidation", () => {
@@ -14,19 +14,16 @@ describe("TypeResolver semantic service lifecycle", () => {
     writeFileSync(filePath, "export interface ButtonProps { label: string }\n");
 
     const resolver = new TypeResolver(resolveConfig());
-    const service = getSemanticService(resolver, filePath);
-    expect(service.getLanguageServiceCreateCount()).toBe(0);
+    const service = resolver.getSemanticService(filePath);
     expect(service.getProgram()).toBeDefined();
-    expect(service.getLanguageServiceCreateCount()).toBe(1);
 
     writeFileSync(filePath, "export interface ButtonProps { disabled?: boolean }\n");
     resolver.invalidateFile(filePath);
 
-    expect(getSemanticService(resolver, filePath)).toBe(service);
+    expect(resolver.getSemanticService(filePath)).toBe(service);
     expect(service.getProgram()?.getSourceFile(filePath.replace(/\\/g, "/"))?.text).toContain(
       "disabled?: boolean",
     );
-    expect(service.getLanguageServiceCreateCount()).toBe(1);
 
     resolver.dispose();
   });
@@ -37,13 +34,10 @@ describe("TypeResolver semantic service lifecycle", () => {
     writeFileSync(filePath, "export interface ButtonProps { label: string }\n");
 
     const resolver = new TypeResolver(resolveConfig());
-    updateSemanticFile({
-      resolver,
-      filePath,
-      source: "export interface ButtonProps { count?: number }\n",
-    });
+    resolver.updateSemanticFile(filePath, "export interface ButtonProps { count?: number }\n");
 
-    const sourceFile = getSemanticService(resolver, filePath)
+    const sourceFile = resolver
+      .getSemanticService(filePath)
       .getProgram()
       ?.getSourceFile(filePath.replace(/\\/g, "/"));
     expect(sourceFile?.text).toContain("count?: number");
@@ -107,13 +101,17 @@ describe("TypeResolver semantic service lifecycle", () => {
 
     const resolver = new TypeResolver(resolveConfig());
     const schemaA = generateDocsWithResolver({ filePath: indexA, typeName: "Props", resolver });
-    const serviceA = getSemanticService(resolver, indexA);
+    const serviceA = resolver.getSemanticService(indexA);
     const schemaB = generateDocsWithResolver({ filePath: indexB, typeName: "Props", resolver });
-    const serviceB = getSemanticService(resolver, indexB);
+    const serviceB = resolver.getSemanticService(indexB);
 
     expect(serviceA).not.toBe(serviceB);
-    expect(serviceA.getTsconfigFile()).toBe(resolve(packageA, "tsconfig.json").replace(/\\/g, "/"));
-    expect(serviceB.getTsconfigFile()).toBe(resolve(packageB, "tsconfig.json").replace(/\\/g, "/"));
+    expect(serviceA.getConfigFiles()).toContain(
+      resolve(packageA, "tsconfig.json").replace(/\\/g, "/"),
+    );
+    expect(serviceB.getConfigFiles()).toContain(
+      resolve(packageB, "tsconfig.json").replace(/\\/g, "/"),
+    );
     expect(schemaA.entries[0]?.properties.map((prop) => prop.name)).toEqual(["a"]);
     expect(schemaB.entries[0]?.properties.map((prop) => prop.name)).toEqual(["b"]);
 
@@ -133,7 +131,7 @@ describe("TypeResolver semantic service lifecycle", () => {
     writeFileSync(filePath, "export interface ButtonProps { label: string }\n");
 
     const resolver = new TypeResolver(resolveConfig());
-    getSemanticService(resolver, filePath).getProgram();
+    resolver.getSemanticService(filePath).getProgram();
 
     expect(resolver.getDiagnostics()).toEqual(
       expect.arrayContaining([

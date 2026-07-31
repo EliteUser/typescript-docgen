@@ -22,7 +22,7 @@ jobs:
           node-version: 24
 
       - name: Install pnpm
-        run: npm install --global pnpm@11.9.0
+        uses: pnpm/action-setup@v6
 
       - name: Install
         run: pnpm install --frozen-lockfile
@@ -59,7 +59,7 @@ jobs:
           node-version: 22.12.0
 
       - name: Install pnpm
-        run: npm install --global pnpm@11.9.0
+        uses: pnpm/action-setup@v6
 
       - name: Install
         run: pnpm install --frozen-lockfile
@@ -83,7 +83,7 @@ jobs:
           node-version: 22.18.0
 
       - name: Install pnpm
-        run: npm install --global pnpm@11.9.0
+        uses: pnpm/action-setup@v6
 
       - name: Install
         run: pnpm install --frozen-lockfile
@@ -113,7 +113,7 @@ jobs:
           registry-url: https://registry.npmjs.org
 
       - name: Install pnpm
-        run: npm install --global pnpm@11.9.0
+        uses: pnpm/action-setup@v6
 
       - name: Install
         run: pnpm install --frozen-lockfile

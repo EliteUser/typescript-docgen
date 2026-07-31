@@ -11,6 +11,7 @@ import {
   getTypeScriptConfigDependencies,
   TypeScriptSemanticService,
 } from "../semantic/semantic-service";
+import { errorMessage } from "../utils/errors";
 import { ModuleResolver } from "./module-resolver";
 import { parseSource, findTypeDeclaration } from "./parser";
 export type ResolvedType = {
@@ -65,11 +66,6 @@ type ResolveExportFromSourceOptions = {
   visited: Set<string>;
   allowExternal: boolean;
   sourceFiles?: Set<string>;
-};
-export type UpdateSemanticFileOptions = {
-  resolver: TypeResolver;
-  filePath: string;
-  source: string;
 };
 export class TypeResolver {
   private fileCache = new Map<string, CacheEntry>();
@@ -470,25 +466,10 @@ const sourceDiagnosticKey = (diagnostic: ResolverDiagnostic): string => {
   ].join("\0");
 };
 
-const errorMessage = (error: unknown): string => {
-  return error instanceof Error ? error.message : String(error);
-};
-
 const isMissingFileError = (error: unknown): boolean => {
   if (!error || typeof error !== "object" || !("code" in error)) {
     return false;
   }
 
   return error.code === "ENOENT";
-};
-
-export const getSemanticService = (
-  resolver: TypeResolver,
-  filePath?: string,
-): TypeScriptSemanticService => {
-  return resolver.getSemanticService(filePath);
-};
-export const updateSemanticFile = (options: UpdateSemanticFileOptions): void => {
-  const { resolver, filePath, source } = options;
-  resolver.updateSemanticFile(filePath, source);
 };

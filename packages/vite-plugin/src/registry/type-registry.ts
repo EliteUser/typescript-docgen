@@ -30,16 +30,6 @@ export type RegisterConsumerOptions = {
    */
   sourceFile: string;
 };
-type TypeRegistryTypeKeyOptions = {
-  /**
-   * Source file where the requested type is declared.
-   */
-  sourceFile: string;
-  /**
-   * Requested type name.
-   */
-  typeName: string;
-};
 /**
  * Vite-only: pre-built index of project types for fast `getDocs()` transforms, incremental
  * rebuilds, and HMR. Standalone `generateDocs` / CLI do not use this.
@@ -56,12 +46,6 @@ export class TypeRegistry {
   }
   getConfigHash(): string {
     return this.project.getConfigHash();
-  }
-  getIndexedTypeCount(): number {
-    return this.project.getIndexedTypeCount();
-  }
-  getBuiltEntryCount(): number {
-    return this.project.getBuiltEntryCount();
   }
   getDiagnostics(): DocgenProjectDiagnostic[] {
     return this.project.getDiagnostics();
@@ -115,7 +99,7 @@ export class TypeRegistry {
   }
   registerConsumer(options: RegisterConsumerOptions): void {
     const { consumerModule, typeName, sourceFile } = options;
-    const k = this.typeKey({ sourceFile, typeName });
+    const k = this.project.getTypeKey({ filePath: sourceFile, typeName });
     this.consumers.registerTypeConsumer(consumerModule, k);
   }
   registerConsumerModule(consumerModule: string): void {
@@ -126,10 +110,6 @@ export class TypeRegistry {
   }
   clearConsumer(consumerModule: string): void {
     this.consumers.clearConsumer(consumerModule);
-  }
-  private typeKey(options: TypeRegistryTypeKeyOptions): string {
-    const { sourceFile, typeName } = options;
-    return this.project.getTypeKey({ filePath: sourceFile, typeName });
   }
   private reset(): void {
     this.project.dispose();

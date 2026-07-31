@@ -88,9 +88,9 @@ export const buildPropertyTypeAnnotation = (
 
   for (const declaration of declarations) {
     if (context.ts.isMethodSignature(declaration)) {
-      const type = buildMethodSignatureTypeAnnotation({
+      const type = buildSignatureTypeAnnotation({
         context,
-        member: declaration,
+        signature: declaration,
       });
 
       if (type && containsReferenceType(type)) {
@@ -168,9 +168,9 @@ const buildAnyPreservedTypeAnnotation = (
   }
 
   if (context.ts.isFunctionTypeNode(typeNode)) {
-    return buildFunctionTypeAnnotation({
+    return buildSignatureTypeAnnotation({
       context,
-      typeNode,
+      signature: typeNode,
       resolving: options.resolving,
     });
   }
@@ -338,28 +338,24 @@ const buildPreservedTypeListAnnotation = (
   return kind === "union" ? createUnionDocType(members) : createIntersectionDocType(members);
 };
 
-type BuildFunctionTypeAnnotationOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
+type SignatureTypeNode =
+  | TypeScript.FunctionTypeNode
+  | TypeScript.MethodSignature
+  | TypeScript.CallSignatureDeclaration;
+
+type BuildSignatureTypeAnnotationOptions = {
   context: SemanticTypeAnnotationContext;
-  /**
-   * Function type node whose explicit annotations should be preserved.
-   */
-  typeNode: TypeScript.FunctionTypeNode;
-  /**
-   * Declaration positions currently being resolved.
-   */
+  signature: SignatureTypeNode;
   resolving?: Set<string>;
 };
 
-const buildFunctionTypeAnnotation = (
-  options: BuildFunctionTypeAnnotationOptions,
+const buildSignatureTypeAnnotation = (
+  options: BuildSignatureTypeAnnotationOptions,
 ): DocType | undefined => {
-  const { context, typeNode } = options;
+  const { context, signature } = options;
   const parameters: DocFnParam[] = [];
 
-  for (const parameter of typeNode.parameters) {
+  for (const parameter of signature.parameters) {
     const docParam = buildFunctionParameterAnnotation({
       context,
       parameter,
@@ -373,12 +369,14 @@ const buildFunctionTypeAnnotation = (
     parameters.push(docParam);
   }
 
-  const returnType = buildPreservedTypeAnnotation({
-    context,
-    typeNode: typeNode.type,
-    resolving: options.resolving,
-    allowScalar: true,
-  });
+  const returnType = signature.type
+    ? buildPreservedTypeAnnotation({
+        context,
+        typeNode: signature.type,
+        resolving: options.resolving,
+        allowScalar: true,
+      })
+    : createIntrinsicDocType("void");
 
   if (!returnType) {
     return undefined;
@@ -477,9 +475,9 @@ const buildTypeElementProperty = (
   if (context.ts.isMethodSignature(member)) {
     const name = getPropertyNameText(context.ts, member.name);
     const jsDoc = getTypeElementJSDoc({ context, member });
-    const type = buildMethodSignatureTypeAnnotation({
+    const type = buildSignatureTypeAnnotation({
       context,
-      member,
+      signature: member,
       resolving: options.resolving,
     });
 
@@ -537,9 +535,9 @@ const buildTypeElementProperty = (
   }
 
   if (context.ts.isCallSignatureDeclaration(member)) {
-    const type = buildCallSignatureTypeAnnotation({
+    const type = buildSignatureTypeAnnotation({
       context,
-      member,
+      signature: member,
       resolving: options.resolving,
     });
 
@@ -625,116 +623,6 @@ const getCallSignatureJSDoc = (
   }
 
   return getSemanticSignatureJSDoc({ context, signature });
-};
-
-type BuildMethodSignatureTypeAnnotationOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticTypeAnnotationContext;
-  /**
-   * Method member to preserve as a function type.
-   */
-  member: TypeScript.MethodSignature;
-  /**
-   * Declaration positions currently being resolved.
-   */
-  resolving?: Set<string>;
-};
-
-const buildMethodSignatureTypeAnnotation = (
-  options: BuildMethodSignatureTypeAnnotationOptions,
-): DocType | undefined => {
-  const { context, member } = options;
-  const parameters: DocFnParam[] = [];
-
-  for (const parameter of member.parameters) {
-    const docParam = buildFunctionParameterAnnotation({
-      context,
-      parameter,
-      resolving: options.resolving,
-    });
-
-    if (!docParam) {
-      return undefined;
-    }
-
-    parameters.push(docParam);
-  }
-
-  const returnType = member.type
-    ? buildPreservedTypeAnnotation({
-        context,
-        typeNode: member.type,
-        resolving: options.resolving,
-        allowScalar: true,
-      })
-    : createIntrinsicDocType("void");
-
-  if (!returnType) {
-    return undefined;
-  }
-
-  return {
-    kind: "function",
-    parameters,
-    returnType,
-  };
-};
-
-type BuildCallSignatureTypeAnnotationOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticTypeAnnotationContext;
-  /**
-   * Call signature member to preserve as a function type.
-   */
-  member: TypeScript.CallSignatureDeclaration;
-  /**
-   * Declaration positions currently being resolved.
-   */
-  resolving?: Set<string>;
-};
-
-const buildCallSignatureTypeAnnotation = (
-  options: BuildCallSignatureTypeAnnotationOptions,
-): DocType | undefined => {
-  const { context, member } = options;
-  const parameters: DocFnParam[] = [];
-
-  for (const parameter of member.parameters) {
-    const docParam = buildFunctionParameterAnnotation({
-      context,
-      parameter,
-      resolving: options.resolving,
-    });
-
-    if (!docParam) {
-      return undefined;
-    }
-
-    parameters.push(docParam);
-  }
-
-  const returnType = member.type
-    ? buildPreservedTypeAnnotation({
-        context,
-        typeNode: member.type,
-        resolving: options.resolving,
-        allowScalar: true,
-      })
-    : createIntrinsicDocType("void");
-
-  if (!returnType) {
-    return undefined;
-  }
-
-  return {
-    kind: "function",
-    parameters,
-    returnType,
-  };
 };
 
 type BuildTupleTypeAnnotationOptions = {

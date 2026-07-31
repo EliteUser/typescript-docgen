@@ -1,12 +1,16 @@
 import type { NapiResolveOptions } from "oxc-resolver";
 
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { ResolverFactory } from "oxc-resolver";
 
 import type { DocgenConfig } from "../public/config";
-const TS_EXTENSIONS = [".ts", ".tsx", ".d.ts", ".mts", ".cts"];
-const RESOLVE_EXTENSIONS = [...TS_EXTENSIONS, ".js", ".jsx", ".mjs", ".cjs"];
+
+import { errorMessage } from "../utils/errors";
+import { normalizePath } from "../utils/path-utils";
+import { findNearestTsconfig } from "../utils/tsconfig";
+
+const RESOLVE_EXTENSIONS = [".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 export type ResolverDiagnosticCode =
   | "tsconfig-not-found"
   | "tsconfig-invalid"
@@ -27,6 +31,7 @@ export type ResolverDiagnostic = {
 };
 export class ModuleResolver {
   private readonly resolver: ResolverFactory;
+  private readonly resolverWithoutTsconfig: ResolverFactory;
   private readonly resolutionCache = new Map<string, string | undefined>();
   private readonly explicitTsconfig: string | undefined;
   private readonly validatedTsconfigs = new Set<string>();
@@ -35,6 +40,7 @@ export class ModuleResolver {
     this.explicitTsconfig = config.tsconfig ? normalizePath(resolve(config.tsconfig)) : undefined;
     if (this.explicitTsconfig) this.validateTsconfigFile(this.explicitTsconfig);
     this.resolver = this.createResolver(config);
+    this.resolverWithoutTsconfig = new ResolverFactory(createResolverOptions(config, false));
   }
   resolveImport(specifier: string, fromFile: string): string | undefined {
     const key = resolutionCacheKey(specifier, fromFile);
@@ -47,6 +53,7 @@ export class ModuleResolver {
   }
   clearCache(): void {
     this.resolver.clearCache();
+    this.resolverWithoutTsconfig.clearCache();
     this.resolutionCache.clear();
   }
   clearDiagnostics(): void {
@@ -74,12 +81,20 @@ export class ModuleResolver {
       }
     } catch (error) {
       resolutionError = error;
-      // Keep old relative/absolute behavior as the compatibility fallback.
     }
-    const legacyResolved = resolveImportPathLegacy(specifier, fromFile);
-    if (legacyResolved) {
-      this.clearModuleResolutionDiagnostic(specifier, fromFile);
-      return legacyResolved;
+    const hasTsconfigDiagnostic = [...this.diagnostics.values()].some((diagnostic) =>
+      diagnostic.code.startsWith("tsconfig-"),
+    );
+    if (resolutionError || hasTsconfigDiagnostic || specifier.startsWith(".")) {
+      try {
+        const result = this.resolverWithoutTsconfig.resolveFileSync(fromFile, specifier);
+        if (result.path) {
+          this.clearModuleResolutionDiagnostic(specifier, fromFile);
+          return normalizePath(result.path);
+        }
+      } catch {
+        // Report the configured resolver failure below.
+      }
     }
     this.addDiagnostic({
       code: "module-resolution-failed",
@@ -166,17 +181,6 @@ export class ModuleResolver {
     this.diagnostics.delete(moduleResolutionDiagnosticKey(specifier, fromFile));
   }
 }
-export const formatResolverDiagnostic = (diagnostic: ResolverDiagnostic): string => {
-  const fileLabel = diagnostic.code.startsWith("tsconfig") ? "tsconfig" : "file";
-  const details = [
-    `[${diagnostic.code}] ${diagnostic.message}`,
-    diagnostic.filePath ? `${fileLabel}: ${diagnostic.filePath}` : undefined,
-    diagnostic.specifier ? `specifier: ${diagnostic.specifier}` : undefined,
-    diagnostic.importer ? `importer: ${diagnostic.importer}` : undefined,
-    diagnostic.cause ? `cause: ${diagnostic.cause}` : undefined,
-  ].filter(Boolean);
-  return details.join(" ");
-};
 const createResolverOptions = (config: DocgenConfig, useTsconfig = true): NapiResolveOptions => {
   const options: NapiResolveOptions = {
     conditionNames: ["node", "import"],
@@ -196,9 +200,6 @@ const createResolverOptions = (config: DocgenConfig, useTsconfig = true): NapiRe
         : "auto";
   }
   return options;
-};
-const normalizePath = (filePath: string): string => {
-  return filePath.split("\\").join("/");
 };
 const diagnosticKey = (diagnostic: ResolverDiagnostic): string => {
   if (
@@ -221,43 +222,6 @@ const moduleResolutionDiagnosticKey = (specifier: string, fromFile: string): str
 };
 const resolutionCacheKey = (specifier: string, fromFile: string): string => {
   return `${normalizePath(fromFile)}\0${specifier}`;
-};
-const resolveImportPathLegacy = (specifier: string, fromFile: string): string | undefined => {
-  if (!specifier.startsWith(".") && !specifier.startsWith("/") && !isAbsolute(specifier)) {
-    return undefined;
-  }
-  const dir = dirname(fromFile);
-  const base = isAbsolute(specifier) ? specifier : resolve(dir, specifier);
-  if (existsSync(base) && statSync(base).isFile()) {
-    return normalizePath(base);
-  }
-  for (const ext of TS_EXTENSIONS) {
-    const candidate = base + ext;
-    if (existsSync(candidate) && statSync(candidate).isFile()) {
-      return normalizePath(candidate);
-    }
-  }
-  const indexCandidates = TS_EXTENSIONS.map((ext) => join(base, `index${ext}`));
-  for (const candidate of indexCandidates) {
-    if (existsSync(candidate) && statSync(candidate).isFile()) {
-      return normalizePath(candidate);
-    }
-  }
-  return undefined;
-};
-const findNearestTsconfig = (startDir: string): string | undefined => {
-  let current = resolve(startDir);
-  while (true) {
-    const candidate = join(current, "tsconfig.json");
-    if (existsSync(candidate)) {
-      return normalizePath(candidate);
-    }
-    const parent = dirname(current);
-    if (parent === current) {
-      return undefined;
-    }
-    current = parent;
-  }
 };
 const validateTsconfigShape = (value: unknown): string | undefined => {
   if (!isRecord(value)) {
@@ -367,7 +331,4 @@ const stripTrailingCommas = (source: string): string => {
     result += char;
   }
   return result;
-};
-const errorMessage = (error: unknown): string => {
-  return error instanceof Error ? error.message : String(error);
 };

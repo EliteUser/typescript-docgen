@@ -163,15 +163,6 @@ export const collectReferencedTypeRecords = (
   return collector.records.sort(compareReferencedTypeRecords);
 };
 
-export const collectReferencedTypeNames = (entry: DocEntry): Set<string> => {
-  return new Set(
-    collectReferencedTypeRecords({
-      entry,
-      fallbackFilePath: entry.source.filePath,
-    }).map((record) => record.name),
-  );
-};
-
 const uniqueFiles = (files: Array<string | undefined>): string[] => {
   return [...new Set(files.filter((file): file is string => Boolean(file)).map(normalizePath))];
 };

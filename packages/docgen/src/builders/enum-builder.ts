@@ -4,7 +4,6 @@ import type { DocgenConfig } from "../public/config";
 import type { ParsedSource } from "../resolver/parser";
 import type { DocProperty, DocType } from "../schema/doc-schema";
 
-import { emitDocProperty, normalizeDocProperty } from "../model/property-model";
 import { extractJSDocForNode } from "../utils/jsdoc";
 import { offsetToLocation } from "../utils/source-location";
 import { getEnumMembers, type EnumInitializerLike, type EnumMemberLike } from "./oxc-ast-compat";
@@ -36,19 +35,16 @@ export const buildEnumMembers = (options: BuildEnumMembersOptions): DocProperty[
     nextAutoValue = evaluated.nextAutoValue;
     const type = evaluated.type;
     const source = offsetToLocation({ parsed, offset: member.start, filePath });
-    return emitDocProperty(
-      normalizeDocProperty({
-        name,
-        type,
-        optional: false,
-        readonly: true,
-        description: jsdoc.description,
-        tags: jsdoc.tags,
-        defaultValue: jsdoc.defaultValue,
-        source,
-        provenance: { kind: "static", filePath: source.filePath },
-      }),
-    );
+    return {
+      name,
+      type,
+      optional: false,
+      readonly: true,
+      description: jsdoc.description,
+      tags: jsdoc.tags,
+      defaultValue: jsdoc.defaultValue,
+      source,
+    };
   });
 };
 const enumMemberName = (member: EnumMemberLike): string => {

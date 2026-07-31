@@ -1,5 +1,4 @@
 import type { DocEntry, DocProperty, DocTagValue } from "../schema/doc-schema";
-import type { DocgenDebugCallback } from "./debug";
 import type { DocgenPresetName } from "./presets";
 
 import { DEFAULT_PRESETS, isDocgenPresetName, resolvePresetIgnoreTypes } from "./presets";
@@ -85,10 +84,6 @@ export type DocgenConfig = {
    */
   propFilter: ((prop: DocProperty, context: PropFilterContext) => boolean) | undefined;
   /**
-   * Optional diagnostic callback for experimental resolution and dependency records.
-   */
-  experimentalDebug: DocgenDebugCallback | undefined;
-  /**
    * Property names to omit recursively from generated entries.
    */
   skipPropsWithName: string[];
@@ -112,7 +107,6 @@ export const DEFAULT_CONFIG: DocgenConfig = {
   tsconfig: undefined,
   tags: {},
   propFilter: undefined,
-  experimentalDebug: undefined,
   skipPropsWithName: [],
   skipPropsWithoutDoc: false,
   skipPropsFromExternalFiles: false,
@@ -142,10 +136,6 @@ export const resolveConfig = (partial?: Partial<DocgenConfig>): DocgenConfig => 
     tsconfig: normalizeOptionalStringOption("tsconfig", options.tsconfig),
     tags,
     propFilter: normalizeOptionalFunctionOption("propFilter", options.propFilter),
-    experimentalDebug: normalizeOptionalFunctionOption(
-      "experimentalDebug",
-      options.experimentalDebug,
-    ),
     skipPropsWithName:
       normalizeStringArrayOption("skipPropsWithName", options.skipPropsWithName) ?? [],
     skipPropsWithoutDoc: normalizeBooleanOption("skipPropsWithoutDoc", options.skipPropsWithoutDoc),

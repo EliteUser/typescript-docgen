@@ -6,7 +6,6 @@ import type { ParsedSource } from "./parser";
 import type { TypeResolver } from "./resolver";
 
 import { buildStaticDocEntry } from "../builders/entry-builder";
-import { emitDebugRecord } from "../public/debug";
 export type ResolutionRequest = {
   parsed: ParsedSource;
   typeName: string;
@@ -17,9 +16,7 @@ export type SemanticFallbackRequest = ResolutionRequest & {
   staticEntry: DocEntry;
   staticStatus: StaticResolutionStatus;
 };
-export type SemanticFallbackResolver = {
-  resolveEntry(request: SemanticFallbackRequest): DocEntry | undefined;
-};
+export type SemanticFallbackResolver = (request: SemanticFallbackRequest) => DocEntry | undefined;
 export type ResolutionFallbackReason =
   | "staticResolved"
   | "staticAnalysis"
@@ -48,110 +45,6 @@ export type ResolutionResult = {
    */
   diagnostics: ResolverDiagnostic[];
 };
-export type ResolutionControllerOptions = {
-  /**
-   * Resolved docgen config for this controller.
-   */
-  config: DocgenConfig;
-  /**
-   * Static resolver used by the OXC path.
-   */
-  resolver: TypeResolver;
-  /**
-   * Optional semantic fallback used in hybrid analysis.
-   */
-  semanticFallback?: SemanticFallbackResolver;
-};
-export class ResolutionController {
-  private readonly config: DocgenConfig;
-  private readonly resolver: TypeResolver;
-  private readonly semanticFallback: SemanticFallbackResolver | undefined;
-
-  constructor(options: ResolutionControllerOptions) {
-    const { config, resolver, semanticFallback } = options;
-
-    this.config = config;
-    this.resolver = resolver;
-    this.semanticFallback = semanticFallback;
-  }
-  resolveEntry(request: ResolutionRequest): ResolutionResult {
-    const staticResult = buildStaticDocEntry({
-      parsed: request.parsed,
-      typeName: request.typeName,
-      filePath: request.filePath,
-      config: this.config,
-      resolver: this.resolver,
-    });
-    if (
-      this.config.analysis !== "hybrid" ||
-      staticResult.status !== "semanticFallbackRequired" ||
-      !staticResult.entry
-    ) {
-      const fallbackReason = getStaticFallbackReason({
-        analysis: this.config.analysis,
-        status: staticResult.status,
-        hasEntry: Boolean(staticResult.entry),
-      });
-      emitDebugRecord(this.config, {
-        kind: "resolution",
-        typeName: request.typeName,
-        filePath: request.filePath,
-        analysis: this.config.analysis,
-        staticStatus: staticResult.status,
-        usedSemanticFallback: false,
-        entryKind: staticResult.entry?.kind,
-      });
-      return {
-        ...staticResult,
-        usedSemanticFallback: false,
-        fallbackReason,
-        diagnostics: this.collectDiagnostics(staticResult.diagnostics),
-      };
-    }
-    const semanticEntry = this.semanticFallback?.resolveEntry({
-      ...request,
-      staticEntry: staticResult.entry,
-      staticStatus: staticResult.status,
-    });
-    if (!semanticEntry) {
-      emitDebugRecord(this.config, {
-        kind: "resolution",
-        typeName: request.typeName,
-        filePath: request.filePath,
-        analysis: this.config.analysis,
-        staticStatus: staticResult.status,
-        usedSemanticFallback: false,
-        entryKind: staticResult.entry.kind,
-      });
-      return {
-        ...staticResult,
-        usedSemanticFallback: false,
-        fallbackReason: "semanticFallbackUnavailable",
-        diagnostics: this.collectDiagnostics(staticResult.diagnostics),
-      };
-    }
-    emitDebugRecord(this.config, {
-      kind: "resolution",
-      typeName: request.typeName,
-      filePath: request.filePath,
-      analysis: this.config.analysis,
-      staticStatus: staticResult.status,
-      usedSemanticFallback: true,
-      entryKind: semanticEntry.kind,
-    });
-    return {
-      status: "resolved",
-      entry: semanticEntry,
-      usedSemanticFallback: true,
-      fallbackReason: "semanticFallbackSucceeded",
-      diagnostics: this.resolver.getDiagnostics(),
-    };
-  }
-
-  private collectDiagnostics(staticDiagnostics: ResolverDiagnostic[]): ResolverDiagnostic[] {
-    return [...this.resolver.getDiagnostics(), ...staticDiagnostics];
-  }
-}
 type ResolveDocEntryOptions = {
   request: ResolutionRequest;
   config: DocgenConfig;
@@ -161,11 +54,51 @@ type ResolveDocEntryOptions = {
 
 export const resolveDocEntry = (options: ResolveDocEntryOptions): ResolutionResult => {
   const { request, config, resolver, semanticFallback } = options;
-  return new ResolutionController({
+  const staticResult = buildStaticDocEntry({
+    parsed: request.parsed,
+    typeName: request.typeName,
+    filePath: request.filePath,
     config,
     resolver,
-    semanticFallback,
-  }).resolveEntry(request);
+  });
+  if (
+    config.analysis !== "hybrid" ||
+    staticResult.status !== "semanticFallbackRequired" ||
+    !staticResult.entry
+  ) {
+    return {
+      ...staticResult,
+      usedSemanticFallback: false,
+      fallbackReason: getStaticFallbackReason({
+        analysis: config.analysis,
+        status: staticResult.status,
+        hasEntry: Boolean(staticResult.entry),
+      }),
+      diagnostics: [...resolver.getDiagnostics(), ...staticResult.diagnostics],
+    };
+  }
+
+  const semanticEntry = semanticFallback?.({
+    ...request,
+    staticEntry: staticResult.entry,
+    staticStatus: staticResult.status,
+  });
+  if (!semanticEntry) {
+    return {
+      ...staticResult,
+      usedSemanticFallback: false,
+      fallbackReason: "semanticFallbackUnavailable",
+      diagnostics: [...resolver.getDiagnostics(), ...staticResult.diagnostics],
+    };
+  }
+
+  return {
+    status: "resolved",
+    entry: semanticEntry,
+    usedSemanticFallback: true,
+    fallbackReason: "semanticFallbackSucceeded",
+    diagnostics: resolver.getDiagnostics(),
+  };
 };
 type GetStaticFallbackReasonOptions = {
   analysis: DocgenConfig["analysis"];

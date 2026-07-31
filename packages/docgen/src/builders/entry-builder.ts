@@ -6,15 +6,14 @@ import type { DocEntry, DocHeritageReference, DocType } from "../schema/doc-sche
 
 import { visitDocType } from "../model/doc-type-traversal";
 import { createGenericDocPolicy } from "../resolver/generic-doc-policy";
-import { resolveExtends } from "../resolver/heritage";
 import { findTypeDeclaration } from "../resolver/parser";
 import { extractJSDocForNode } from "../utils/jsdoc";
 import { filterEntryProperties } from "../utils/prop-filter";
 import { offsetToLocation } from "../utils/source-location";
 import { buildEnumMembers } from "./enum-builder";
+import { resolveExtends } from "./heritage-builder";
 import { createStaticExtractionState } from "./property-extraction-diagnostics";
 import {
-  buildObjectDocType,
   buildPropertiesFromSignatures,
   buildTypeParams,
   extractPropertiesFromType,
@@ -40,9 +39,6 @@ type BuildDocEntryOptions = {
   resolver?: TypeResolver;
 };
 
-export const buildDocEntry = (options: BuildDocEntryOptions): DocEntry | undefined => {
-  return buildStaticDocEntry(options).entry;
-};
 export const buildStaticDocEntry = (options: BuildDocEntryOptions): StaticDocEntryResult => {
   const { parsed, typeName, filePath, config, resolver } = options;
   const state: StaticExtractionState = createStaticExtractionState();
@@ -104,7 +100,7 @@ const buildDocEntryInternal = (options: BuildDocEntryInternalOptions): DocEntry 
       properties = [...merged, ...properties];
       heritage = inherited.references.length > 0 ? inherited.references : undefined;
     }
-    const type = buildObjectDocType(properties);
+    const type: DocType = { kind: "object", properties };
     return filterEntryProperties({
       entry: {
         name: typeName,

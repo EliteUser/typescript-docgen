@@ -1,19 +1,15 @@
 import type { DocSchemaDependencyRecord } from "../graph/dependency-record-types";
 import type { DocgenConfig } from "../public/config";
 import type { ResolverDiagnostic } from "../resolver/module-resolver";
-import type { ParsedSource } from "../resolver/parser";
-import type { ResolutionResult } from "../resolver/resolution-controller";
+import type { ResolutionFallbackReason } from "../resolver/resolution-controller";
 import type { TypeResolver } from "../resolver/resolver";
-import type { DocEntry, DocSchema } from "../schema/doc-schema";
+import type { DocSchema } from "../schema/doc-schema";
 import type { ProjectTypeIndexEntry } from "./project-type-index";
 
 import { buildDocSchema } from "../schema/schema-build";
+import { dedupeDiagnostics } from "../utils/diagnostics";
 
-export type ProjectSchemaCacheEntry = {
-  /**
-   * Registry/cache key for this schema entry.
-   */
-  key: string;
+type ProjectSchemaCacheEntry = {
   /**
    * Source file that owns the cached type declaration.
    */
@@ -23,17 +19,10 @@ export type ProjectSchemaCacheEntry = {
    */
   typeName: string;
   /**
-   * Lazily or eagerly built primary doc entry.
-   */
-  entry: DocEntry | undefined;
-  /**
    * Lazily or eagerly built full doc schema, including related entries.
    */
   schema: DocSchema | undefined;
-  /**
-   * Resolution outcome used to build the cached entry.
-   */
-  resolution: ResolutionResult | undefined;
+  fallbackReason: ResolutionFallbackReason | undefined;
   /**
    * Dependency records produced with the cached schema.
    */
@@ -44,27 +33,16 @@ export type ProjectSchemaCacheEntry = {
   diagnostics: ResolverDiagnostic[];
 };
 
-export type ProjectSchemaCacheBuildResult = {
+export type DocgenProjectBuildResult = {
   /**
    * Registry/cache key that was requested.
    */
   key: string;
   /**
-   * Current cache entry after the build or cache hit.
-   */
-  cacheEntry: ProjectSchemaCacheEntry;
-  /**
-   * Built primary doc entry when resolution succeeds.
-   */
-  entry: DocEntry | undefined;
-  /**
    * Built full doc schema when resolution succeeds.
    */
-  schema: DocSchema | undefined;
-  /**
-   * Resolution outcome used to build the primary schema entry.
-   */
-  resolution: ResolutionResult | undefined;
+  schema?: DocSchema;
+  fallbackReason?: ResolutionFallbackReason;
   /**
    * Schema dependency records collected during the build.
    */
@@ -73,10 +51,6 @@ export type ProjectSchemaCacheBuildResult = {
    * Resolver and semantic setup diagnostics collected during the build.
    */
   diagnostics: ResolverDiagnostic[];
-  /**
-   * Parsed source used for dependency analysis when a build occurred.
-   */
-  parsed: ParsedSource | undefined;
   /**
    * Whether this result came from rebuilding rather than an existing cache hit.
    */
@@ -112,53 +86,18 @@ export class ProjectSchemaCache {
     this.resolver = resolver;
   }
 
-  get size(): number {
-    return this.entries.size;
-  }
-
-  getBuiltEntryCount(): number {
-    let count = 0;
-
-    for (const entry of this.entries.values()) {
-      if (entry.entry) {
-        count++;
-      }
-    }
-
-    return count;
-  }
-
   getBuiltKeys(): string[] {
-    return [...this.entries.values()]
-      .filter((entry) => entry.entry !== undefined || entry.schema !== undefined)
-      .map((entry) => entry.key);
+    return [...this.entries].filter(([, entry]) => entry.schema !== undefined).map(([key]) => key);
   }
 
   getDiagnostics(): ResolverDiagnostic[] {
-    const diagnostics: ResolverDiagnostic[] = [];
-    const seen = new Set<string>();
-
-    for (const entry of this.entries.values()) {
-      for (const diagnostic of entry.diagnostics) {
-        const key = JSON.stringify(diagnostic);
-        if (seen.has(key)) {
-          continue;
-        }
-
-        seen.add(key);
-        diagnostics.push(diagnostic);
-      }
-    }
-
-    return diagnostics;
+    return dedupeDiagnostics([...this.entries.values()].flatMap((entry) => entry.diagnostics));
   }
 
-  register(entry: ProjectTypeIndexEntry): ProjectSchemaCacheBuildResult | undefined {
+  register(entry: ProjectTypeIndexEntry): DocgenProjectBuildResult | undefined {
     this.entries.set(entry.key, {
-      key: entry.key,
-      entry: undefined,
       schema: undefined,
-      resolution: undefined,
+      fallbackReason: undefined,
       dependencyRecords: [],
       diagnostics: [],
       filePath: entry.filePath,
@@ -172,59 +111,15 @@ export class ProjectSchemaCache {
     return undefined;
   }
 
-  registerAll(entries: ProjectTypeIndexEntry[]): ProjectSchemaCacheBuildResult[] {
-    const results: ProjectSchemaCacheBuildResult[] = [];
-
-    for (const entry of entries) {
-      const result = this.register(entry);
-      if (result) {
-        results.push(result);
-      }
-    }
-
-    return results;
-  }
-
   has(key: string): boolean {
     return this.entries.has(key);
-  }
-
-  get(key: string): ProjectSchemaCacheEntry | undefined {
-    return this.entries.get(key);
-  }
-
-  keys(): IterableIterator<string> {
-    return this.entries.keys();
   }
 
   delete(key: string): void {
     this.entries.delete(key);
   }
 
-  ensureEntry(key: string): ProjectSchemaCacheBuildResult | undefined {
-    const cached = this.entries.get(key);
-    if (!cached) {
-      return undefined;
-    }
-
-    if (cached.entry) {
-      return {
-        key,
-        cacheEntry: cached,
-        entry: cached.entry,
-        schema: cached.schema,
-        resolution: cached.resolution,
-        dependencyRecords: cached.dependencyRecords,
-        diagnostics: cached.diagnostics,
-        parsed: undefined,
-        rebuilt: false,
-      };
-    }
-
-    return this.rebuildEntry(key);
-  }
-
-  ensureSchema(key: string): ProjectSchemaCacheBuildResult | undefined {
+  ensureSchema(key: string): DocgenProjectBuildResult | undefined {
     const cached = this.entries.get(key);
     if (!cached) {
       return undefined;
@@ -233,13 +128,10 @@ export class ProjectSchemaCache {
     if (cached.schema) {
       return {
         key,
-        cacheEntry: cached,
-        entry: cached.entry,
         schema: cached.schema,
-        resolution: cached.resolution,
+        fallbackReason: cached.fallbackReason,
         dependencyRecords: cached.dependencyRecords,
         diagnostics: cached.diagnostics,
-        parsed: undefined,
         rebuilt: false,
       };
     }
@@ -247,7 +139,7 @@ export class ProjectSchemaCache {
     return this.rebuildEntry(key);
   }
 
-  rebuildEntry(key: string): ProjectSchemaCacheBuildResult | undefined {
+  rebuildEntry(key: string): DocgenProjectBuildResult | undefined {
     const cached = this.entries.get(key);
     if (!cached) {
       return undefined;
@@ -257,9 +149,8 @@ export class ProjectSchemaCache {
     if (!parsed) {
       const next: ProjectSchemaCacheEntry = {
         ...cached,
-        entry: undefined,
         schema: undefined,
-        resolution: undefined,
+        fallbackReason: undefined,
         dependencyRecords: [],
         diagnostics: this.resolver.getDiagnostics(),
       };
@@ -268,13 +159,10 @@ export class ProjectSchemaCache {
 
       return {
         key,
-        cacheEntry: next,
-        entry: undefined,
         schema: undefined,
-        resolution: undefined,
+        fallbackReason: undefined,
         dependencyRecords: [],
         diagnostics: next.diagnostics,
-        parsed: undefined,
         rebuilt: true,
       };
     }
@@ -287,12 +175,11 @@ export class ProjectSchemaCache {
       resolver: this.resolver,
     });
     const { schema } = generation;
-    const entry = schema.entries[0];
+    const hasEntry = schema.entries.length > 0;
     const next: ProjectSchemaCacheEntry = {
       ...cached,
-      entry,
-      schema: entry ? schema : undefined,
-      resolution: generation.resolution,
+      schema: hasEntry ? schema : undefined,
+      fallbackReason: generation.fallbackReason,
       dependencyRecords: generation.dependencyRecords,
       diagnostics: generation.diagnostics,
     };
@@ -301,13 +188,10 @@ export class ProjectSchemaCache {
 
     return {
       key,
-      cacheEntry: next,
-      entry,
       schema: next.schema,
-      resolution: next.resolution,
+      fallbackReason: next.fallbackReason,
       dependencyRecords: next.dependencyRecords,
       diagnostics: next.diagnostics,
-      parsed,
       rebuilt: true,
     };
   }

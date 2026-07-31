@@ -53,16 +53,15 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@oxc-project/types": "^0.140.0",
     "comment-parser": "^1.4.7",
     "fast-glob": "^3.3.3",
-    "oxc-parser": "^0.140.0",
+    "oxc-parser": "^0.142.0",
     "oxc-resolver": "^11.24.2",
-    "picomatch": "^4.0.4",
+    "picomatch": "^4.0.5",
     "typescript": "~6.0.3"
   },
   "devDependencies": {
-    "@types/node": "^24.12.4",
+    "@types/node": "^24.13.3",
     "@types/picomatch": "^4.0.3"
   },
   "engines": {

@@ -1,11 +1,14 @@
 import type * as TypeScript from "typescript";
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 
 import type { DocgenConfig } from "../public/config";
 import type { ResolverDiagnostic } from "../resolver/module-resolver";
+
+import { normalizePath } from "../utils/path-utils";
+import { findNearestTsconfig } from "../utils/tsconfig";
 const require = createRequire(import.meta.url);
 let cachedTypeScript: typeof TypeScript | undefined;
 export type SemanticServiceOptions = {
@@ -89,11 +92,9 @@ export class TypeScriptSemanticService {
   private readonly scripts = new Map<string, ScriptState>();
   private readonly ts: typeof TypeScript;
   private readonly compilerOptions: TypeScript.CompilerOptions;
-  private readonly tsconfigFile: string | undefined;
   private readonly configFiles: string[];
   private readonly diagnostics: ResolverDiagnostic[];
   private languageService: TypeScript.LanguageService | undefined;
-  private languageServiceCreateCount = 0;
   constructor(options: SemanticServiceOptions) {
     this.config = options.config;
     this.ts = loadTypeScript();
@@ -104,7 +105,6 @@ export class TypeScriptSemanticService {
       currentDirectory: this.currentDirectory,
     });
     this.compilerOptions = project.options;
-    this.tsconfigFile = project.tsconfigFile;
     this.configFiles = project.configFiles;
     this.diagnostics = project.diagnostics;
     for (const filePath of project.fileNames) this.rootFiles.add(normalizePath(filePath));
@@ -136,18 +136,6 @@ export class TypeScriptSemanticService {
   }
   getProgram(): TypeScript.Program | undefined {
     return this.getLanguageService().getProgram();
-  }
-  getTypeChecker(): TypeScript.TypeChecker | undefined {
-    return this.getProgram()?.getTypeChecker();
-  }
-  getVersion(filePath: string): number | undefined {
-    return this.scripts.get(normalizePath(resolve(filePath)))?.version;
-  }
-  getLanguageServiceCreateCount(): number {
-    return this.languageServiceCreateCount;
-  }
-  getTsconfigFile(): string | undefined {
-    return this.tsconfigFile;
   }
   getConfigFiles(): string[] {
     return [...this.configFiles];
@@ -183,31 +171,27 @@ export class TypeScriptSemanticService {
       host,
       this.ts.createDocumentRegistry(false, this.currentDirectory),
     );
-    this.languageServiceCreateCount++;
     return this.languageService;
   }
   private getScriptSnapshot(fileName: string): TypeScript.IScriptSnapshot | undefined {
-    const normalized = normalizePath(resolve(fileName));
-    const existing = this.scripts.get(normalized);
-    if (existing) {
-      return existing.snapshot;
-    }
-    const snapshot = readSnapshot(normalized);
-    if (snapshot) this.scripts.set(normalized, { version: 0, snapshot });
-    return snapshot;
+    return this.getOrLoadScript(fileName)?.snapshot;
   }
   private getScriptVersion(fileName: string): number {
+    return this.getOrLoadScript(fileName)?.version ?? 0;
+  }
+  private getOrLoadScript(fileName: string): ScriptState | undefined {
     const normalized = normalizePath(resolve(fileName));
     const existing = this.scripts.get(normalized);
     if (existing) {
-      return existing.version;
+      return existing;
     }
     const snapshot = readSnapshot(normalized);
     if (!snapshot) {
-      return 0;
+      return undefined;
     }
-    this.scripts.set(normalized, { version: 0, snapshot });
-    return 0;
+    const script = { version: 0, snapshot };
+    this.scripts.set(normalized, script);
+    return script;
   }
 }
 type ProjectConfig = {
@@ -303,20 +287,6 @@ const defaultCompilerOptions = (ts: typeof TypeScript): TypeScript.CompilerOptio
     allowJs: false,
   };
 };
-const findNearestTsconfig = (startDir: string): string | undefined => {
-  let current = normalizePath(resolve(startDir));
-  while (true) {
-    const candidate = normalizePath(resolve(current, "tsconfig.json"));
-    if (existsSync(candidate) && statSync(candidate).isFile()) {
-      return candidate;
-    }
-    const parent = normalizePath(dirname(current));
-    if (parent === current) {
-      return undefined;
-    }
-    current = parent;
-  }
-};
 const readSnapshot = (filePath: string): TypeScript.IScriptSnapshot | undefined => {
   try {
     return loadTypeScript().ScriptSnapshot.fromString(readFileSync(filePath, "utf-8"));
@@ -341,7 +311,4 @@ type FormatTsDiagnosticOptions = {
 const formatTsDiagnostic = (options: FormatTsDiagnosticOptions): string => {
   const { ts, diagnostic } = options;
   return ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
-};
-const normalizePath = (filePath: string): string => {
-  return filePath.split("\\").join("/");
 };
