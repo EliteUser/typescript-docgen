@@ -8,7 +8,6 @@ import type { DocProperty } from "../schema/doc-schema";
 import type { StaticExtractionState } from "./property-extraction-diagnostics";
 
 import { offsetToLocation } from "../utils/source-location";
-import { getLiteralLike } from "./oxc-ast-compat";
 import { recordBoundedExtractionDiagnostic } from "./property-extraction-diagnostics";
 import { isUnsupportedKnownUtilityType, MAX_EXTENDS_DEPTH } from "./property-extraction-policy";
 import { hasUnresolvedExtraction } from "./property-extraction-result";
@@ -422,7 +421,7 @@ const extractLiteralKey = (literal: TSLiteral): string | undefined => {
   if (literal.type !== "Literal") {
     return undefined;
   }
-  const value = getLiteralLike(literal).value;
+  const value = literal.value;
   if (typeof value === "string" || typeof value === "number") {
     return String(value);
   }

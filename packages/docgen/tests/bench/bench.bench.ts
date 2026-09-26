@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
-import { afterAll, describe, bench } from "vitest";
+import { afterAll, describe, test } from "vitest";
 
 import type { DocgenConfig } from "../../src/index";
 
@@ -85,186 +85,230 @@ afterAll(() => {
 });
 
 describe("benchmarks", () => {
-  bench("parse simple interface", () => {
-    const source = fixture("simple-interface.ts");
-    generateDocsFromSource({
-      source,
-      typeName: "ButtonProps",
-      fileName: "simple-interface.ts",
-    });
+  test("parse simple interface", async ({ bench }) => {
+    await bench("parse simple interface", () => {
+      const source = fixture("simple-interface.ts");
+      generateDocsFromSource({
+        source,
+        typeName: "ButtonProps",
+        fileName: "simple-interface.ts",
+      });
+    }).run();
   });
 
-  bench("parse type alias with JSDoc", () => {
-    const source = fixture("type-alias.ts");
-    generateDocsFromSource({
-      source,
-      typeName: "ThemeConfig",
-      fileName: "type-alias.ts",
-    });
+  test("parse type alias with JSDoc", async ({ bench }) => {
+    await bench("parse type alias with JSDoc", () => {
+      const source = fixture("type-alias.ts");
+      generateDocsFromSource({
+        source,
+        typeName: "ThemeConfig",
+        fileName: "type-alias.ts",
+      });
+    }).run();
   });
 
-  bench("parse nested objects", () => {
-    const source = fixture("nested-objects.ts");
-    generateDocsFromSource({
-      source,
-      typeName: "StyledProps",
-      fileName: "nested-objects.ts",
-    });
+  test("parse nested objects", async ({ bench }) => {
+    await bench("parse nested objects", () => {
+      const source = fixture("nested-objects.ts");
+      generateDocsFromSource({
+        source,
+        typeName: "StyledProps",
+        fileName: "nested-objects.ts",
+      });
+    }).run();
   });
 
-  bench("parse generics", () => {
-    const source = fixture("generics.ts");
-    generateDocsFromSource({
-      source,
-      typeName: "GenericCollectionProps",
-      fileName: "generics.ts",
-    });
+  test("parse generics", async ({ bench }) => {
+    await bench("parse generics", () => {
+      const source = fixture("generics.ts");
+      generateDocsFromSource({
+        source,
+        typeName: "GenericCollectionProps",
+        fileName: "generics.ts",
+      });
+    }).run();
   });
 
-  bench("parse advanced types", () => {
-    const source = fixture("advanced-types.ts");
-    generateDocsFromSource({
-      source,
-      typeName: "Config",
-      fileName: "advanced-types.ts",
-    });
+  test("parse advanced types", async ({ bench }) => {
+    await bench("parse advanced types", () => {
+      const source = fixture("advanced-types.ts");
+      generateDocsFromSource({
+        source,
+        typeName: "Config",
+        fileName: "advanced-types.ts",
+      });
+    }).run();
   });
 
-  bench("parse with JSDoc tags", () => {
-    const source = fixture("jsdoc-tags.ts");
-    generateDocsFromSource({
-      source,
-      typeName: "DocumentedProps",
-      fileName: "jsdoc-tags.ts",
-    });
+  test("parse with JSDoc tags", async ({ bench }) => {
+    await bench("parse with JSDoc tags", () => {
+      const source = fixture("jsdoc-tags.ts");
+      generateDocsFromSource({
+        source,
+        typeName: "DocumentedProps",
+        fileName: "jsdoc-tags.ts",
+      });
+    }).run();
   });
 
-  bench("representative component props", () => {
-    const source = fixture("real-component-props.ts");
-    generateDocsFromSource({
-      source,
-      typeName: "ButtonProps",
-      fileName: "real-component-props.ts",
-    });
+  test("representative component props", async ({ bench }) => {
+    await bench("representative component props", () => {
+      const source = fixture("real-component-props.ts");
+      generateDocsFromSource({
+        source,
+        typeName: "ButtonProps",
+        fileName: "real-component-props.ts",
+      });
+    }).run();
   });
 
-  bench("file-based with cross-file resolution", () => {
-    generateDocs({
-      filePath: resolve(__dirname, "..", "fixtures", "cross-file", "button.ts"),
-      typeName: "ButtonProps",
-    });
+  test("file-based with cross-file resolution", async ({ bench }) => {
+    await bench("file-based with cross-file resolution", () => {
+      generateDocs({
+        filePath: resolve(__dirname, "..", "fixtures", "cross-file", "button.ts"),
+        typeName: "ButtonProps",
+      });
+    }).run();
   });
 
-  bench("multi-level inheritance resolution", () => {
-    generateDocs({
-      filePath: resolve(__dirname, "..", "fixtures", "cross-file", "icon-button.ts"),
-      typeName: "IconButtonProps",
-    });
+  test("multi-level inheritance resolution", async ({ bench }) => {
+    await bench("multi-level inheritance resolution", () => {
+      generateDocs({
+        filePath: resolve(__dirname, "..", "fixtures", "cross-file", "icon-button.ts"),
+        typeName: "IconButtonProps",
+      });
+    }).run();
   });
 
-  bench("alias and barrel-heavy resolution", () => {
-    generateDocs({
-      filePath: aliasBarrelFixture,
-      typeName: "ButtonProps",
-    });
+  test("alias and barrel-heavy resolution", async ({ bench }) => {
+    await bench("alias and barrel-heavy resolution", () => {
+      generateDocs({
+        filePath: aliasBarrelFixture,
+        typeName: "ButtonProps",
+      });
+    }).run();
   });
 
-  bench("semantic service cold program creation", () => {
-    const service = new TypeScriptSemanticService({
-      config: resolveConfig(),
-      rootFiles: [semanticFixture],
-      currentDirectory: dirname(semanticFixture),
-    });
-    service.getProgram();
-    service.dispose();
+  test("semantic service cold program creation", async ({ bench }) => {
+    await bench("semantic service cold program creation", () => {
+      const service = new TypeScriptSemanticService({
+        config: resolveConfig(),
+        rootFiles: [semanticFixture],
+        currentDirectory: dirname(semanticFixture),
+      });
+      service.getProgram();
+      service.dispose();
+    }).run();
   });
 
-  bench("semantic service warm checker query", () => {
-    warmSemanticService.getProgram()?.getTypeChecker();
+  test("semantic service warm checker query", async ({ bench }) => {
+    await bench("semantic service warm checker query", () => {
+      warmSemanticService.getProgram()?.getTypeChecker();
+    }).run();
   });
 
-  bench("hybrid LinkProps semantic fallback", () => {
-    generateDocs({
-      filePath: hybridLinkPropsFixture,
-      typeName: "LinkProps",
-    });
+  test("hybrid LinkProps semantic fallback", async ({ bench }) => {
+    await bench("hybrid LinkProps semantic fallback", () => {
+      generateDocs({
+        filePath: hybridLinkPropsFixture,
+        typeName: "LinkProps",
+      });
+    }).run();
   });
 
-  bench("large static-only schema build baseline", () => {
-    generateDocs({
-      filePath: largeFallbackFixture.staticFile,
-      typeName: "StaticCardProps",
-      config: { analysis: "static" },
-    });
+  test("large static-only schema build baseline", async ({ bench }) => {
+    await bench("large static-only schema build baseline", () => {
+      generateDocs({
+        filePath: largeFallbackFixture.staticFile,
+        typeName: "StaticCardProps",
+        config: { analysis: "static" },
+      });
+    }).run();
   });
 
-  bench("large first semantic fallback schema build", () => {
-    const config = resolveConfig();
-    const resolver = new TypeResolver(config);
-    runMeasuredFallbackBuild({
-      label: firstFallbackStats.label,
-      filePath: largeFallbackFixture.linkFile,
-      typeName: "LargeLinkProps",
-      resolver,
-      config,
-    });
-    resolver.dispose();
+  test("large first semantic fallback schema build", async ({ bench }) => {
+    await bench("large first semantic fallback schema build", () => {
+      const config = resolveConfig();
+      const resolver = new TypeResolver(config);
+      runMeasuredFallbackBuild({
+        label: firstFallbackStats.label,
+        filePath: largeFallbackFixture.linkFile,
+        typeName: "LargeLinkProps",
+        resolver,
+        config,
+      });
+      resolver.dispose();
+    }).run();
   });
 
-  bench("large repeated semantic fallback schema build", () => {
-    runMeasuredFallbackBuild({
-      label: repeatedFallbackStats.label,
-      filePath: largeFallbackFixture.linkFile,
-      typeName: "LargeLinkProps",
-      resolver: repeatedFallbackResolver,
-      config: repeatedFallbackConfig,
-    });
+  test("large repeated semantic fallback schema build", async ({ bench }) => {
+    await bench("large repeated semantic fallback schema build", () => {
+      runMeasuredFallbackBuild({
+        label: repeatedFallbackStats.label,
+        filePath: largeFallbackFixture.linkFile,
+        typeName: "LargeLinkProps",
+        resolver: repeatedFallbackResolver,
+        config: repeatedFallbackConfig,
+      });
+    }).run();
   });
 
-  bench("project source refresh", () => {
-    const project = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
-    project.initialize(hmrFixture.root);
-    project.getSchemaBuildResult({
-      typeName: "LinkProps",
-      sourceFile: hmrFixture.linkFile,
-    });
-    project.refreshFile(hmrFixture.nativeFile);
-    project.dispose();
+  test("project source refresh", async ({ bench }) => {
+    await bench("project source refresh", () => {
+      const project = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
+      project.initialize(hmrFixture.root);
+      project.getSchemaBuildResult({
+        typeName: "LinkProps",
+        sourceFile: hmrFixture.linkFile,
+      });
+      project.refreshFile(hmrFixture.nativeFile);
+      project.dispose();
+    }).run();
   });
 
-  bench("large semantic fallback project refresh", () => {
-    const project = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
-    project.initialize(largeFallbackFixture.root);
-    project.getSchemaBuildResult({
-      typeName: "LargeLinkProps",
-      sourceFile: largeFallbackFixture.linkFile,
-    });
-    project.refreshFile(largeFallbackFixture.anchorFile);
-    project.dispose();
+  test("large semantic fallback project refresh", async ({ bench }) => {
+    await bench("large semantic fallback project refresh", () => {
+      const project = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
+      project.initialize(largeFallbackFixture.root);
+      project.getSchemaBuildResult({
+        typeName: "LargeLinkProps",
+        sourceFile: largeFallbackFixture.linkFile,
+      });
+      project.refreshFile(largeFallbackFixture.anchorFile);
+      project.dispose();
+    }).run();
   });
 
-  bench("large project indexOnly startup", () => {
-    const project = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
-    project.initialize(largeRegistryFixture.root);
-    project.dispose();
+  test("large project indexOnly startup", async ({ bench }) => {
+    await bench("large project indexOnly startup", () => {
+      const project = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
+      project.initialize(largeRegistryFixture.root);
+      project.dispose();
+    }).run();
   });
 
-  bench("large project indexOnly startup plus lazy schema build", () => {
-    const project = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
-    project.initialize(largeRegistryFixture.root);
-    project.getSchemaBuildResult({
-      typeName: largeRegistryFixture.targetTypeName,
-      sourceFile: largeRegistryFixture.targetFile,
-    });
-    project.dispose();
+  test("large project indexOnly startup plus lazy schema build", async ({ bench }) => {
+    await bench("large project indexOnly startup plus lazy schema build", () => {
+      const project = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
+      project.initialize(largeRegistryFixture.root);
+      project.getSchemaBuildResult({
+        typeName: largeRegistryFixture.targetTypeName,
+        sourceFile: largeRegistryFixture.targetFile,
+      });
+      project.dispose();
+    }).run();
   });
 
-  bench("large project leaf dependency refresh", () => {
-    leafRefreshProject.refreshFile(largeRegistryFixture.leafFile);
+  test("large project leaf dependency refresh", async ({ bench }) => {
+    await bench("large project leaf dependency refresh", () => {
+      leafRefreshProject.refreshFile(largeRegistryFixture.leafFile);
+    }).run();
   });
 
-  bench("large project config refresh", () => {
-    broadRefreshProject.refreshFile(join(largeRegistryFixture.root, "tsconfig.json"));
+  test("large project config refresh", async ({ bench }) => {
+    await bench("large project config refresh", () => {
+      broadRefreshProject.refreshFile(join(largeRegistryFixture.root, "tsconfig.json"));
+    }).run();
   });
 });
 
@@ -409,9 +453,6 @@ type FallbackBenchmarkStats = {
    */
   runs: number;
   /**
-   * Number of builds that reported semantic fallback through debug records.
-   */
-  /**
    * Sum of measured schema build durations.
    */
   totalDurationMs: number;
@@ -443,7 +484,7 @@ type RunMeasuredFallbackBuildOptions = {
    */
   resolver: TypeResolver;
   /**
-   * Config carrying benchmark debug instrumentation.
+   * Config used for the measured build.
    */
   config: DocgenConfig;
 };

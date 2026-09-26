@@ -2,7 +2,7 @@ import type { DocSchemaDependencyRecord } from "../graph/dependency-record-types
 import type { DocgenConfig } from "../public/config";
 import type { ResolverDiagnostic } from "../resolver/module-resolver";
 import type { ParsedSource } from "../resolver/parser";
-import type { ResolutionResult, SemanticFallbackResolver } from "../resolver/resolution-controller";
+import type { ResolutionResult } from "../resolver/resolution-controller";
 import type { TypeResolver } from "../resolver/resolver";
 import type { DocEntry, DocSchema } from "./doc-schema";
 
@@ -10,9 +10,8 @@ import { SchemaBuildDependencyRecorder } from "../graph/schema-build-dependency-
 import { collectStaticTypeReferenceNames } from "../model/static-type-references";
 import { isIgnoredTypeName } from "../resolver/ignored-types";
 import { findTypeDeclaration } from "../resolver/parser";
-import { attachRelatedToSchema } from "../resolver/related-types";
+import { attachRelatedToSchema } from "../resolver/related-entry-builder";
 import { resolveDocEntry } from "../resolver/resolution-controller";
-import { createTypeScriptSemanticFallbackResolver } from "../semantic/semantic-property-resolver";
 import { dedupeDiagnostics } from "../utils/diagnostics";
 
 export type DocSchemaBuildOptions = {
@@ -62,11 +61,9 @@ export const buildDocSchema = (options: DocSchemaBuildOptions): DocSchemaBuildRe
   const { parsed, typeName, filePath, config, resolver, sourceText } = options;
   const dependencyRecorder = new SchemaBuildDependencyRecorder();
   dependencyRecorder.recordSchemaOwner(filePath);
-  const semanticFallback = createTypeScriptSemanticFallbackResolver(config, resolver);
   const resolution = resolveDocEntry({
     config,
     resolver,
-    semanticFallback,
     request: { parsed, typeName, filePath, sourceText },
   });
   recordStaticReferenceDependencies({
@@ -83,7 +80,6 @@ export const buildDocSchema = (options: DocSchemaBuildOptions): DocSchemaBuildRe
     ownerFile: filePath,
     resolver,
     config,
-    semanticFallback,
     sourceText,
     dependencyRecorder,
   });
@@ -120,10 +116,6 @@ type BuildSchemaFromResolutionOptions = {
    */
   config: DocgenConfig;
   /**
-   * Shared semantic fallback resolver for primary and related entries.
-   */
-  semanticFallback: SemanticFallbackResolver;
-  /**
    * In-memory source text for the root file when no on-disk file exists.
    */
   sourceText?: string;
@@ -131,16 +123,8 @@ type BuildSchemaFromResolutionOptions = {
 };
 
 const buildSchemaFromResolution = (options: BuildSchemaFromResolutionOptions): DocSchema => {
-  const {
-    resolution,
-    parsed,
-    ownerFile,
-    resolver,
-    config,
-    semanticFallback,
-    sourceText,
-    dependencyRecorder,
-  } = options;
+  const { resolution, parsed, ownerFile, resolver, config, sourceText, dependencyRecorder } =
+    options;
   const entries: DocEntry[] = [];
   if (resolution.entry) {
     entries.push(resolution.entry);
@@ -156,7 +140,6 @@ const buildSchemaFromResolution = (options: BuildSchemaFromResolutionOptions): D
     filePath: ownerFile,
     resolver,
     config,
-    semanticFallback,
     parsedOverride: parsed,
     sourceTextOverride: sourceText,
     dependencyRecorder,

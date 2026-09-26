@@ -10,7 +10,11 @@ import MagicString from "magic-string";
 import { parseSync } from "oxc-parser";
 
 import type { TypeSourceImportResolver } from "../registry/type-source-resolver";
-import type { GetDocsStaticTarget } from "../scanner/get-docs-call-scanner";
+import type {
+  GetDocsCall,
+  GetDocsStaticTarget,
+  GetDocsTypeImport,
+} from "../scanner/get-docs-call-scanner";
 import type { VirtualModuleRequest } from "./transform-writer";
 
 import {
@@ -19,9 +23,9 @@ import {
   resolveTypeSource,
 } from "../registry/type-source-resolver";
 import {
-  findGetDocsCalls,
   findGetDocsOnlyImportRanges,
   findVirtualImportInsertionOffset,
+  scanGetDocsModule,
 } from "../scanner/get-docs-call-scanner";
 import { createInlineSchemaReplacement, createVirtualSchemaReplacement } from "./transform-writer";
 export type { VirtualModuleRequest } from "./transform-writer";
@@ -220,7 +224,8 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
     preserveParens: false,
   });
   const program = result.program;
-  const calls = findGetDocsCalls(program, code);
+  const scan = scanGetDocsModule(program, code);
+  const calls = scan.calls;
   if (calls.length === 0) {
     return null;
   }
@@ -308,7 +313,7 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
       call.kind === "generic"
         ? resolveGenericCall({
             call,
-            program,
+            typeImports: scan.typeImports,
             currentFile: id,
             resolver: compiler,
             unresolved,
@@ -382,7 +387,7 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
     return null;
   }
   if (unresolved.length === 0) {
-    const importRanges = findGetDocsOnlyImportRanges(program, code, transformedCallStarts);
+    const importRanges = findGetDocsOnlyImportRanges(scan, code, transformedCallStarts);
     edits.push(...importRanges.map((range) => ({ ...range, content: "" })));
   }
   if (virtualImports.length > 0) {
@@ -423,13 +428,13 @@ export const applyTransformPlan = (options: {
   };
 };
 const resolveGenericCall = (options: {
-  call: Extract<ReturnType<typeof findGetDocsCalls>[number], { kind: "generic" }>;
-  program: ReturnType<typeof parseSync>["program"];
+  call: Extract<GetDocsCall, { kind: "generic" }>;
+  typeImports: Map<string, GetDocsTypeImport>;
   currentFile: string;
   resolver: TypeSourceImportResolver;
   unresolved: string[];
 }): TargetResolution | undefined => {
-  const { call, program, currentFile, resolver, unresolved } = options;
+  const { call, typeImports, currentFile, resolver, unresolved } = options;
   const typeArgSource = call.typeArgText;
   if (!typeArgSource) {
     unresolved.push(`getDocs call at ${call.start} is missing a type argument`);
@@ -443,7 +448,7 @@ const resolveGenericCall = (options: {
   }
   const resolvedSource = resolveTypeSource({
     typeName,
-    program,
+    typeImports,
     currentFile,
     resolver,
   });
@@ -490,7 +495,7 @@ const resolveGenericCall = (options: {
   };
 };
 const resolveObjectCall = (options: {
-  call: Extract<ReturnType<typeof findGetDocsCalls>[number], { kind: "object" }>;
+  call: Extract<GetDocsCall, { kind: "object" }>;
   currentFile: string;
   resolver: TypeSourceImportResolver;
   unresolved: string[];
@@ -650,22 +655,22 @@ const createBatchReplacement = (options: {
     );
   }
   const entries = batchSchemas.map((item) => {
-    const virtual = createVirtualSchemaReplacement(
-      {
-        consumerFile,
-        sourceFile: item.sourceFile,
-        typeName: item.resolvedTypeName,
-        localTypeName: item.target.symbol,
-        index: allocateVirtualModuleIndex(),
-        bindingName: allocateVirtualBinding(),
-      },
+    const docsExpression = createSchemaReplacement({
+      schema: item.schema,
+      consumerFile,
+      sourceFile: item.sourceFile,
+      resolvedTypeName: item.resolvedTypeName,
+      requestedTypeName: item.target.symbol,
+      outputMode,
       createVirtualModuleId,
-    );
-    virtualImports.push(virtual.importStatement);
-    virtualModules.push(virtual.moduleId);
+      allocateVirtualBinding,
+      allocateVirtualModuleIndex,
+      virtualImports,
+      virtualModules,
+    });
     return createVirtualBatchEntry({
       metadata: item.target.metadata,
-      docsExpression: virtual.replacement,
+      docsExpression,
     });
   });
   return `[${entries.join(",")}]`;
@@ -675,12 +680,7 @@ const createVirtualBatchEntry = (options: {
   docsExpression: string;
 }): string => {
   const { metadata, docsExpression } = options;
-  const fields = Object.entries(metadata).map((entry) => {
-    const [key, value] = entry;
-    return `${JSON.stringify(key)}:${JSON.stringify(value)}`;
-  });
-  fields.push(`"docs":${docsExpression}`);
-  return `{${fields.join(",")}}`;
+  return `{...${createInlineSchemaReplacement(metadata)},"docs":${docsExpression}}`;
 };
 const inferLang = (fileName: string): "ts" | "tsx" | "js" | "jsx" => {
   if (fileName.endsWith(".tsx")) {

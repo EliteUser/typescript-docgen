@@ -12,6 +12,7 @@ import {
   TypeScriptSemanticService,
 } from "../semantic/semantic-service";
 import { errorMessage } from "../utils/errors";
+import { normalizePath } from "../utils/path-utils";
 import { ModuleResolver } from "./module-resolver";
 import { parseSource, findTypeDeclaration } from "./parser";
 export type ResolvedType = {
@@ -72,16 +73,12 @@ export class TypeResolver {
   private resolvingStack = new Set<string>();
   private semanticServices = new Map<string, TypeScriptSemanticService>();
   private projectConfigDependencies = new Map<string, string[]>();
-  private sourceDiagnosticKeys = new Set<string>();
-  private sourceDiagnostics: ResolverDiagnostic[] = [];
+  private sourceDiagnostics = new Map<string, ResolverDiagnostic>();
   private moduleResolver: ModuleResolver;
   readonly config: DocgenConfig;
   constructor(config: DocgenConfig) {
     this.config = config;
     this.moduleResolver = new ModuleResolver(config);
-  }
-  private cacheKey(filePath: string): string {
-    return filePath.split("\\").join("/");
   }
   resolveType(options: ResolveTypeOptions): ResolvedType | undefined {
     return this.resolveTypeInternal({
@@ -94,7 +91,7 @@ export class TypeResolver {
   }
   private resolveTypeInternal(options: ResolveTypeInternalOptions): ResolvedType | undefined {
     const { typeName, fromFile, fromParsed } = options;
-    const stackKey = `${this.cacheKey(fromFile)}:${typeName}`;
+    const stackKey = `${normalizePath(fromFile)}:${typeName}`;
     if (this.resolvingStack.has(stackKey)) {
       return undefined;
     }
@@ -176,7 +173,7 @@ export class TypeResolver {
       exportName: importedName,
       fromFile: resolvedPath,
       fromParsed: targetParsed,
-      visited: new Set([`${this.cacheKey(resolvedPath)}:${importedName}`]),
+      visited: new Set([`${normalizePath(resolvedPath)}:${importedName}`]),
       allowExternal: options.allowExternal,
       sourceFiles,
     });
@@ -191,15 +188,15 @@ export class TypeResolver {
     return { resolved: resolvedWithImport, sourceFiles: resolvedWithImport.sourceFiles };
   }
   parseFileCached(filePath: string): ParsedSource | undefined {
-    const key = this.cacheKey(filePath);
-    this.clearSourceDiagnostics(filePath);
+    const key = normalizePath(filePath);
+    this.sourceDiagnostics.delete(key);
 
     let mtime: number;
     try {
       const stats = statSync(filePath);
       mtime = stats.mtimeMs;
     } catch (error) {
-      this.addSourceDiagnostic({
+      this.sourceDiagnostics.set(key, {
         code: isMissingFileError(error) ? "source-file-missing" : "source-read-failed",
         message: `Could not read source file "${key}".`,
         filePath: key,
@@ -217,7 +214,7 @@ export class TypeResolver {
     try {
       source = readFileSync(filePath, "utf-8");
     } catch (error) {
-      this.addSourceDiagnostic({
+      this.sourceDiagnostics.set(key, {
         code: "source-read-failed",
         message: `Could not read source file "${key}".`,
         filePath: key,
@@ -231,7 +228,7 @@ export class TypeResolver {
       this.fileCache.set(key, { parsed, mtime });
       return parsed;
     } catch (error) {
-      this.addSourceDiagnostic({
+      this.sourceDiagnostics.set(key, {
         code: "source-parse-failed",
         message: `Could not parse source file "${key}".`,
         filePath: key,
@@ -240,25 +237,21 @@ export class TypeResolver {
       return undefined;
     }
   }
-  isCircular(typeName: string, filePath: string): boolean {
-    return this.resolvingStack.has(`${this.cacheKey(filePath)}:${typeName}`);
-  }
   clearCache(): void {
     this.fileCache.clear();
     this.moduleResolver.clearCache();
     this.moduleResolver.clearDiagnostics();
-    this.sourceDiagnosticKeys.clear();
-    this.sourceDiagnostics = [];
+    this.sourceDiagnostics.clear();
   }
   getDiagnostics(): ResolverDiagnostic[] {
     return [
       ...this.moduleResolver.getDiagnostics(),
-      ...this.sourceDiagnostics,
+      ...this.sourceDiagnostics.values(),
       ...[...this.semanticServices.values()].flatMap((service) => service.getDiagnostics()),
     ];
   }
   invalidateFile(filePath: string): void {
-    this.fileCache.delete(this.cacheKey(filePath));
+    this.fileCache.delete(normalizePath(filePath));
     this.moduleResolver.clearDiagnosticsForImporter(filePath);
     this.moduleResolver.clearCache();
     for (const service of this.semanticServices.values()) {
@@ -282,28 +275,6 @@ export class TypeResolver {
       service.dispose();
     }
     this.semanticServices.clear();
-  }
-
-  private addSourceDiagnostic(diagnostic: ResolverDiagnostic): void {
-    const key = sourceDiagnosticKey(diagnostic);
-    if (this.sourceDiagnosticKeys.has(key)) {
-      return;
-    }
-
-    this.sourceDiagnosticKeys.add(key);
-    this.sourceDiagnostics.push(diagnostic);
-  }
-
-  private clearSourceDiagnostics(filePath: string): void {
-    const normalized = this.cacheKey(filePath);
-    this.sourceDiagnostics = this.sourceDiagnostics.filter((diagnostic) => {
-      if (diagnostic.filePath !== normalized) {
-        return true;
-      }
-
-      this.sourceDiagnosticKeys.delete(sourceDiagnosticKey(diagnostic));
-      return false;
-    });
   }
 
   getSemanticService(filePath?: string): TypeScriptSemanticService {
@@ -342,7 +313,7 @@ export class TypeResolver {
     this.getSemanticService(filePath).updateFile(filePath, source);
   }
   private isExternalFile(filePath: string): boolean {
-    return this.cacheKey(filePath).includes("/node_modules/");
+    return normalizePath(filePath).includes("/node_modules/");
   }
   private findImportForName(
     parsed: ParsedSource,
@@ -422,7 +393,7 @@ export class TypeResolver {
     if (this.isExternalFile(resolvedPath) && !options.allowExternal) {
       return undefined;
     }
-    const key = `${this.cacheKey(resolvedPath)}:${exportName}`;
+    const key = `${normalizePath(resolvedPath)}:${exportName}`;
     if (visited.has(key)) {
       return undefined;
     }
@@ -455,16 +426,6 @@ export class TypeResolver {
       : undefined;
   }
 }
-
-const sourceDiagnosticKey = (diagnostic: ResolverDiagnostic): string => {
-  return [
-    diagnostic.code,
-    diagnostic.filePath,
-    diagnostic.specifier,
-    diagnostic.importer,
-    diagnostic.message,
-  ].join("\0");
-};
 
 const isMissingFileError = (error: unknown): boolean => {
   if (!error || typeof error !== "object" || !("code" in error)) {

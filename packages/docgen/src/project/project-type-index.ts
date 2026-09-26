@@ -85,7 +85,6 @@ export class ProjectTypeIndex {
   private readonly resolver: TypeResolver;
   private readonly configHash: string;
   private readonly buildMode: ProjectIndexBuildMode;
-  private readonly entriesByKey = new Map<string, ProjectTypeIndexEntry>();
   private readonly fileToKeys = new Map<string, Set<string>>();
 
   constructor(options: ProjectTypeIndexOptions) {
@@ -112,10 +111,6 @@ export class ProjectTypeIndex {
     const normalizedPath = normalizePath(filePath);
     const previousKeys = new Set(this.fileToKeys.get(normalizedPath) ?? []);
 
-    for (const key of previousKeys) {
-      this.entriesByKey.delete(key);
-    }
-
     this.fileToKeys.delete(normalizedPath);
 
     const parsed = this.resolver.parseFileCached(filePath);
@@ -131,24 +126,25 @@ export class ProjectTypeIndex {
     this.fileToKeys.set(normalizedPath, keys);
 
     for (const typeName of typeNames) {
-      const key = this.getTypeKey({ filePath, typeName });
+      const key = this.getTypeKey({ filePath: normalizedPath, typeName });
       const entry: ProjectTypeIndexEntry = {
         key,
-        filePath,
+        filePath: normalizedPath,
         typeName,
         startup: startupTypeNames.has(typeName),
       };
 
       keys.add(key);
-      this.entriesByKey.set(key, entry);
       entries.push(entry);
     }
 
     return { previousKeys, entries };
   }
 
-  keys(): IterableIterator<string> {
-    return this.entriesByKey.keys();
+  *keys(): IterableIterator<string> {
+    for (const keys of this.fileToKeys.values()) {
+      yield* keys;
+    }
   }
 
   getFileKeys(filePath: string): Set<string> | undefined {
@@ -170,7 +166,6 @@ export class ProjectTypeIndex {
   }
 
   clear(): void {
-    this.entriesByKey.clear();
     this.fileToKeys.clear();
   }
 

@@ -13,7 +13,8 @@ export type VirtualSchemaReplacement = {
 };
 export const createInlineSchemaReplacement = (schema: unknown): string => {
   const json = JSON.stringify(schema);
-  return `JSON.parse(${JSON.stringify(json)})`;
+  const literal = JSON.stringify(json).replaceAll("<", "\\u003c");
+  return `JSON.parse(${literal})`;
 };
 export const createVirtualSchemaReplacement = (
   request: VirtualModuleRequest,

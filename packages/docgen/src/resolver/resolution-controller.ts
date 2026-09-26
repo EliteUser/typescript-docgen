@@ -6,17 +6,13 @@ import type { ParsedSource } from "./parser";
 import type { TypeResolver } from "./resolver";
 
 import { buildStaticDocEntry } from "../builders/entry-builder";
+import { buildSemanticDocEntry } from "../semantic/semantic-property-resolver";
 export type ResolutionRequest = {
   parsed: ParsedSource;
   typeName: string;
   filePath: string;
   sourceText?: string;
 };
-export type SemanticFallbackRequest = ResolutionRequest & {
-  staticEntry: DocEntry;
-  staticStatus: StaticResolutionStatus;
-};
-export type SemanticFallbackResolver = (request: SemanticFallbackRequest) => DocEntry | undefined;
 export type ResolutionFallbackReason =
   | "staticResolved"
   | "staticAnalysis"
@@ -25,17 +21,9 @@ export type ResolutionFallbackReason =
   | "semanticFallbackUnavailable";
 export type ResolutionResult = {
   /**
-   * Static extraction status before any semantic replacement.
-   */
-  status: StaticResolutionStatus;
-  /**
    * Final entry selected for schema assembly.
    */
   entry: DocEntry | undefined;
-  /**
-   * Whether the final entry came from TypeScript semantic fallback.
-   */
-  usedSemanticFallback: boolean;
   /**
    * Traceable reason explaining the static/semantic path taken.
    */
@@ -49,11 +37,10 @@ type ResolveDocEntryOptions = {
   request: ResolutionRequest;
   config: DocgenConfig;
   resolver: TypeResolver;
-  semanticFallback?: SemanticFallbackResolver;
 };
 
 export const resolveDocEntry = (options: ResolveDocEntryOptions): ResolutionResult => {
-  const { request, config, resolver, semanticFallback } = options;
+  const { request, config, resolver } = options;
   const staticResult = buildStaticDocEntry({
     parsed: request.parsed,
     typeName: request.typeName,
@@ -67,8 +54,7 @@ export const resolveDocEntry = (options: ResolveDocEntryOptions): ResolutionResu
     !staticResult.entry
   ) {
     return {
-      ...staticResult,
-      usedSemanticFallback: false,
+      entry: staticResult.entry,
       fallbackReason: getStaticFallbackReason({
         analysis: config.analysis,
         status: staticResult.status,
@@ -78,24 +64,24 @@ export const resolveDocEntry = (options: ResolveDocEntryOptions): ResolutionResu
     };
   }
 
-  const semanticEntry = semanticFallback?.({
-    ...request,
+  const semanticEntry = buildSemanticDocEntry({
+    config,
+    resolver,
+    filePath: request.filePath,
+    typeName: request.typeName,
+    sourceText: request.sourceText,
     staticEntry: staticResult.entry,
-    staticStatus: staticResult.status,
   });
   if (!semanticEntry) {
     return {
-      ...staticResult,
-      usedSemanticFallback: false,
+      entry: staticResult.entry,
       fallbackReason: "semanticFallbackUnavailable",
       diagnostics: [...resolver.getDiagnostics(), ...staticResult.diagnostics],
     };
   }
 
   return {
-    status: "resolved",
     entry: semanticEntry,
-    usedSemanticFallback: true,
     fallbackReason: "semanticFallbackSucceeded",
     diagnostics: resolver.getDiagnostics(),
   };

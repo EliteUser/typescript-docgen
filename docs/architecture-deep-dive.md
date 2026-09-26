@@ -15,9 +15,9 @@ HMR behavior.
 - load virtual schema modules;
 - invalidate consumers and virtual modules during HMR.
 
-`packages/vite-plugin/src/transform/transform.ts` is syntax-only. It parses
-with OXC, finds the imported `getDocs` binding from `@synthfall/oxc-ts-docgen`,
-ignores shadowed locals, and accepts:
+`packages/vite-plugin/src/transform/transform.ts` is syntax-only. One OXC module
+scan records imported type names, scope-checked `getDocs` calls, and import
+usage for cleanup. It ignores shadowed locals and accepts:
 
 ```ts
 getDocs<MyType>();
@@ -25,15 +25,20 @@ getDocs({ path: "./types", symbol: "MyType" });
 getDocs([{ id: "my-type", path: "./types", symbol: "MyType" }] as const);
 ```
 
-`packages/vite-plugin/src/transform/vue-sfc-transform.ts` extracts inline
-`<script>` and `<script setup lang="ts">` content and applies the same module
-transform without touching template/style blocks.
+`packages/vite-plugin/src/transform/vue-sfc-transform.ts` uses Vue's official
+SFC descriptor parser to locate inline `<script>` and `<script setup>` content.
+It skips comments, external scripts, unsupported languages, and malformed
+descriptors without touching template/style blocks.
 
 The transform plans every overwrite, removal, and virtual import in original
 source coordinates, then applies the complete plan once with `magic-string`.
 Vue plans both supported script blocks against one full-SFC editor and one
 source-wide virtual-binding allocator. Module and SFC transforms return
 boundary-high-resolution source maps with embedded original source.
+The shared schema writer escapes `<` in generated JavaScript string literals
+so documentation and batch metadata cannot terminate a surrounding SFC script.
+Both output modes preserve metadata keys as JSON data, including empty keys
+and `__proto__`.
 
 The transform resolves targets through the registry. It does not call
 TypeScript checker APIs. Dev mode preserves recoverable unresolved calls so HMR
@@ -84,6 +89,8 @@ It hides `ProjectTypeIndex`, `ProjectSchemaCache`, `TypeResolver`, diagnostics,
 dependency indexes, and semantic service lifetime behind a stable package-root
 export. Adapters read through `getSchemaBuildResult()` and mutate project state
 atomically through `refreshFile()`.
+Configuration refresh restores and rebuilds previously successful on-demand
+targets outside the configured scan before reporting affected and removed keys.
 
 ## Resolver Rules
 
@@ -109,6 +116,8 @@ the same Vite warning/build-error path.
 Semantic modules are the only modules that import TypeScript checker APIs.
 `TypeScriptSemanticService` keeps persistent services keyed by explicit
 tsconfig, nearest tsconfig, or a default project bucket.
+The resolution controller calls the semantic entry builder directly when a
+hybrid static result requires fallback.
 
 Fallback is used for property sets that syntax cannot safely compute:
 
@@ -138,11 +147,11 @@ filtered solely because they lack JSDoc.
 
 Changesets is the release source of truth:
 
-- `pnpm changeset` records user-visible package changes.
+- Maintainer-requested `pnpm changeset` records user-visible package changes.
 - `pnpm release:version` applies versions and changelogs.
 - `pnpm release:publish` builds, verifies release artifacts, and publishes.
 - `.github/workflows/ci.yml` runs verification, security, performance, and the
-  Node 22.12/Vite 7–8 compatibility matrix on every pull request and branch push.
+  Node 22.13/Vite 7–8 compatibility matrix on every pull request and branch push.
 - The Changesets release job waits for verification, compatibility, and
   performance jobs before it can run on `master`.
 - CI uses `pnpm/action-setup`, which reads the version from the root

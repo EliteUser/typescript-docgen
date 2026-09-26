@@ -1,10 +1,10 @@
-import type { TSSignature, TSType, TSTypeParameterDeclaration } from "oxc-parser";
+import type { TSSignature, TSType } from "oxc-parser";
 
 import type { DocgenConfig } from "../public/config";
 import type { GenericDocPolicy } from "../resolver/generic-doc-policy";
 import type { ParsedSource } from "../resolver/parser";
 import type { TypeResolver } from "../resolver/resolver";
-import type { DocProperty, DocTypeParam } from "../schema/doc-schema";
+import type { DocProperty } from "../schema/doc-schema";
 import type { StaticExtractionState } from "./property-extraction-diagnostics";
 
 import { mergeUnionDocProperty } from "../model/property-merge";
@@ -30,7 +30,7 @@ import {
   buildUnresolvedExtractionProperty,
   UNRESOLVED_PROPERTY_NAME,
 } from "./static-property-builder";
-import { buildDocType, buildDocTypeShallow, resolveTypeName } from "./type-builder";
+import { buildDocType, buildTypeParams, resolveTypeName } from "./type-builder";
 import { extractPropertiesFromUtilityType } from "./utility-property-extractor";
 
 export type { StaticExtractionState } from "./property-extraction-diagnostics";
@@ -72,16 +72,6 @@ export type ExtractPropertiesFromTypeForHeritageOptions = {
    */
   state?: StaticExtractionState;
   genericPolicy?: GenericDocPolicy;
-};
-export const buildTypeParams = (decl: TSTypeParameterDeclaration | null): DocTypeParam[] => {
-  if (!decl) {
-    return [];
-  }
-  return decl.params.map((p) => ({
-    name: p.name.name,
-    constraint: p.constraint ? buildDocTypeShallow(p.constraint) : undefined,
-    default: p.default ? buildDocTypeShallow(p.default) : undefined,
-  }));
 };
 export const buildPropertiesFromSignatures = (
   options: BuildPropertiesFromSignaturesOptions,
@@ -278,7 +268,6 @@ export const extractPropertiesFromType = (
           depth: depth + 1,
           state,
           options: {
-            buildTypeParams,
             buildPropertiesFromSignatures,
             extractPropertiesFromType: extractPropertiesFromTypeForHeritage,
           },

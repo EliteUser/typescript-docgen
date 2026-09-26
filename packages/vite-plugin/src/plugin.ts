@@ -1,4 +1,4 @@
-import type { DocgenConfig } from "@synthfall/oxc-ts-docgen";
+import type { DocgenConfig, DocgenProjectBuildMode } from "@synthfall/oxc-ts-docgen";
 import type { ModuleNode, Plugin } from "vite";
 
 import { formatDocgenDiagnostic, resolveConfig } from "@synthfall/oxc-ts-docgen";
@@ -8,13 +8,14 @@ import type { TransformOptions } from "./transform/transform";
 
 import { TypeRegistry } from "./registry/type-registry";
 import { transformGetDocs } from "./transform/transform";
+import { createInlineSchemaReplacement } from "./transform/transform-writer";
 import { transformVueSfcGetDocs } from "./transform/vue-sfc-transform";
 import { normalizePath } from "./utils/path-utils";
 export type DocgenPluginOptions = Partial<DocgenConfig> & {
   /**
    * Startup indexing and eager schema build policy for the Vite registry.
    */
-  buildMode?: "indexOnly" | "eagerPublic" | "eagerAll";
+  buildMode?: DocgenProjectBuildMode;
   /**
    * Emits schema inline or through Vite virtual modules.
    */
@@ -71,8 +72,7 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
           `@synthfall/oxc-ts-docgen-vite could not load virtual schema module for ${request.typeName} from ${request.sourceFile}.`,
         );
       }
-      const json = JSON.stringify(schema);
-      return `export default JSON.parse(${JSON.stringify(json)});`;
+      return `export default ${createInlineSchemaReplacement(schema)};`;
     },
     buildStart() {
       const activeRegistry = getRegistry();

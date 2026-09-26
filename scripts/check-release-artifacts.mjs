@@ -77,9 +77,17 @@ const checkPublicDeclarationBoundary = (options) => {
     return;
   }
 
-  const source = readFileSync(resolveManifestPath(packageDir, declarationEntry), "utf-8");
-  if (source.includes("ParsedSource") || source.includes('from "oxc-parser"')) {
-    failures.push(`${packageName} public declarations expose internal parser types.`);
+  const declarations = new Set([
+    declarationEntry,
+    manifest.exports?.["."]?.import?.types,
+    manifest.exports?.["."]?.require?.types,
+  ]);
+  for (const filePath of declarations) {
+    if (!filePath) continue;
+    const source = readFileSync(resolveManifestPath(packageDir, filePath), "utf-8");
+    if (source.includes("ParsedSource") || source.includes('from "oxc-parser"')) {
+      failures.push(`${packageName} declaration ${filePath} exposes internal parser types.`);
+    }
   }
 };
 

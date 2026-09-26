@@ -3,7 +3,7 @@ import { defineConfig } from "tsdown";
 export default defineConfig({
   entry: ["src/index.ts"],
   format: ["esm", "cjs"],
-  target: "node22.12",
+  target: "node22.13",
   dts: {
     compilerOptions: {
       composite: false,
@@ -12,5 +12,7 @@ export default defineConfig({
   clean: true,
   deps: {
     neverBundle: ["vite", "@synthfall/oxc-ts-docgen"],
+    alwaysBundle: ["oxc-walker"],
+    onlyBundle: ["oxc-walker"],
   },
 });

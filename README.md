@@ -35,7 +35,7 @@ pnpm add -D @synthfall/oxc-ts-docgen @synthfall/oxc-ts-docgen-vite
 Application code imports `getDocs()` from `@synthfall/oxc-ts-docgen`. The Vite
 plugin replaces those calls at build time.
 
-Published packages support Node.js >=22.12.0.
+Published packages support Node.js >=22.13.0.
 
 ## Vite Setup
 
@@ -265,10 +265,14 @@ UI only consumes `DocSchema`.
 
 Changesets manages the two packages as a fixed release group. Every pull request
 and branch push, including `master`, runs verification, dependency security,
-performance budgets, release artifact checks, and the Node 22.12/Vite 7–8
+performance budgets, release artifact checks, and the Node 22.13/Vite 7–8
 compatibility matrix. A `master` push can create a version pull request or
 publish only after all three CI jobs succeed. Publishing requires the `NPM_TOKEN`
 repository secret and emits npm provenance metadata.
+
+Workspace development uses Corepack with pnpm 12.6.0. `pnpm typecheck` covers
+production code, tests, benchmarks, and performance checks. Package builds use
+TypeScript 6 for semantic analysis and generate ESM and CommonJS entries.
 
 ## License
 

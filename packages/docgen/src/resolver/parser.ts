@@ -139,27 +139,11 @@ type CollectTypeDeclarationsOptions = {
 const collectTypeDeclarations = (options: CollectTypeDeclarationsOptions): void => {
   const { stmt, statementStart, exported, declarationsByName, typeNames, exportedTypeNames } =
     options;
-  if (stmt.type === "TSInterfaceDeclaration") {
-    addDeclaration({
-      name: stmt.id.name,
-      decl: stmt,
-      statementStart,
-      exported,
-      declarationsByName,
-      typeNames,
-      exportedTypeNames,
-    });
-  } else if (stmt.type === "TSTypeAliasDeclaration") {
-    addDeclaration({
-      name: stmt.id.name,
-      decl: stmt,
-      statementStart,
-      exported,
-      declarationsByName,
-      typeNames,
-      exportedTypeNames,
-    });
-  } else if (stmt.type === "TSEnumDeclaration") {
+  if (
+    stmt.type === "TSInterfaceDeclaration" ||
+    stmt.type === "TSTypeAliasDeclaration" ||
+    stmt.type === "TSEnumDeclaration"
+  ) {
     addDeclaration({
       name: stmt.id.name,
       decl: stmt,
@@ -171,7 +155,7 @@ const collectTypeDeclarations = (options: CollectTypeDeclarationsOptions): void 
     });
   } else if (stmt.type === "ExportNamedDeclaration" && stmt.declaration) {
     collectTypeDeclarations({
-      stmt: stmt.declaration as Statement,
+      stmt: stmt.declaration,
       statementStart,
       exported: true,
       declarationsByName,
@@ -179,24 +163,11 @@ const collectTypeDeclarations = (options: CollectTypeDeclarationsOptions): void 
       exportedTypeNames,
     });
   } else if (stmt.type === "ExportDefaultDeclaration") {
-    const decl = stmt.declaration as {
-      type: string;
-      id?: {
-        name: string;
-      };
-    };
-    if (
-      (decl.type === "TSInterfaceDeclaration" ||
-        decl.type === "TSTypeAliasDeclaration" ||
-        decl.type === "TSEnumDeclaration") &&
-      decl.id
-    ) {
+    const decl = stmt.declaration;
+    if (decl.type === "TSInterfaceDeclaration" && decl.id) {
       addDeclaration({
         name: decl.id.name,
-        decl: stmt.declaration as
-          | TSInterfaceDeclaration
-          | TSTypeAliasDeclaration
-          | TSEnumDeclaration,
+        decl,
         statementStart,
         exported: true,
         declarationsByName,
@@ -258,19 +229,11 @@ const buildExportIndex = (parsed: Omit<ParsedSource, "index">): ExportIndex => {
     if (stmt.type !== "ExportDefaultDeclaration") {
       continue;
     }
-    const decl = stmt.declaration as {
-      type: string;
-      id?: {
-        name: string;
-      };
-    };
-    if (
-      (decl.type === "TSInterfaceDeclaration" ||
-        decl.type === "TSTypeAliasDeclaration" ||
-        decl.type === "TSEnumDeclaration") &&
-      decl.id
-    ) {
+    const decl = stmt.declaration;
+    if (decl.type === "TSInterfaceDeclaration" && decl.id) {
       defaultExportName = decl.id.name;
+    } else if (decl.type === "Identifier") {
+      defaultExportName = decl.name;
     }
   }
   const staticExports = parsed.module.staticExports;

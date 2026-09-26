@@ -44,7 +44,7 @@ render it.
 | `packages/vite-plugin` | Vite lifecycle, call scanning, transforms, Vue SFC script support, registry, consumer graph, HMR invalidation, and virtual schema modules.                          |
 | `playground`           | Development app and curated schema-rendering UI.                                                                                                                    |
 
-Published packages support Node.js >=22.12.0. Workspace tooling requires
+Published packages support Node.js >=22.13.0. Workspace tooling requires
 Node.js >=22.18.0.
 
 ## Source Layout
@@ -139,8 +139,7 @@ type DocSchema = {
 or object member. `DocType` represents structured type data when reliable and
 opaque/display output when expansion would be noisy or unsafe.
 
-Debug records are optional. They must not mutate or pollute normal `DocSchema`
-output.
+Schema output contains no resolver state, dependency records, or debug data.
 
 ## Public API Boundary
 
@@ -159,9 +158,9 @@ Changesets owns semantic versioning, changelogs, and npm publishing. The two
 published packages are fixed together so the schema/runtime and Vite adapter
 versions stay aligned.
 
-Development changes add a changeset with `pnpm changeset`. The unified `CI`
+Maintainers add changesets for requested releases with `pnpm changeset`. The unified `CI`
 workflow runs verification, dependency security, fixed performance budgets,
-release artifact checks, and the Node 22.12/Vite 7–8 compatibility matrix for
+release artifact checks, and the Node 22.13/Vite 7–8 compatibility matrix for
 pull requests and every branch push. Pushes to `master` open a version PR or
 publish packages only after those jobs pass. `pnpm release:publish` builds,
 verifies publishable artifacts, and publishes with npm provenance; it does not
@@ -170,7 +169,9 @@ repeat the code-quality pipeline.
 ## Maintainer Commands
 
 Enable Corepack once so plain `pnpm` commands use the version pinned by the
-root `packageManager` field:
+root `packageManager` field (pnpm 12.6.0). Development builds require Node 22.18
+or newer on the Node 22 line, or Node 24.11 or newer on the Node 24 line.
+Published packages remain compatible with Node 22.13:
 
 ```bash
 corepack enable pnpm
@@ -194,6 +195,10 @@ pnpm changeset
 pnpm release:version
 pnpm release:publish
 ```
+
+The root `pnpm typecheck` also checks package tests, benchmarks, and performance
+files. The compatibility job builds with Node 24, then runs packed consumers
+on Node 22.13 for both Vite 7 and 8. The release job builds on Node 22.18.
 
 Package commands:
 

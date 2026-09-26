@@ -1,10 +1,4 @@
-import type {
-  TSInterfaceHeritage,
-  TSSignature,
-  TSType,
-  TSTypeName,
-  TSTypeParameterDeclaration,
-} from "oxc-parser";
+import type { TSInterfaceHeritage, TSSignature, TSType, TSTypeName } from "oxc-parser";
 
 import type { DocgenConfig } from "../public/config";
 import type { GenericDocPolicy } from "../resolver/generic-doc-policy";
@@ -13,7 +7,6 @@ import type { TypeResolver } from "../resolver/resolver";
 import type {
   DocHeritageReference,
   DocProperty,
-  DocTypeParam,
   DocTypeReferenceTarget,
 } from "../schema/doc-schema";
 import type { StaticExtractionState } from "./property-extraction-diagnostics";
@@ -26,10 +19,9 @@ import {
 import { isIgnoredTypeName } from "../resolver/ignored-types";
 import { normalizePath } from "../utils/path-utils";
 import { offsetToLocation } from "../utils/source-location";
-import { getTypeArgumentParams } from "./oxc-ast-compat";
 import { isKnownUtilityType } from "./property-extraction-policy";
+import { buildTypeParams } from "./type-builder";
 const MAX_HERITAGE_DEPTH = 10;
-export type BuildTypeParamsFn = (decl: TSTypeParameterDeclaration | null) => DocTypeParam[];
 export type BuildPropertiesFromSignaturesOptions = {
   signatures: TSSignature[];
   parsed: ParsedSource;
@@ -57,7 +49,6 @@ export type ExtractHeritagePropertiesFromTypeFn = (
   options: ExtractHeritagePropertiesFromTypeOptions,
 ) => DocProperty[];
 export type ResolveExtendsOptions = {
-  buildTypeParams: BuildTypeParamsFn;
   buildPropertiesFromSignatures: BuildPropertiesFromSignaturesFn;
   extractPropertiesFromType: ExtractHeritagePropertiesFromTypeFn;
   genericPolicy?: GenericDocPolicy;
@@ -173,7 +164,7 @@ export const resolveExtends = (input: ResolveExtendsInput): ResolveExtendsResult
       const args = extractHeritageTypeArguments(parent);
       const parentGenericPolicy =
         args.length === 0
-          ? createGenericDocPolicy(options.buildTypeParams(resolved.decl.typeParameters))
+          ? createGenericDocPolicy(buildTypeParams(resolved.decl.typeParameters))
           : undefined;
       const parentProps = options.buildPropertiesFromSignatures({
         signatures: resolved.decl.body.body,
@@ -229,7 +220,7 @@ export const resolveExtends = (input: ResolveExtendsInput): ResolveExtendsResult
         state,
         genericPolicy:
           args.length === 0
-            ? createGenericDocPolicy(options.buildTypeParams(resolved.decl.typeParameters))
+            ? createGenericDocPolicy(buildTypeParams(resolved.decl.typeParameters))
             : undefined,
       });
       const substitutions = buildTypeSubstitutions({
@@ -253,7 +244,7 @@ export const resolveExtends = (input: ResolveExtendsInput): ResolveExtendsResult
   return { properties: allProps, references: allReferences };
 };
 export const extractHeritageTypeArguments = (parent: TSInterfaceHeritage): TSType[] => {
-  return getTypeArgumentParams(parent);
+  return parent.typeArguments?.params ?? [];
 };
 type ResolveHeritageNameOptions = {
   /**

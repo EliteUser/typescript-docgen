@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { runCli } from "../../src/cli";
+import { TypeResolver } from "../../src/resolver/resolver";
 
 function createIO(cwd: string) {
   const stdout: string[] = [];
@@ -20,6 +21,51 @@ function createIO(cwd: string) {
 }
 
 describe("oxc-ts-docgen CLI", () => {
+  it("can be imported by a stdin entry without treating '-' as a file", async () => {
+    const argv = process.argv;
+    try {
+      process.argv = [process.execPath, "-"];
+      vi.resetModules();
+      await expect(import("../../src/cli")).resolves.toHaveProperty("runCli", expect.any(Function));
+    } finally {
+      process.argv = argv;
+    }
+  });
+
+  it.each([
+    { name: "successful generation", args: ["button.ts", "ButtonProps"], code: 0, disposals: 1 },
+    { name: "unresolved type", args: ["button.ts", "MissingProps"], code: 2, disposals: 1 },
+    {
+      name: "diagnostic failure",
+      args: ["button.ts", "ButtonProps", "--tsconfig", "missing.json", "--fail-on-diagnostics"],
+      code: 2,
+      disposals: 1,
+    },
+    { name: "parse failure", args: ["broken.ts", "BrokenProps"], code: 1, disposals: 1 },
+    { name: "missing file", args: ["missing.ts", "MissingProps"], code: 1, disposals: 1 },
+    { name: "help", args: ["--help"], code: 0, disposals: 0 },
+    { name: "invalid arguments", args: ["button.ts"], code: 1, disposals: 0 },
+    {
+      name: "excluded file",
+      args: ["button.ts", "ButtonProps", "--exclude", "button.ts"],
+      code: 2,
+      disposals: 0,
+    },
+  ])("disposes CLI-owned resolvers for $name", ({ args, code, disposals }) => {
+    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-cli-dispose-"));
+    writeFileSync(join(root, "button.ts"), "export interface ButtonProps { label: string }\n");
+    writeFileSync(join(root, "broken.ts"), "export interface BrokenProps { label: }\n");
+    const dispose = vi.spyOn(TypeResolver.prototype, "dispose");
+    try {
+      const result = createIO(root);
+      expect(runCli(args, result.io)).toBe(code);
+      expect(dispose).toHaveBeenCalledTimes(disposals);
+    } finally {
+      dispose.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("loads JSON config files and applies serializable options", () => {
     const root = mkdtempSync(join(tmpdir(), "oxc-docgen-cli-config-"));
     mkdirSync(join(root, "src"), { recursive: true });

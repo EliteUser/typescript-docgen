@@ -9,6 +9,8 @@ import type { ProjectTypeIndexEntry } from "./project-type-index";
 import { buildDocSchema } from "../schema/schema-build";
 import { dedupeDiagnostics } from "../utils/diagnostics";
 
+type CachedSchemaResult = Omit<DocgenProjectBuildResult, "key" | "rebuilt">;
+
 type ProjectSchemaCacheEntry = {
   /**
    * Source file that owns the cached type declaration.
@@ -18,19 +20,7 @@ type ProjectSchemaCacheEntry = {
    * Cached type declaration name.
    */
   typeName: string;
-  /**
-   * Lazily or eagerly built full doc schema, including related entries.
-   */
-  schema: DocSchema | undefined;
-  fallbackReason: ResolutionFallbackReason | undefined;
-  /**
-   * Dependency records produced with the cached schema.
-   */
-  dependencyRecords: DocSchemaDependencyRecord[];
-  /**
-   * Diagnostics produced while building the cached schema.
-   */
-  diagnostics: ResolverDiagnostic[];
+  result?: CachedSchemaResult;
 };
 
 export type DocgenProjectBuildResult = {
@@ -87,19 +77,23 @@ export class ProjectSchemaCache {
   }
 
   getBuiltKeys(): string[] {
-    return [...this.entries].filter(([, entry]) => entry.schema !== undefined).map(([key]) => key);
+    return this.getBuiltTargets().map(({ key }) => key);
+  }
+
+  getBuiltTargets(): Array<{ key: string; filePath: string; typeName: string }> {
+    return [...this.entries].flatMap(([key, entry]) =>
+      entry.result?.schema ? [{ key, filePath: entry.filePath, typeName: entry.typeName }] : [],
+    );
   }
 
   getDiagnostics(): ResolverDiagnostic[] {
-    return dedupeDiagnostics([...this.entries.values()].flatMap((entry) => entry.diagnostics));
+    return dedupeDiagnostics(
+      [...this.entries.values()].flatMap((entry) => entry.result?.diagnostics ?? []),
+    );
   }
 
   register(entry: ProjectTypeIndexEntry): DocgenProjectBuildResult | undefined {
     this.entries.set(entry.key, {
-      schema: undefined,
-      fallbackReason: undefined,
-      dependencyRecords: [],
-      diagnostics: [],
       filePath: entry.filePath,
       typeName: entry.typeName,
     });
@@ -125,13 +119,10 @@ export class ProjectSchemaCache {
       return undefined;
     }
 
-    if (cached.schema) {
+    if (cached.result?.schema) {
       return {
         key,
-        schema: cached.schema,
-        fallbackReason: cached.fallbackReason,
-        dependencyRecords: cached.dependencyRecords,
-        diagnostics: cached.diagnostics,
+        ...cached.result,
         rebuilt: false,
       };
     }
@@ -147,24 +138,14 @@ export class ProjectSchemaCache {
 
     const parsed = this.resolver.parseFileCached(cached.filePath);
     if (!parsed) {
-      const next: ProjectSchemaCacheEntry = {
-        ...cached,
+      const result: CachedSchemaResult = {
         schema: undefined,
         fallbackReason: undefined,
         dependencyRecords: [],
         diagnostics: this.resolver.getDiagnostics(),
       };
-
-      this.entries.set(key, next);
-
-      return {
-        key,
-        schema: undefined,
-        fallbackReason: undefined,
-        dependencyRecords: [],
-        diagnostics: next.diagnostics,
-        rebuilt: true,
-      };
+      cached.result = result;
+      return { key, ...result, rebuilt: true };
     }
 
     const generation = buildDocSchema({
@@ -176,24 +157,14 @@ export class ProjectSchemaCache {
     });
     const { schema } = generation;
     const hasEntry = schema.entries.length > 0;
-    const next: ProjectSchemaCacheEntry = {
-      ...cached,
+    const result: CachedSchemaResult = {
       schema: hasEntry ? schema : undefined,
       fallbackReason: generation.fallbackReason,
       dependencyRecords: generation.dependencyRecords,
       diagnostics: generation.diagnostics,
     };
-
-    this.entries.set(key, next);
-
-    return {
-      key,
-      schema: next.schema,
-      fallbackReason: next.fallbackReason,
-      dependencyRecords: next.dependencyRecords,
-      diagnostics: next.diagnostics,
-      rebuilt: true,
-    };
+    cached.result = result;
+    return { key, ...result, rebuilt: true };
   }
 
   clear(): void {

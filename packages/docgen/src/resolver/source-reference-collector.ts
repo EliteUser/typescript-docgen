@@ -1,7 +1,7 @@
 import type { DocEntry, DocProperty, DocType } from "../schema/doc-schema";
 
 import { visitDocTypeChildren } from "../model/doc-type-traversal";
-import { normalizePath } from "../utils/path-utils";
+import { normalizePath, uniqueFiles } from "../utils/path-utils";
 
 export type ReferencedTypeRecord = {
   /**
@@ -161,8 +161,4 @@ export const collectReferencedTypeRecords = (
   }
 
   return collector.records.sort(compareReferencedTypeRecords);
-};
-
-const uniqueFiles = (files: Array<string | undefined>): string[] => {
-  return [...new Set(files.filter((file): file is string => Boolean(file)).map(normalizePath))];
 };

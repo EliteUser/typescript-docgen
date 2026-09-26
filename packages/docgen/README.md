@@ -44,6 +44,8 @@ exports schema/config types, `generateDocsFromSource()`,
 diagnostics, and dependency records, and `DocgenProject` for official adapter
 integrations. Adapters use `getSchemaBuildResult()` to read cached results and
 `refreshFile()` to atomically refresh source or TypeScript configuration files.
+Previously built types requested outside configured scanning, including explicit
+`.d.ts` targets, are rebuilt when tracked tsconfig files change.
 
 ## Vite Runtime Stub
 
@@ -79,7 +81,7 @@ cannot be read. An empty `include` list includes every `.ts` and `.tsx` source.
 
 ## Requirements
 
-Published packages support Node.js >=22.12.0 and ESM-first projects. CommonJS
+Published packages support Node.js >=22.13.0 and ESM-first projects. CommonJS
 entry points are also emitted for tooling that still requires them.
 
 See the [repository README](https://github.com/EliteUser/oxc-ts-docgen#readme)

@@ -314,23 +314,36 @@ export class DocgenProject {
 
   private refreshConfigFile(filePath: string): DocgenProjectRefreshResult {
     const previousKeys = new Set(this.projectIndex.keys());
-    const builtBefore = new Set(this.schemaCache.getBuiltKeys());
+    const builtTargets = this.schemaCache.getBuiltTargets();
     const rootDir = this.rootDir ?? normalizePath(resolvePath(filePath, ".."));
 
     this.resolver.reloadProjectConfig();
     const buildResults = this.initialize(rootDir);
     const rebuilt = new Set(buildResults.map((result) => result.key));
-    const currentKeys = new Set(this.projectIndex.keys());
 
-    for (const key of [...builtBefore].sort()) {
+    const builtFiles = [...new Set(builtTargets.map(({ filePath: source }) => source))].sort();
+    for (const source of builtFiles) {
+      if (this.projectIndex.hasFile(source)) {
+        continue;
+      }
+      for (const result of this.processFile(source)) {
+        buildResults.push(result);
+        rebuilt.add(result.key);
+      }
+    }
+
+    for (const key of builtTargets.map(({ key }) => key).sort()) {
       if (rebuilt.has(key) || !this.schemaCache.has(key)) {
         continue;
       }
       const result = this.rebuildEntry(key);
       if (result) {
         buildResults.push(result);
+        rebuilt.add(key);
       }
     }
+
+    const currentKeys = new Set(this.projectIndex.keys());
 
     return {
       kind: "config",

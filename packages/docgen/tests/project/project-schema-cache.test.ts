@@ -1,4 +1,4 @@
-import { mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -155,6 +155,14 @@ describe("ProjectSchemaCache", () => {
 
     expect(result?.rebuilt).toBe(true);
     expect(result?.schema).toBeUndefined();
+    writeFileSync(typesFile, "export interface ButtonProps { repaired: boolean }\n");
+    resolver.invalidateFile(typesFile);
+    const repaired = cache.ensureSchema(key);
+    expect(repaired?.rebuilt).toBe(true);
+    expect(repaired?.schema?.entries[0].properties.map((property) => property.name)).toEqual([
+      "repaired",
+    ]);
+    expect(cache.ensureSchema(key)?.schema).toBe(repaired?.schema);
   });
 
   it("clears stale facade cache entries when a processed file changes type names", () => {
@@ -348,4 +356,223 @@ describe("ProjectSchemaCache", () => {
       project.getSchemaBuildResult({ sourceFile: typesFile, typeName: "Props" })?.rebuilt,
     ).toBe(false);
   });
+
+  it.each(["types.ts", "types.d.ts"])(
+    "preserves an explicitly requested outside-scan target in %s across config refresh",
+    (fileName) => {
+      const root = mkdtempSync(join(tmpdir(), "oxc-docgen-outside-refresh-"));
+      const extrasDir = join(root, "extras");
+      const tsconfig = join(root, "tsconfig.json");
+      const target = join(extrasDir, fileName);
+      mkdirSync(join(root, "src"));
+      mkdirSync(extrasDir);
+      writeFileSync(tsconfig, JSON.stringify({ compilerOptions: { strict: true } }));
+      writeFileSync(target, "export interface OutsideProps { label: string }\n");
+      const project = new DocgenProject({
+        config: resolveConfig({ include: ["src/**/*.ts"], tsconfig }),
+        buildMode: "indexOnly",
+      });
+      try {
+        expect(project.initialize(root)).toEqual([]);
+        const first = project.getSchemaBuildResult({
+          sourceFile: target,
+          typeName: "OutsideProps",
+        });
+        const key = project.getTypeKey({ filePath: target, typeName: "OutsideProps" });
+        expect(first?.schema?.entries[0].name).toBe("OutsideProps");
+
+        writeFileSync(tsconfig, JSON.stringify({ compilerOptions: { strict: false } }));
+        const refresh = project.refreshFile(tsconfig);
+        expect(refresh.kind).toBe("config");
+        expect(refresh.affectedKeys).toContain(key);
+        expect(refresh.removedKeys).not.toContain(key);
+        expect(refresh.buildResults.filter((result) => result.key === key)).toHaveLength(1);
+        const rebuilt = refresh.buildResults.find((result) => result.key === key);
+        expect(rebuilt?.rebuilt).toBe(true);
+        expect(rebuilt?.schema?.entries[0].properties.map((property) => property.name)).toEqual([
+          "label",
+        ]);
+        const hit = project.getSchemaBuildResult({ sourceFile: target, typeName: "OutsideProps" });
+        expect(hit?.rebuilt).toBe(false);
+        expect(hit?.schema).toBe(rebuilt?.schema);
+      } finally {
+        project.dispose();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("rebuilds outside-scan targets once in key order without building unrelated lazy types", () => {
+    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-outside-multiple-"));
+    const extrasDir = join(root, "extras");
+    const tsconfig = join(root, "tsconfig.json");
+    const target = join(extrasDir, "types.ts");
+    mkdirSync(join(root, "src"));
+    mkdirSync(extrasDir);
+    writeFileSync(tsconfig, "{}");
+    writeFileSync(
+      target,
+      "export interface URLProps { first: string }\nexport interface UrlProps { second: number }\ninterface UnusedProps { unused: boolean }\n",
+    );
+    const project = new DocgenProject({
+      config: resolveConfig({ include: ["src/**/*.ts"], tsconfig }),
+      buildMode: "indexOnly",
+    });
+    try {
+      project.initialize(root);
+      for (const typeName of ["URLProps", "UrlProps"]) {
+        expect(
+          project.getSchemaBuildResult({ sourceFile: target, typeName })?.schema,
+        ).toBeDefined();
+      }
+      const refresh = project.refreshFile(tsconfig);
+      expect(refresh.buildResults.map((result) => result.key)).toEqual(
+        ["URLProps", "UrlProps"]
+          .map((typeName) => project.getTypeKey({ filePath: target, typeName }))
+          .sort(),
+      );
+      expect(new Set(refresh.buildResults.map((result) => result.key)).size).toBe(2);
+    } finally {
+      project.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("removes an outside-scan target that was deleted before config refresh", () => {
+    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-outside-deleted-"));
+    const extrasDir = join(root, "extras");
+    const tsconfig = join(root, "tsconfig.json");
+    const target = join(extrasDir, "types.ts");
+    mkdirSync(join(root, "src"));
+    mkdirSync(extrasDir);
+    writeFileSync(tsconfig, "{}");
+    writeFileSync(target, "export interface OutsideProps { label: string }\n");
+    const project = new DocgenProject({
+      config: resolveConfig({ include: ["src/**/*.ts"], tsconfig }),
+      buildMode: "indexOnly",
+    });
+    try {
+      project.initialize(root);
+      project.getSchemaBuildResult({ sourceFile: target, typeName: "OutsideProps" });
+      const key = project.getTypeKey({ filePath: target, typeName: "OutsideProps" });
+      unlinkSync(target);
+      const refresh = project.refreshFile(tsconfig);
+      expect(refresh.removedKeys).toContain(key);
+      expect(refresh.buildResults.some((result) => result.key === key)).toBe(false);
+      expect(
+        project.getSchemaBuildResult({ sourceFile: target, typeName: "OutsideProps" }),
+      ).toBeUndefined();
+    } finally {
+      project.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("restores current alias resolution and dependency tracking for an outside-scan target", () => {
+    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-outside-alias-"));
+    const srcDir = join(root, "src");
+    const extrasDir = join(root, "extras");
+    const baseConfig = join(root, "base.json");
+    const tsconfig = join(root, "tsconfig.json");
+    const first = join(srcDir, "first.ts");
+    const second = join(srcDir, "second.ts");
+    const target = join(extrasDir, "types.ts");
+    mkdirSync(srcDir);
+    mkdirSync(extrasDir);
+    writeFileSync(baseConfig, JSON.stringify({ compilerOptions: { baseUrl: "." } }));
+    writeFileSync(
+      tsconfig,
+      JSON.stringify({
+        extends: "./base.json",
+        compilerOptions: { paths: { "@base": ["src/first.ts"] } },
+      }),
+    );
+    writeFileSync(first, "export interface BaseProps { first: string }\n");
+    writeFileSync(second, "export interface BaseProps { second: number }\n");
+    writeFileSync(
+      target,
+      "import type { BaseProps } from '@base'\nexport interface OutsideProps extends BaseProps { label: string }\n",
+    );
+    const project = new DocgenProject({
+      config: resolveConfig({ include: ["src/**/*.ts"], tsconfig }),
+      buildMode: "indexOnly",
+    });
+    try {
+      project.initialize(root);
+      const key = project.getTypeKey({ filePath: target, typeName: "OutsideProps" });
+      const properties = () =>
+        project
+          .getSchemaBuildResult({ sourceFile: target, typeName: "OutsideProps" })
+          ?.schema?.entries[0].properties.map((property) => property.name);
+      expect(properties()).toEqual(["first", "label"]);
+
+      writeFileSync(
+        tsconfig,
+        JSON.stringify({
+          extends: "./base.json",
+          compilerOptions: { paths: { "@base": ["src/second.ts"] } },
+        }),
+      );
+      const configRefresh = project.refreshFile(tsconfig);
+      expect(configRefresh.kind).toBe("config");
+      expect(configRefresh.removedKeys).not.toContain(key);
+      expect(
+        configRefresh.buildResults
+          .find((result) => result.key === key)
+          ?.schema?.entries[0].properties.map((property) => property.name),
+      ).toEqual(["second", "label"]);
+      expect(properties()).toEqual(["second", "label"]);
+
+      writeFileSync(second, "export interface BaseProps { second: number; added: boolean }\n");
+      const sourceRefresh = project.refreshFile(second);
+      expect(sourceRefresh.affectedKeys).toContain(key);
+      expect(properties()).toEqual(["second", "added", "label"]);
+
+      writeFileSync(
+        baseConfig,
+        JSON.stringify({ compilerOptions: { baseUrl: ".", strict: false } }),
+      );
+      expect(project.refreshFile(baseConfig).kind).toBe("config");
+      expect(properties()).toEqual(["second", "added", "label"]);
+    } finally {
+      project.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["eagerPublic", "eagerAll"] as const)(
+    "keeps %s startup policy when restoring an outside-scan source",
+    (buildMode) => {
+      const root = mkdtempSync(join(tmpdir(), "oxc-docgen-outside-eager-"));
+      const srcDir = join(root, "src");
+      const extrasDir = join(root, "extras");
+      const tsconfig = join(root, "tsconfig.json");
+      const target = join(extrasDir, "types.ts");
+      mkdirSync(srcDir);
+      mkdirSync(extrasDir);
+      writeFileSync(tsconfig, "{}");
+      writeFileSync(
+        target,
+        "export interface PublicProps { label: string }\ninterface LocalProps { hidden: boolean }\n",
+      );
+      const project = new DocgenProject({
+        config: resolveConfig({ include: ["src/**/*.ts"], tsconfig }),
+        buildMode,
+      });
+      try {
+        project.initialize(root);
+        project.getSchemaBuildResult({ sourceFile: target, typeName: "PublicProps" });
+        const refresh = project.refreshFile(tsconfig);
+        const keys = refresh.buildResults.map((result) => result.key);
+        expect(new Set(keys).size).toBe(keys.length);
+        expect(keys).toContain(project.getTypeKey({ filePath: target, typeName: "PublicProps" }));
+        expect(
+          keys.includes(project.getTypeKey({ filePath: target, typeName: "LocalProps" })),
+        ).toBe(buildMode === "eagerAll");
+      } finally {
+        project.dispose();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 });

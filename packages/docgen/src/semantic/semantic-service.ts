@@ -197,7 +197,6 @@ export class TypeScriptSemanticService {
 type ProjectConfig = {
   options: TypeScript.CompilerOptions;
   fileNames: string[];
-  tsconfigFile: string | undefined;
   configFiles: string[];
   diagnostics: ResolverDiagnostic[];
 };
@@ -224,7 +223,6 @@ const readProjectConfig = (options: ReadProjectConfigOptions): ProjectConfig => 
     return {
       options: defaultCompilerOptions(ts),
       fileNames: [],
-      tsconfigFile: undefined,
       configFiles: [],
       diagnostics: [],
     };
@@ -234,7 +232,6 @@ const readProjectConfig = (options: ReadProjectConfigOptions): ProjectConfig => 
     return {
       options: defaultCompilerOptions(ts),
       fileNames: [],
-      tsconfigFile,
       configFiles: [tsconfigFile],
       diagnostics: [
         {
@@ -266,7 +263,6 @@ const readProjectConfig = (options: ReadProjectConfigOptions): ProjectConfig => 
   return {
     options: parsed.options,
     fileNames: parsed.fileNames.map(normalizePath),
-    tsconfigFile,
     configFiles: [...configFiles],
     diagnostics: parsed.errors.map((diagnostic) => ({
       code: "tsconfig-invalid",

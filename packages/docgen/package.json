@@ -53,18 +53,18 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "comment-parser": "^1.4.7",
+    "comment-parser": "^1.4.9",
     "fast-glob": "^3.3.3",
-    "oxc-parser": "^0.142.0",
+    "oxc-parser": "^0.151.0",
     "oxc-resolver": "^11.24.2",
-    "picomatch": "^4.0.5",
+    "picomatch": "^4.0.7",
     "typescript": "~6.0.3"
   },
   "devDependencies": {
-    "@types/node": "^24.13.3",
+    "@types/node": "^24.13.6",
     "@types/picomatch": "^4.0.3"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.13.0"
   }
 }

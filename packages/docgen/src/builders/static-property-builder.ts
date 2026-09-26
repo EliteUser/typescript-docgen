@@ -2,8 +2,11 @@ import type {
   ParamPattern,
   TSMethodSignature,
   TSPropertySignature,
+  TSIndexSignature,
+  TSCallSignatureDeclaration,
   TSSignature,
   TSType,
+  TSTypeAnnotation,
 } from "oxc-parser";
 
 import type { DocgenConfig } from "../public/config";
@@ -12,7 +15,6 @@ import type { DocFnParam, DocProperty, DocType } from "../schema/doc-schema";
 
 import { extractJSDocForNode } from "../utils/jsdoc";
 import { offsetToLocation } from "../utils/source-location";
-import { getCallSignatureLike, getIndexSignatureLike, getLiteralKeyValue } from "./oxc-ast-compat";
 export const UNRESOLVED_PROPERTY_NAME = "__unresolved";
 type StaticPropertyBuilderContext = {
   parsed: ParsedSource;
@@ -101,11 +103,10 @@ const buildMethodSignature = (
   });
 };
 const buildIndexSignature = (
-  signature: TSSignature,
+  signature: TSIndexSignature,
   context: StaticPropertyBuilderContext,
 ): DocProperty | undefined => {
-  const indexSignature = getIndexSignatureLike(signature);
-  const parameter = indexSignature.parameters?.[0];
+  const parameter = signature.parameters[0];
   if (!parameter) {
     return undefined;
   }
@@ -116,9 +117,9 @@ const buildIndexSignature = (
         context,
       })
     : ({ kind: "primitive", name: "string" } as const);
-  const valueType = indexSignature.typeAnnotation
+  const valueType = signature.typeAnnotation
     ? buildAnnotatedType({
-        annotation: indexSignature.typeAnnotation,
+        annotation: signature.typeAnnotation,
         fallback: { kind: "intrinsic", name: "any" },
         context,
       })
@@ -126,35 +127,34 @@ const buildIndexSignature = (
   const name = `[${parameter.name}: ${keyType.kind === "primitive" ? keyType.name : "key"}]`;
   return buildDocumentedStaticProperty({
     context,
-    nodeStart: indexSignature.start,
+    nodeStart: signature.start,
     property: {
       name,
       type: valueType,
       optional: false,
-      readonly: indexSignature.readonly ?? false,
+      readonly: signature.readonly,
     },
   });
 };
 const buildCallSignature = (
-  signature: TSSignature,
+  signature: TSCallSignatureDeclaration,
   context: StaticPropertyBuilderContext,
 ): DocProperty | undefined => {
-  const callSignature = getCallSignatureLike(signature);
-  const returnType = callSignature.returnType
+  const returnType = signature.returnType
     ? buildAnnotatedType({
-        annotation: callSignature.returnType,
+        annotation: signature.returnType,
         fallback: { kind: "intrinsic", name: "void" },
         context,
       })
     : ({ kind: "intrinsic", name: "void" } as const);
   return buildDocumentedStaticProperty({
     context,
-    nodeStart: callSignature.start,
+    nodeStart: signature.start,
     property: {
       name: "__call",
       type: {
         kind: "function",
-        parameters: context.buildParams(callSignature.params ?? []),
+        parameters: context.buildParams(signature.params),
         returnType,
       },
       optional: false,
@@ -166,12 +166,7 @@ type BuildAnnotatedTypeOptions = {
   /**
    * OXC wrapper that may contain a nested type annotation.
    */
-  annotation: {
-    /**
-     * Nested type annotation.
-     */
-    typeAnnotation?: TSType;
-  };
+  annotation: TSTypeAnnotation;
   /**
    * Fallback type when OXC omits the nested annotation.
    */
@@ -221,7 +216,7 @@ export const extractPropertyName = (
     return key.name;
   }
   if (key.type === "Literal") {
-    const value = getLiteralKeyValue(key);
+    const value = key.value;
     return value != null ? String(value) : undefined;
   }
   return undefined;

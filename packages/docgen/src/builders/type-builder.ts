@@ -6,12 +6,16 @@ import type {
   TSTemplateLiteralType,
   TSLiteral,
   TSTupleElement,
+  TSTypeName,
+  TSTypeReference,
+  TSTypeQuery,
+  TSTypeParameterDeclaration,
 } from "oxc-parser";
 
 import type { DocgenConfig } from "../public/config";
 import type { GenericDocPolicy } from "../resolver/generic-doc-policy";
 import type { ParsedSource } from "../resolver/parser";
-import type { DocProperty, DocType } from "../schema/doc-schema";
+import type { DocProperty, DocType, DocTypeParam } from "../schema/doc-schema";
 
 import {
   createArrayDocType,
@@ -32,14 +36,6 @@ import {
 } from "../model/doc-type-utils";
 import { resolveGenericDisplayType } from "../resolver/generic-doc-policy";
 import { isIgnoredTypeName } from "../resolver/ignored-types";
-import {
-  getLiteralLike,
-  getTupleElementLike,
-  getTupleElementType,
-  getTypeNameLike,
-  getUnaryExpressionLike,
-  getWrappedTypeAnnotation,
-} from "./oxc-ast-compat";
 import { buildStaticFnParams } from "./static-function-params";
 import { buildStaticPropertiesFromSignatures } from "./static-property-builder";
 
@@ -133,7 +129,7 @@ const buildDocTypeInternal = (options: BuildDocTypeInternalOptions): DocType => 
       return createPrimitiveDocType("boolean");
     case "TSJSDocNullableType":
     case "TSJSDocNonNullableType": {
-      const annotation = getWrappedTypeAnnotation(tsType);
+      const annotation = tsType.typeAnnotation;
       return annotation ? recurse(annotation) : createIntrinsicDocType("unknown");
     }
     case "TSJSDocUnknownType":
@@ -148,8 +144,7 @@ const buildDocTypeInternal = (options: BuildDocTypeInternalOptions): DocType => 
 };
 const buildLiteralType = (literal: TSLiteral): DocType => {
   if (literal.type === "Literal") {
-    const lit = getLiteralLike(literal);
-    const val = lit.value;
+    const val = literal.value;
     if (typeof val === "string") {
       return createLiteralDocType(`'${val}'`);
     }
@@ -168,9 +163,8 @@ const buildLiteralType = (literal: TSLiteral): DocType => {
     return createLiteralDocType(String(val));
   }
   if (literal.type === "UnaryExpression") {
-    const unary = getUnaryExpressionLike(literal);
-    const argVal = unary.argument?.value;
-    return createLiteralDocType(`${unary.operator}${argVal ?? "?"}`);
+    const argVal = literal.argument.type === "Literal" ? literal.argument.value : undefined;
+    return createLiteralDocType(`${literal.operator}${argVal ?? "?"}`);
   }
   if (literal.type === "TemplateLiteral") {
     return createLiteralDocType("`<template>`");
@@ -182,32 +176,26 @@ const buildTupleType = (elements: TSTupleElement[], recurse: (t: TSType) => DocT
   return createTupleDocType(mapped);
 };
 const buildTupleElement = (el: TSTupleElement, recurse: (t: TSType) => DocType): DocType => {
-  const element = getTupleElementLike(el);
-  if (element.type === "TSRestType" && element.typeAnnotation) {
-    return { kind: "rest", type: recurse(element.typeAnnotation) };
+  if (el.type === "TSRestType") {
+    const annotation = el.typeAnnotation;
+    return {
+      kind: "rest",
+      type:
+        annotation.type === "TSNamedTupleMember"
+          ? buildTupleElement(annotation, recurse)
+          : recurse(annotation),
+    };
   }
-  if (element.type === "TSOptionalType" && element.typeAnnotation) {
-    return recurse(element.typeAnnotation);
+  if (el.type === "TSOptionalType") {
+    return recurse(el.typeAnnotation);
   }
-  if (element.type === "TSNamedTupleMember" && element.elementType) {
-    return buildTupleElement(element.elementType, recurse);
+  if (el.type === "TSNamedTupleMember") {
+    return buildTupleElement(el.elementType, recurse);
   }
-  return recurse(getTupleElementType(el));
+  return recurse(el);
 };
 type BuildTypeReferenceInput = {
-  tsType: {
-    typeName: {
-      type: string;
-      name?: string;
-      left?: unknown;
-      right?: {
-        name: string;
-      };
-    };
-    typeArguments: {
-      params: TSType[];
-    } | null;
-  };
+  tsType: TSTypeReference;
   recurse: (t: TSType) => DocType;
   config: DocgenConfig;
   genericPolicy?: GenericDocPolicy;
@@ -270,20 +258,13 @@ const removeNullableType = (type: DocType): DocType => {
     emptyFallback: { kind: "intrinsic", name: "never" },
   });
 };
-export const resolveTypeName = (typeName: {
-  type: string;
-  name?: string;
-  left?: unknown;
-  right?: {
-    name: string;
-  };
-}): string => {
-  if (typeName.type === "Identifier" && typeName.name) {
+export const resolveTypeName = (typeName: TSTypeName): string => {
+  if (typeName.type === "Identifier") {
     return typeName.name;
   }
   if (typeName.type === "TSQualifiedName") {
-    const left = resolveTypeName(getTypeNameLike(typeName.left));
-    return `${left}.${typeName.right?.name ?? ""}`;
+    const left = resolveTypeName(typeName.left);
+    return `${left}.${typeName.right.name}`;
   }
   if (typeName.type === "ThisExpression") {
     return "this";
@@ -389,6 +370,16 @@ export const buildDocTypeShallow = (tsType: TSType, genericPolicy?: GenericDocPo
       return createUnresolvedDocType("<shallow>");
   }
 };
+export const buildTypeParams = (decl: TSTypeParameterDeclaration | null): DocTypeParam[] => {
+  if (!decl) {
+    return [];
+  }
+  return decl.params.map((p) => ({
+    name: p.name.name,
+    constraint: p.constraint ? buildDocTypeShallow(p.constraint) : undefined,
+    default: p.default ? buildDocTypeShallow(p.default) : undefined,
+  }));
+};
 const buildScalarDocType = (tsType: TSType): DocType | undefined => {
   switch (tsType.type) {
     case "TSStringKeyword":
@@ -450,7 +441,8 @@ const buildTemplateLiteralType = (
   }
   return { kind: "templateLiteral", spans };
 };
-const buildTypeofType = (tsType: { exprName: unknown }): DocType => {
-  const name = resolveTypeName(getTypeNameLike(tsType.exprName));
+const buildTypeofType = (tsType: TSTypeQuery): DocType => {
+  const name =
+    tsType.exprName.type === "TSImportType" ? "<unknown>" : resolveTypeName(tsType.exprName);
   return { kind: "typeof", name };
 };

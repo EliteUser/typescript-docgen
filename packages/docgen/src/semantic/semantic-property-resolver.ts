@@ -1,10 +1,6 @@
 import type * as TypeScript from "typescript";
 
 import type { DocgenConfig } from "../public/config";
-import type {
-  SemanticFallbackRequest,
-  SemanticFallbackResolver,
-} from "../resolver/resolution-controller";
 import type { TypeResolver } from "../resolver/resolver";
 import type { DocEntry, DocProperty, DocType } from "../schema/doc-schema";
 import type { SemanticResolverContext } from "./semantic-doc-type-builder";
@@ -63,88 +59,92 @@ type BuildSemanticPropertiesOptions = {
   type: TypeScript.Type;
 };
 
-export const createTypeScriptSemanticFallbackResolver = (
-  config: DocgenConfig,
-  resolver: TypeResolver,
-): SemanticFallbackResolver => {
-  return (request: SemanticFallbackRequest): DocEntry | undefined => {
-    if (request.sourceText !== undefined) {
-      resolver.updateSemanticFile(request.filePath, request.sourceText);
-    }
+type BuildSemanticDocEntryOptions = {
+  config: DocgenConfig;
+  resolver: TypeResolver;
+  filePath: string;
+  typeName: string;
+  sourceText?: string;
+  staticEntry: DocEntry;
+};
 
-    const service = resolver.getSemanticService(request.filePath);
-    const program = service.getProgram();
-    const checker = program?.getTypeChecker();
+export const buildSemanticDocEntry = (
+  options: BuildSemanticDocEntryOptions,
+): DocEntry | undefined => {
+  const { config, resolver, filePath, typeName, sourceText, staticEntry } = options;
+  if (sourceText !== undefined) {
+    resolver.updateSemanticFile(filePath, sourceText);
+  }
 
-    if (!program || !checker) {
-      return undefined;
-    }
+  const service = resolver.getSemanticService(filePath);
+  const program = service.getProgram();
+  const checker = program?.getTypeChecker();
 
-    const sourceFile = program.getSourceFile(normalizePath(request.filePath));
+  if (!program || !checker) {
+    return undefined;
+  }
 
-    if (!sourceFile) {
-      return undefined;
-    }
+  const sourceFile = program.getSourceFile(normalizePath(filePath));
 
-    const ts = service.getTypeScript();
-    const declaration = findTargetDeclaration({
-      ts,
-      sourceFile,
-      typeName: request.typeName,
-    });
+  if (!sourceFile) {
+    return undefined;
+  }
 
-    if (!declaration) {
-      return undefined;
-    }
+  const ts = service.getTypeScript();
+  const declaration = findTargetDeclaration({
+    ts,
+    sourceFile,
+    typeName,
+  });
 
-    const type = getDeclarationType({ ts, checker, declaration });
+  if (!declaration) {
+    return undefined;
+  }
 
-    if (!type) {
-      return undefined;
-    }
+  const type = getDeclarationType({ ts, checker, declaration });
 
-    const context: SemanticResolverContext = {
-      ts,
-      checker,
-      rootFile: normalizePath(request.filePath),
+  if (!type) {
+    return undefined;
+  }
+
+  const context: SemanticResolverContext = {
+    ts,
+    checker,
+    rootFile: normalizePath(filePath),
+    config,
+  };
+
+  if (!isSemanticObjectLikeType({ context, type })) {
+    return undefined;
+  }
+
+  const rootFile = normalizePath(filePath);
+  const filteredSemanticProperties = buildSemanticProperties({ context, type }).filter((prop) =>
+    shouldKeepSemanticProperty({
+      prop,
       config,
-    };
-
-    if (!isSemanticObjectLikeType({ context, type })) {
-      return undefined;
-    }
-
-    const rootFile = normalizePath(request.filePath);
-    const staticPropertiesByName =
-      request.staticEntry.type.kind === "union" && request.staticEntry.properties.length > 0
-        ? new Map(request.staticEntry.properties.map((property) => [property.name, property]))
-        : undefined;
-    const filteredSemanticProperties = buildSemanticProperties({ context, type }).filter((prop) =>
-      shouldKeepSemanticProperty({
-        prop,
-        config,
-      }),
-    );
-    const filteredProperties = staticPropertiesByName
+    }),
+  );
+  const filteredProperties =
+    staticEntry.type.kind === "union" && staticEntry.properties.length > 0
       ? mergeStaticAndSemanticUnionProperties({
-          staticProperties: request.staticEntry.properties,
+          staticProperties: staticEntry.properties,
           semanticProperties: filteredSemanticProperties,
         })
       : filteredSemanticProperties;
 
-    return filterEntryProperties({
-      entry: {
-        ...request.staticEntry,
-        properties: filteredProperties,
-        type:
-          request.staticEntry.type.kind === "union"
-            ? request.staticEntry.type
-            : { kind: "object", properties: filteredProperties },
-      },
-      config,
-      rootFile,
-    });
-  };
+  return filterEntryProperties({
+    entry: {
+      ...staticEntry,
+      properties: filteredProperties,
+      type:
+        staticEntry.type.kind === "union"
+          ? staticEntry.type
+          : { kind: "object", properties: filteredProperties },
+    },
+    config,
+    rootFile,
+  });
 };
 
 type MergeStaticAndSemanticUnionPropertiesOptions = {

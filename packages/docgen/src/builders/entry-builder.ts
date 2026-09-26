@@ -15,7 +15,6 @@ import { resolveExtends } from "./heritage-builder";
 import { createStaticExtractionState } from "./property-extraction-diagnostics";
 import {
   buildPropertiesFromSignatures,
-  buildTypeParams,
   extractPropertiesFromType,
   extractPropertiesFromTypeForHeritage,
   filterUnresolvedExtractionProperties,
@@ -24,7 +23,7 @@ import {
   shouldRequireAliasSemanticFallback,
   type StaticExtractionState,
 } from "./property-extractor";
-import { buildDocType } from "./type-builder";
+import { buildDocType, buildTypeParams } from "./type-builder";
 export type StaticResolutionStatus = "resolved" | "partial" | "semanticFallbackRequired" | "opaque";
 export type StaticDocEntryResult = {
   status: StaticResolutionStatus;
@@ -89,7 +88,6 @@ const buildDocEntryInternal = (options: BuildDocEntryInternalOptions): DocEntry 
         depth: 0,
         state,
         options: {
-          buildTypeParams,
           buildPropertiesFromSignatures,
           extractPropertiesFromType: extractPropertiesFromTypeForHeritage,
           genericPolicy,

@@ -5,7 +5,7 @@ import type { ParsedSource } from "./parser";
 import type { TypeResolver } from "./resolver";
 
 import { mapDocTypeChildren } from "../model/doc-type-traversal";
-import { normalizePath } from "../utils/path-utils";
+import { normalizePath, uniqueFiles } from "../utils/path-utils";
 import { isIgnoredTypeName } from "./ignored-types";
 
 export type ReferenceAnnotationContext = {
@@ -294,8 +294,4 @@ export const getSourceTextForFile = (
   }
 
   return context.sourceTextOverride;
-};
-
-export const uniqueFiles = (files: Array<string | undefined>): string[] => {
-  return [...new Set(files.filter((file): file is string => Boolean(file)).map(normalizePath))];
 };

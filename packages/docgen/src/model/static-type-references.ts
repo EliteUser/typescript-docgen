@@ -1,11 +1,13 @@
-import type { ParamPattern, TSSignature, TSType } from "oxc-parser";
+import type { ParamPattern, TSSignature, TSType, TSTypeName, TSTupleElement } from "oxc-parser";
 
 import type { FoundDeclaration } from "../resolver/parser";
 export const collectStaticTypeReferenceNames = (decl: FoundDeclaration["decl"]): Set<string> => {
   const references = new Set<string>();
   if (decl.type === "TSInterfaceDeclaration") {
     for (const parent of decl.extends ?? []) {
-      collectTypeName(parent.expression, references);
+      if (parent.expression.type === "Identifier") {
+        collectTypeName(parent.expression, references);
+      }
       for (const arg of parent.typeArguments?.params ?? []) collectType(arg, references);
     }
     for (const member of decl.body.body) collectSignature(member, references);
@@ -27,63 +29,29 @@ const collectSignature = (signature: TSSignature, references: Set<string>): void
     return;
   }
   if (signature.type === "TSIndexSignature") {
-    const indexSignature = signature as unknown as {
-      parameters?: Array<{
-        typeAnnotation?: {
-          typeAnnotation: TSType;
-        };
-      }>;
-      typeAnnotation?: {
-        typeAnnotation: TSType;
-      };
-    };
-    for (const parameter of indexSignature.parameters ?? []) {
+    for (const parameter of signature.parameters) {
       if (parameter.typeAnnotation)
         collectType(parameter.typeAnnotation.typeAnnotation, references);
     }
-    if (indexSignature.typeAnnotation) {
-      collectType(indexSignature.typeAnnotation.typeAnnotation, references);
+    if (signature.typeAnnotation) {
+      collectType(signature.typeAnnotation.typeAnnotation, references);
     }
     return;
   }
   if (signature.type === "TSCallSignatureDeclaration") {
-    const callSignature = signature as unknown as {
-      params?: ParamPattern[];
-      returnType?: {
-        typeAnnotation: TSType;
-      };
-    };
-    for (const param of callSignature.params ?? []) collectParam(param, references);
-    if (callSignature.returnType) collectType(callSignature.returnType.typeAnnotation, references);
+    for (const param of signature.params) collectParam(param, references);
+    if (signature.returnType) collectType(signature.returnType.typeAnnotation, references);
   }
 };
 const collectParam = (param: ParamPattern, references: Set<string>): void => {
-  const node = param as {
-    type: string;
-    typeAnnotation?: {
-      typeAnnotation: TSType;
-    } | null;
-    argument?: {
-      typeAnnotation?: {
-        typeAnnotation: TSType;
-      } | null;
-    };
-    parameter?: {
-      typeAnnotation?: {
-        typeAnnotation: TSType;
-      } | null;
-    };
-    left?: {
-      typeAnnotation?: {
-        typeAnnotation: TSType;
-      } | null;
-    };
-  };
   const annotation =
-    node.typeAnnotation ??
-    node.argument?.typeAnnotation ??
-    node.parameter?.typeAnnotation ??
-    node.left?.typeAnnotation;
+    param.type === "RestElement"
+      ? (param.typeAnnotation ?? param.argument.typeAnnotation)
+      : param.type === "TSParameterProperty"
+        ? param.parameter.typeAnnotation
+        : param.type === "AssignmentPattern"
+          ? param.left.typeAnnotation
+          : param.typeAnnotation;
   if (annotation) collectType(annotation.typeAnnotation, references);
 };
 const collectType = (type: TSType, references: Set<string>): void => {
@@ -134,88 +102,51 @@ const collectType = (type: TSType, references: Set<string>): void => {
       break;
     case "TSJSDocNullableType":
     case "TSJSDocNonNullableType":
-      collectType(
-        (
-          type as {
-            typeAnnotation: TSType;
-          }
-        ).typeAnnotation,
-        references,
-      );
+      collectType(type.typeAnnotation, references);
       break;
     case "TSImportType":
+      for (const arg of type.typeArguments?.params ?? []) collectType(arg, references);
+      break;
     case "TSConstructorType":
+      for (const param of type.params) collectParam(param, references);
+      collectType(type.returnType.typeAnnotation, references);
+      break;
     case "TSInferType":
+      if (type.typeParameter.constraint) collectType(type.typeParameter.constraint, references);
+      break;
     case "TSNamedTupleMember":
-      collectSpecialType(type, references);
+      collectTupleElement(type.elementType, references);
       break;
     default:
       break;
   }
 };
-const collectTupleElement = (element: unknown, references: Set<string>): void => {
-  const tupleElement = element as {
-    type?: string;
-    typeAnnotation?: TSType;
-    elementType?: unknown;
-  };
-  if (tupleElement.type === "TSRestType" && tupleElement.typeAnnotation) {
-    collectType(tupleElement.typeAnnotation, references);
+const collectTupleElement = (element: TSTupleElement, references: Set<string>): void => {
+  if (element.type === "TSRestType") {
+    collectType(element.typeAnnotation, references);
     return;
   }
-  if (tupleElement.type === "TSOptionalType" && tupleElement.typeAnnotation) {
-    collectType(tupleElement.typeAnnotation, references);
+  if (element.type === "TSOptionalType") {
+    collectType(element.typeAnnotation, references);
     return;
   }
-  if (tupleElement.type === "TSNamedTupleMember" && tupleElement.elementType) {
-    collectTupleElement(tupleElement.elementType, references);
+  if (element.type === "TSNamedTupleMember") {
+    collectTupleElement(element.elementType, references);
     return;
   }
-  collectType(element as TSType, references);
+  collectType(element, references);
 };
-const collectSpecialType = (type: TSType, references: Set<string>): void => {
-  const node = type as {
-    typeArguments?: {
-      params?: TSType[];
-    } | null;
-    params?: ParamPattern[];
-    returnType?: {
-      typeAnnotation: TSType;
-    };
-    typeParameter?: {
-      constraint?: TSType;
-    };
-    elementType?: unknown;
-  };
-  for (const arg of node.typeArguments?.params ?? []) collectType(arg, references);
-  for (const param of node.params ?? []) collectParam(param, references);
-  if (node.returnType) collectType(node.returnType.typeAnnotation, references);
-  if (node.typeParameter?.constraint) collectType(node.typeParameter.constraint, references);
-  if (node.elementType) collectTupleElement(node.elementType, references);
-};
-const collectTypeName = (typeName: unknown, references: Set<string>): void => {
+const collectTypeName = (typeName: TSTypeName, references: Set<string>): void => {
   const name = resolveStaticTypeName(typeName);
   if (name) references.add(name);
 };
-const resolveStaticTypeName = (typeName: unknown): string | undefined => {
-  if (!typeName || typeof typeName !== "object") {
-    return undefined;
+const resolveStaticTypeName = (typeName: TSTypeName): string | undefined => {
+  if (typeName.type === "Identifier") {
+    return typeName.name;
   }
-  const node = typeName as {
-    type?: unknown;
-    name?: unknown;
-    left?: unknown;
-    right?: {
-      name?: unknown;
-    };
-  };
-  if (node.type === "Identifier" && typeof node.name === "string") {
-    return node.name;
-  }
-  if (node.type === "TSQualifiedName") {
-    const left = resolveStaticTypeName(node.left);
-    const right = typeof node.right?.name === "string" ? node.right.name : undefined;
-    return left && right ? `${left}.${right}` : undefined;
+  if (typeName.type === "TSQualifiedName") {
+    const left = resolveStaticTypeName(typeName.left);
+    return left ? `${left}.${typeName.right.name}` : undefined;
   }
   return undefined;
 };

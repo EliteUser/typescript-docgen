@@ -1,4 +1,4 @@
-import type { TSEnumDeclaration } from "oxc-parser";
+import type { Expression, TSEnumDeclaration, TSEnumMember } from "oxc-parser";
 
 import type { DocgenConfig } from "../public/config";
 import type { ParsedSource } from "../resolver/parser";
@@ -6,7 +6,6 @@ import type { DocProperty, DocType } from "../schema/doc-schema";
 
 import { extractJSDocForNode } from "../utils/jsdoc";
 import { offsetToLocation } from "../utils/source-location";
-import { getEnumMembers, type EnumInitializerLike, type EnumMemberLike } from "./oxc-ast-compat";
 
 type BuildEnumMembersOptions = {
   decl: TSEnumDeclaration;
@@ -17,7 +16,7 @@ type BuildEnumMembersOptions = {
 
 export const buildEnumMembers = (options: BuildEnumMembersOptions): DocProperty[] => {
   const { decl, parsed, filePath, config } = options;
-  const members = getEnumMembers(decl);
+  const members = decl.body.members;
   let nextAutoValue: number | undefined = 0;
   return members.map((member) => {
     const name = enumMemberName(member);
@@ -47,14 +46,14 @@ export const buildEnumMembers = (options: BuildEnumMembersOptions): DocProperty[
     };
   });
 };
-const enumMemberName = (member: EnumMemberLike): string => {
+const enumMemberName = (member: TSEnumMember): string => {
   if (member.id.type === "Identifier") {
-    return member.id.name ?? "";
+    return member.id.name;
   }
-  return member.id.value != null ? String(member.id.value) : "";
+  return member.id.type === "Literal" && member.id.value != null ? String(member.id.value) : "";
 };
 type EvaluateEnumMemberTypeOptions = {
-  member: EnumMemberLike;
+  member: TSEnumMember;
   parsed: ParsedSource;
   nextAutoValue: number | undefined;
   fallbackName: string;
@@ -92,9 +91,7 @@ const evaluateEnumMemberType = (
     nextAutoValue: undefined,
   };
 };
-const literalEnumValue = (
-  initializer: EnumInitializerLike,
-): string | number | boolean | undefined => {
+const literalEnumValue = (initializer: Expression): string | number | boolean | undefined => {
   if (initializer.type === "Literal") {
     return typeof initializer.value === "string" ||
       typeof initializer.value === "number" ||
@@ -104,11 +101,9 @@ const literalEnumValue = (
   }
   return numericEnumExpressionValue(initializer);
 };
-const numericEnumExpressionValue = (initializer: EnumInitializerLike): number | undefined => {
+const numericEnumExpressionValue = (initializer: Expression): number | undefined => {
   if (initializer.type === "UnaryExpression") {
-    const value = initializer.argument
-      ? numericEnumExpressionValue(initializer.argument)
-      : undefined;
+    const value = numericEnumExpressionValue(initializer.argument);
     if (value === undefined) {
       return undefined;
     }
@@ -124,8 +119,11 @@ const numericEnumExpressionValue = (initializer: EnumInitializerLike): number | 
     return undefined;
   }
   if (initializer.type === "BinaryExpression") {
-    const left = initializer.left ? numericEnumExpressionValue(initializer.left) : undefined;
-    const right = initializer.right ? numericEnumExpressionValue(initializer.right) : undefined;
+    const left =
+      initializer.left.type === "PrivateIdentifier"
+        ? undefined
+        : numericEnumExpressionValue(initializer.left);
+    const right = numericEnumExpressionValue(initializer.right);
     if (left === undefined || right === undefined) {
       return undefined;
     }

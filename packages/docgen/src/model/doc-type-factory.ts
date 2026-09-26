@@ -1,7 +1,5 @@
 import type { DocType } from "../schema/doc-schema";
 
-import { docTypesEqual } from "./doc-type-utils";
-
 export const createPrimitiveDocType = (name: string): DocType => {
   return { kind: "primitive", name };
 };
@@ -41,11 +39,13 @@ export const createReferenceDocType = (options: CreateReferenceDocTypeOptions): 
 
 const uniqueDocTypes = (members: DocType[]): DocType[] => {
   const unique: DocType[] = [];
+  const seen = new Set<string>();
 
   for (const member of members) {
-    if (!unique.some((candidate) => docTypesEqual(candidate, member))) {
-      unique.push(member);
-    }
+    const key = JSON.stringify(member);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(member);
   }
 
   return unique;

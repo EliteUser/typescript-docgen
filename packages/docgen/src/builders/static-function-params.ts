@@ -1,13 +1,9 @@
-import type { ParamPattern, TSType } from "oxc-parser";
+import type { ParamPattern, TSType, TSTypeAnnotation } from "oxc-parser";
 
 import type { DocFnParam, DocType } from "../schema/doc-schema";
 
-import { getParamLike } from "./oxc-ast-compat";
 type StaticFunctionParamContext = {
   buildType: (type: TSType) => DocType;
-};
-type TypeAnnotationLike = {
-  typeAnnotation?: TSType;
 };
 export const buildStaticFnParams = (
   params: ParamPattern[],
@@ -19,21 +15,16 @@ const buildStaticFnParam = (
   param: ParamPattern,
   context: StaticFunctionParamContext,
 ): DocFnParam => {
-  const anyParam = getParamLike(param);
-  if (anyParam.type === "RestElement") {
-    const name =
-      anyParam.argument?.type === "Identifier" ? (anyParam.argument.name ?? "...") : "...";
-    const type = buildParamType(
-      anyParam.typeAnnotation ?? anyParam.argument?.typeAnnotation,
-      context,
-    );
+  if (param.type === "RestElement") {
+    const name = param.argument.type === "Identifier" ? param.argument.name : "...";
+    const type = buildParamType(param.typeAnnotation ?? param.argument.typeAnnotation, context);
     return { name, type, optional: false, rest: true };
   }
-  if (anyParam.type === "TSParameterProperty") {
-    const inner = anyParam.parameter;
-    if (inner?.type === "Identifier") {
+  if (param.type === "TSParameterProperty") {
+    const inner = param.parameter;
+    if (inner.type === "Identifier") {
       return {
-        name: inner.name ?? "<param>",
+        name: inner.name,
         type: buildParamType(inner.typeAnnotation, context),
         optional: inner.optional ?? false,
         rest: false,
@@ -41,19 +32,19 @@ const buildStaticFnParam = (
     }
     return unknownParam();
   }
-  if (anyParam.type === "Identifier") {
+  if (param.type === "Identifier") {
     return {
-      name: anyParam.name ?? "<param>",
-      type: buildParamType(anyParam.typeAnnotation, context),
-      optional: anyParam.optional ?? false,
+      name: param.name,
+      type: buildParamType(param.typeAnnotation, context),
+      optional: param.optional ?? false,
       rest: false,
     };
   }
-  if (anyParam.type === "AssignmentPattern") {
-    const left = anyParam.left;
-    const name = left?.type === "Identifier" ? (left.name ?? "<param>") : "<param>";
+  if (param.type === "AssignmentPattern") {
+    const left = param.left;
+    const name = left.type === "Identifier" ? left.name : "<param>";
     const type =
-      left?.type === "Identifier" && left.typeAnnotation
+      left.type === "Identifier" && left.typeAnnotation
         ? buildParamType(left.typeAnnotation, context)
         : anyType();
     return { name, type, optional: true, rest: false };
@@ -61,7 +52,7 @@ const buildStaticFnParam = (
   return unknownParam();
 };
 const buildParamType = (
-  annotation: TypeAnnotationLike | null | undefined,
+  annotation: TSTypeAnnotation | null | undefined,
   context: StaticFunctionParamContext,
 ): DocType => {
   return annotation?.typeAnnotation ? context.buildType(annotation.typeAnnotation) : anyType();

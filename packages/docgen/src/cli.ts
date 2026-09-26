@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -6,7 +6,6 @@ import type { DocgenConfig } from "./public/config";
 
 import { generateDocsResultWithResolver } from "./public/api";
 import { resolveConfig } from "./public/config";
-import { TypeResolver } from "./resolver/resolver";
 import { formatDocgenDiagnostic } from "./utils/diagnostics";
 import { errorMessage } from "./utils/errors";
 import { matchesGlob, normalizePath } from "./utils/path-utils";
@@ -88,12 +87,10 @@ export const runCli = (args: string[], io: CliIO = defaultIO()): number => {
       );
       return 2;
     }
-    const resolver = new TypeResolver(config);
     const result = generateDocsResultWithResolver({
       filePath,
       typeName,
       config,
-      resolver,
     });
     if (result.schema.entries.length === 0 && !parsed.allowEmpty) {
       io.stderr.error(
@@ -259,10 +256,12 @@ const defaultIO = (): CliIO => {
 };
 
 const isCliEntryPoint = (): boolean => {
-  return process.argv[1] ? resolve(process.argv[1]) === fileURLToPath(import.meta.url) : false;
+  return process.argv[1] && existsSync(process.argv[1])
+    ? realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+    : false;
 };
 
 if (isCliEntryPoint()) {
   const exitCode = runCli(process.argv.slice(2));
-  process.exit(exitCode);
+  process.exitCode = exitCode;
 }

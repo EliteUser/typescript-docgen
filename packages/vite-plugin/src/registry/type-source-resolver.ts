@@ -1,62 +1,12 @@
-import type { Program, TSType } from "oxc-parser";
+import type { DocgenProject } from "@synthfall/oxc-ts-docgen";
+import type { TSType } from "oxc-parser";
 
-export type TypeSourceImportResolver = {
-  /**
-   * Resolve an imported type declaration to its owner file and declaration name.
-   */
-  resolveImportedTypeSource: (
-    options: ResolveImportedTypeSourceOptions,
-  ) => ResolvedImportedTypeSource | undefined;
-  /**
-   * Return files inspected while resolving an imported type, even when the type is not exported.
-   */
-  resolveImportedTypeDependencies: (options: ResolveImportedTypeSourceOptions) => string[];
-  /**
-   * Resolve an import specifier to a concrete source file when declaration lookup fails.
-   */
-  resolveImportPath: (options: ResolveImportPathOptions) => string | undefined;
-};
+import type { GetDocsTypeImport } from "../scanner/get-docs-call-scanner";
 
-export type ResolvedImportedTypeSource = {
-  /**
-   * Source file where the imported type declaration was found.
-   */
-  filePath: string;
-  /**
-   * Resolved declaration name, after export aliasing.
-   */
-  typeName: string;
-  /**
-   * Files traversed while resolving the imported type.
-   */
-  sourceFiles: string[];
-};
-
-export type ResolveImportedTypeSourceOptions = {
-  /**
-   * Import specifier from the consuming module.
-   */
-  specifier: string;
-  /**
-   * Imported type name to resolve.
-   */
-  importedName: string;
-  /**
-   * File that owns the import declaration.
-   */
-  fromFile: string;
-};
-
-export type ResolveImportPathOptions = {
-  /**
-   * Import specifier from the consuming module.
-   */
-  specifier: string;
-  /**
-   * File that owns the import declaration.
-   */
-  fromFile: string;
-};
+export type TypeSourceImportResolver = Pick<
+  DocgenProject,
+  "resolveImportedTypeSource" | "resolveImportedTypeDependencies" | "resolveImportPath"
+>;
 
 export type ResolvedExportedTarget = {
   /**
@@ -146,7 +96,7 @@ export type ResolveExportedTargetOptions = {
 };
 export type ResolveTypeSourceOptions = {
   typeName: string;
-  program: Program;
+  typeImports: Map<string, GetDocsTypeImport>;
   currentFile: string;
   resolver: TypeSourceImportResolver;
 };
@@ -206,37 +156,16 @@ export const resolveExportedTarget = (
 export const resolveTypeSource = (
   options: ResolveTypeSourceOptions,
 ): TypeSourceResolution | undefined => {
-  const { typeName, program, currentFile, resolver } = options;
-  for (const stmt of program.body) {
-    if (stmt.type !== "ImportDeclaration") {
-      continue;
-    }
-    for (const spec of stmt.specifiers ?? []) {
-      let localName: string | undefined;
-      let importedName: string | undefined;
-      if (spec.type === "ImportSpecifier") {
-        localName = spec.local.name;
-        importedName = spec.imported.type === "Identifier" ? spec.imported.name : spec.local.name;
-      } else if (spec.type === "ImportDefaultSpecifier") {
-        localName = spec.local.name;
-        importedName = "default";
-      }
-      if (localName !== typeName) {
-        continue;
-      }
-      const importSource = stmt.source.value;
-      const importedTypeName = importedName ?? typeName;
-      return {
-        importSource,
-        importedName: importedTypeName,
-        target: resolveExportedTarget({
-          specifier: importSource,
-          importedName: importedTypeName,
-          fromFile: currentFile,
-          resolver,
-        }),
-      };
-    }
-  }
-  return undefined;
+  const { typeName, typeImports, currentFile, resolver } = options;
+  const imported = typeImports.get(typeName);
+  if (!imported) return undefined;
+  return {
+    ...imported,
+    target: resolveExportedTarget({
+      specifier: imported.importSource,
+      importedName: imported.importedName,
+      fromFile: currentFile,
+      resolver,
+    }),
+  };
 };

@@ -5,11 +5,18 @@ import { describe, expect, it } from "vitest";
 
 import { resolveConfig } from "../../src/public/config";
 import { scanProjectFiles } from "../../src/resolver/project-file-scanner";
-import { matchesGlob, normalizePath } from "../../src/utils/path-utils";
+import { matchesGlob, normalizePath, uniqueFiles } from "../../src/utils/path-utils";
 
 describe("path utilities", () => {
   it("normalizes Windows separators to slash-separated cache keys", () => {
     expect(normalizePath("C:\\repo\\src\\button.ts")).toBe("C:/repo/src/button.ts");
+  });
+
+  it("deduplicates nonempty file paths after slash normalization in first-seen order", () => {
+    expect(uniqueFiles([undefined, "", "C:\\repo\\a.ts", "C:/repo/a.ts", "./b.ts"])).toEqual([
+      "C:/repo/a.ts",
+      "./b.ts",
+    ]);
   });
 
   it("matches single-star and globstar file patterns", () => {

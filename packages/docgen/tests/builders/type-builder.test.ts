@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
+import { buildStaticFnParams } from "../../src/builders/static-function-params";
 import { buildDocType, resolveTypeName } from "../../src/builders/type-builder";
+import { collectStaticTypeReferenceNames } from "../../src/model/static-type-references";
 import { resolveConfig } from "../../src/public/config";
 import { findTypeDeclaration, parseSource } from "../../src/resolver/parser";
 
@@ -128,6 +130,65 @@ describe("type builder", () => {
     }
   });
 
+  it("preserves named optional and rest tuple elements containing references", () => {
+    const { parsed, type } = typeAliasAnnotation(
+      "type Item = { id: string }; type Items = [first: Item, second?: Item, ...rest: Item[]]",
+      "Items",
+    );
+    const result = buildDocType({
+      tsType: type,
+      parsed,
+      filePath: parsed.fileName,
+      config: resolveConfig(),
+    });
+
+    expect(result).toEqual({
+      kind: "tuple",
+      elements: [
+        { kind: "reference", name: "Item" },
+        { kind: "reference", name: "Item" },
+        { kind: "rest", type: { kind: "array", elementType: { kind: "reference", name: "Item" } } },
+      ],
+    });
+  });
+
+  it("preserves required, optional, default, rest, and destructured parameter fallbacks", () => {
+    const parsed = parseSource(
+      "function example(required: string, optional?: number, defaulted = true, ...rest: string[]) {}\nfunction destructured({ value }: { value: string }) {}",
+      "params.ts",
+    );
+    const [example, destructured] = parsed.program.body;
+    if (example.type !== "FunctionDeclaration" || destructured.type !== "FunctionDeclaration") {
+      throw new Error("Expected function declarations");
+    }
+    const buildType = (type: Parameters<typeof buildDocType>[0]["tsType"]) =>
+      buildDocType({ tsType: type, parsed, filePath: parsed.fileName, config: resolveConfig() });
+    expect(buildStaticFnParams(example.params, { buildType })).toEqual([
+      {
+        name: "required",
+        type: { kind: "primitive", name: "string" },
+        optional: false,
+        rest: false,
+      },
+      {
+        name: "optional",
+        type: { kind: "primitive", name: "number" },
+        optional: true,
+        rest: false,
+      },
+      { name: "defaulted", type: { kind: "intrinsic", name: "any" }, optional: true, rest: false },
+      {
+        name: "rest",
+        type: { kind: "array", elementType: { kind: "primitive", name: "string" } },
+        optional: false,
+        rest: true,
+      },
+    ]);
+    expect(buildStaticFnParams(destructured.params, { buildType })).toEqual([
+      { name: "<param>", type: { kind: "intrinsic", name: "any" }, optional: false, rest: false },
+    ]);
+  });
+
   it("builds object types with source-aware properties", () => {
     const { parsed, type } = typeAliasAnnotation(
       `
@@ -191,13 +252,44 @@ describe("type builder", () => {
     });
   });
 
+  it("retains references in index and call signatures", () => {
+    const { parsed, type } = typeAliasAnnotation(
+      "type Payload = { id: string }; type CallableMap = { [key: string]: Payload; (value: Payload): Payload }",
+      "CallableMap",
+    );
+    const declaration = findTypeDeclaration(parsed, "CallableMap");
+    if (!declaration) throw new Error("Missing CallableMap declaration");
+    expect(collectStaticTypeReferenceNames(declaration.decl)).toEqual(new Set(["Payload"]));
+
+    const result = buildDocType({
+      tsType: type,
+      parsed,
+      filePath: parsed.fileName,
+      config: resolveConfig(),
+    });
+    expect(result.kind).toBe("object");
+    if (result.kind !== "object") return;
+    expect(result.properties.map((property) => property.name)).toEqual(["[key: string]", "__call"]);
+    expect(result.properties[0].type).toEqual({ kind: "reference", name: "Payload" });
+    expect(result.properties[1].type).toEqual({
+      kind: "function",
+      parameters: [
+        {
+          name: "value",
+          optional: false,
+          rest: false,
+          type: { kind: "reference", name: "Payload" },
+        },
+      ],
+      returnType: { kind: "reference", name: "Payload" },
+    });
+  });
+
   it("resolves qualified type names", () => {
-    expect(
-      resolveTypeName({
-        type: "TSQualifiedName",
-        left: { type: "Identifier", name: "React" },
-        right: { name: "ReactNode" },
-      }),
-    ).toBe("React.ReactNode");
+    const { type } = typeAliasAnnotation("type Qualified = React.ReactNode", "Qualified");
+    expect(type.type).toBe("TSTypeReference");
+    if (type.type === "TSTypeReference") {
+      expect(resolveTypeName(type.typeName)).toBe("React.ReactNode");
+    }
   });
 });

@@ -3,19 +3,16 @@ import type { DocgenConfig } from "../public/config";
 import type { DocEntry } from "../schema/doc-schema";
 import type { ParsedSource } from "./parser";
 import type { ReferenceAnnotationContext } from "./reference-annotation";
-import type { SemanticFallbackResolver } from "./resolution-controller";
 import type { TypeResolver } from "./resolver";
 import type { ReferencedTypeRecord } from "./source-reference-collector";
 
-import { createTypeScriptSemanticFallbackResolver } from "../semantic/semantic-property-resolver";
-import { normalizePath } from "../utils/path-utils";
+import { normalizePath, uniqueFiles } from "../utils/path-utils";
 import { isIgnoredTypeName } from "./ignored-types";
 import {
   annotateEntryReferences,
   createReferenceAnnotationContext,
   getParsedForFile,
   getSourceTextForFile,
-  uniqueFiles,
 } from "./reference-annotation";
 import { resolveDocEntry } from "./resolution-controller";
 import { collectReferencedTypeRecords } from "./source-reference-collector";
@@ -29,7 +26,6 @@ export type BuildRelatedDocEntriesOptions = {
   filePath: string;
   resolver: TypeResolver;
   config: DocgenConfig;
-  semanticFallback?: SemanticFallbackResolver;
   parsedOverride?: ParsedSource;
   /**
    * In-memory source text for the root file when no on-disk file exists.
@@ -38,23 +34,13 @@ export type BuildRelatedDocEntriesOptions = {
 };
 
 export const buildRelatedDocEntries = (options: BuildRelatedDocEntriesOptions): DocEntry[] => {
-  const {
-    primary,
-    filePath,
-    resolver,
-    config,
-    semanticFallback: inputSemanticFallback,
-    parsedOverride,
-    sourceTextOverride,
-  } = options;
+  const { primary, filePath, resolver, config, parsedOverride, sourceTextOverride } = options;
   const parsed = parsedOverride ?? resolver.parseFileCached(filePath);
 
   if (!parsed) {
     return [];
   }
 
-  const semanticFallback =
-    inputSemanticFallback ?? createTypeScriptSemanticFallbackResolver(config, resolver);
   const result: DocEntry[] = [];
   const seenEntries = new Set<string>([typeKey(primary.source.filePath || filePath, primary.name)]);
   const processedRefs = new Set<string>();
@@ -106,7 +92,6 @@ export const buildRelatedDocEntries = (options: BuildRelatedDocEntriesOptions): 
       },
       config,
       resolver,
-      semanticFallback,
     }).entry;
 
     if (!entry) {
@@ -174,7 +159,6 @@ export type AttachRelatedToSchemaOptions = {
   filePath: string;
   resolver: TypeResolver;
   config: DocgenConfig;
-  semanticFallback?: SemanticFallbackResolver;
   parsedOverride?: ParsedSource;
   /**
    * In-memory source text for the root file when no on-disk file exists.
@@ -195,7 +179,6 @@ export const attachRelatedToSchema = (
     filePath,
     resolver,
     config,
-    semanticFallback,
     parsedOverride,
     sourceTextOverride,
     dependencyRecorder,
@@ -211,7 +194,6 @@ export const attachRelatedToSchema = (
     filePath,
     resolver,
     config,
-    semanticFallback,
     parsedOverride,
     sourceTextOverride,
   });

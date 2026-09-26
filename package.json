@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "pnpm --filter playground run dev",
     "build": "pnpm -r run build",
-    "typecheck": "tsc -b --pretty false --force",
+    "typecheck": "tsc -b --pretty false --force && pnpm typecheck:tests",
+    "typecheck:tests": "tsc -p packages/docgen/tests/tsconfig.json --pretty false && tsc -p packages/vite-plugin/tests/tsconfig.json --pretty false",
     "test": "vitest run",
     "bench": "vitest bench --run",
     "perf:check": "vitest run --config vitest.performance.config.ts",
@@ -21,19 +22,19 @@
     "release:publish": "pnpm release:check && changeset publish"
   },
   "devDependencies": {
-    "@changesets/cli": "^2.31.1",
-    "@types/node": "^24.13.3",
-    "@vitejs/plugin-vue": "^6.0.8",
+    "@changesets/cli": "^3.0.3",
+    "@types/node": "^24.13.6",
+    "@vitejs/plugin-vue": "^6.0.9",
     "husky": "^9.1.7",
-    "oxfmt": "^0.61.0",
-    "oxlint": "^1.76.0",
-    "tsdown": "^0.22.14",
+    "oxfmt": "^0.70.0",
+    "oxlint": "^1.85.0",
+    "tsdown": "^0.23.0",
     "typescript": "~6.0.3",
-    "vitest": "^4.1.10",
-    "vue": "^3.5.40"
+    "vitest": "^5.0.1",
+    "vue": "^3.5.43"
   },
   "engines": {
     "node": ">=22.18.0"
   },
-  "packageManager": "pnpm@11.18.0"
+  "packageManager": "pnpm@12.6.0"
 }

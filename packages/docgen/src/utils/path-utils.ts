@@ -3,6 +3,9 @@ import picomatch from "picomatch";
 export const normalizePath = (path: string): string => {
   return path.split("\\").join("/");
 };
+export const uniqueFiles = (files: Array<string | undefined>): string[] => {
+  return [...new Set(files.filter((file): file is string => Boolean(file)).map(normalizePath))];
+};
 export const matchesGlob = (path: string, pattern: string): boolean => {
   return globMatcher(normalizePath(pattern))(normalizePath(path));
 };

@@ -40,15 +40,23 @@ export type GetDocsBatchCall = {
   unsupportedReason: string | undefined;
 };
 export type GetDocsCall = GetDocsGenericCall | GetDocsObjectCall | GetDocsBatchCall;
+export type GetDocsTypeImport = { importSource: string; importedName: string };
+export type GetDocsImportUsage = {
+  start: number;
+  end: number;
+  onlyGetDocs: boolean;
+  callStarts: Set<number>;
+  hasOtherUses: boolean;
+};
+export type GetDocsScanResult = {
+  calls: GetDocsCall[];
+  typeImports: Map<string, GetDocsTypeImport>;
+  getDocsImports: GetDocsImportUsage[];
+};
 type ExpandImportRangeOptions = {
   code: string;
   start: number;
   end: number;
-};
-type StaticEvaluationContext = {
-  constExpressions: Map<string, StaticConstExpression>;
-  resolveIdentifier?: (identifier: BindingIdentifier) => Expression | undefined;
-  seenIdentifiers: Set<string>;
 };
 type StaticConstExpression = {
   expression: Expression;
@@ -68,51 +76,79 @@ type StaticOptionsResult =
     };
 const DOCGEN_IMPORT_SOURCE = "@synthfall/oxc-ts-docgen";
 export const findGetDocsOnlyImportRanges = (
-  program: Program,
+  scan: GetDocsScanResult,
   code: string,
   transformedCallStarts: ReadonlySet<number>,
 ): Array<{
   start: number;
   end: number;
 }> => {
-  const importsWithOtherUses = findImportsWithOtherUses(program, transformedCallStarts);
-  const ranges: Array<{
-    start: number;
-    end: number;
-  }> = [];
-  for (const stmt of program.body) {
-    if (stmt.type !== "ImportDeclaration") {
-      continue;
-    }
-    if (!isDocgenImportSource(stmt.source.value)) {
-      continue;
-    }
-    if (importsWithOtherUses.has(stmt.start)) {
-      continue;
-    }
-    const specifiers = stmt.specifiers ?? [];
-    if (specifiers.length === 0) {
-      continue;
-    }
-    const onlyGetDocs = specifiers.every(
-      (spec) =>
-        spec.type === "ImportSpecifier" &&
-        spec.imported.type === "Identifier" &&
-        spec.imported.name === "getDocs",
-    );
-    if (!onlyGetDocs) {
-      continue;
-    }
-    ranges.push(expandImportRange({ code, start: stmt.start, end: stmt.end }));
-  }
-  return ranges;
+  return scan.getDocsImports
+    .filter(
+      (usage) =>
+        usage.onlyGetDocs &&
+        !usage.hasOtherUses &&
+        [...usage.callStarts].every((start) => transformedCallStarts.has(start)),
+    )
+    .map(({ start, end }) => expandImportRange({ code, start, end }));
 };
-
-const findImportsWithOtherUses = (
-  program: Program,
-  transformedCallStarts: ReadonlySet<number>,
-): Set<number> => {
-  const unsafeImports = new Set<number>();
+export const findVirtualImportInsertionOffset = (program: Program, code: string): number => {
+  return findDirectivePrologueEnd(code, program);
+};
+export const scanGetDocsModule = (program: Program, source: string): GetDocsScanResult => {
+  const calls: GetDocsCall[] = [];
+  const typeImports = new Map<string, GetDocsTypeImport>();
+  const getDocsImports: GetDocsImportUsage[] = [];
+  const usageByStart = new Map<number, GetDocsImportUsage>();
+  const constExpressions = new Map<string, StaticConstExpression>();
+  for (const stmt of program.body) {
+    if (stmt.type === "VariableDeclaration" && stmt.kind === "const") {
+      for (const declaration of stmt.declarations) {
+        if (declaration.id.type === "Identifier" && declaration.init) {
+          constExpressions.set(declaration.id.name, {
+            expression: declaration.init,
+            idStart: declaration.id.start,
+            idEnd: declaration.id.end,
+          });
+        }
+      }
+    }
+    if (stmt.type !== "ImportDeclaration") continue;
+    for (const spec of stmt.specifiers ?? []) {
+      if (spec.type === "ImportSpecifier" || spec.type === "ImportDefaultSpecifier") {
+        const localName = spec.local.name;
+        if (!typeImports.has(localName)) {
+          typeImports.set(localName, {
+            importSource: stmt.source.value,
+            importedName:
+              spec.type === "ImportDefaultSpecifier"
+                ? "default"
+                : spec.imported.type === "Identifier"
+                  ? spec.imported.name
+                  : localName,
+          });
+        }
+      }
+    }
+    if (!isDocgenImportSource(stmt.source.value)) continue;
+    const specifiers = stmt.specifiers ?? [];
+    const usage: GetDocsImportUsage = {
+      start: stmt.start,
+      end: stmt.end,
+      onlyGetDocs:
+        specifiers.length > 0 &&
+        specifiers.every(
+          (spec) =>
+            spec.type === "ImportSpecifier" &&
+            spec.imported.type === "Identifier" &&
+            spec.imported.name === "getDocs",
+        ),
+      callStarts: new Set(),
+      hasOtherUses: false,
+    };
+    getDocsImports.push(usage);
+    usageByStart.set(stmt.start, usage);
+  }
   const scopeTracker = new ScopeTracker({ preserveExitedScopes: true });
   walk(program, {
     scopeTracker,
@@ -122,66 +158,34 @@ const findImportsWithOtherUses = (
   walk(program, {
     scopeTracker,
     enter(node, parent) {
-      if (node.type !== "Identifier" || parent?.type === "ImportSpecifier") {
-        return;
+      if (node.type === "Identifier" && parent?.type !== "ImportSpecifier") {
+        const declaration = scopeTracker.getDeclaration(node.name);
+        if (isDocgenGetDocsImport(declaration)) {
+          const usage = usageByStart.get(declaration.importNode.start);
+          if (usage) {
+            if (parent?.type === "CallExpression" && parent.callee === node) {
+              usage.callStarts.add(parent.start);
+            } else {
+              usage.hasOtherUses = true;
+            }
+          }
+        }
       }
-
-      const declaration = scopeTracker.getDeclaration(node.name);
-      if (!isDocgenGetDocsImport(declaration)) {
-        return;
-      }
-
-      const isTransformedCall =
-        parent?.type === "CallExpression" &&
-        parent.callee === node &&
-        transformedCallStarts.has(parent.start);
-      if (!isTransformedCall) {
-        unsafeImports.add(declaration.importNode.start);
-      }
-    },
-  });
-
-  return unsafeImports;
-};
-export const findVirtualImportInsertionOffset = (program: Program, code: string): number => {
-  return findDirectivePrologueEnd(code, program);
-};
-export const findGetDocsCalls = (program: Program, source: string): GetDocsCall[] => {
-  const calls: GetDocsCall[] = [];
-  const constExpressions = collectTopLevelConstExpressions(program);
-  const scopeTracker = new ScopeTracker({ preserveExitedScopes: true });
-  walk(program, {
-    scopeTracker,
-    enter() {},
-  });
-  scopeTracker.freeze();
-  walk(program, {
-    scopeTracker,
-    enter(node) {
       if (node.type !== "CallExpression") {
         return;
       }
-      const callee = node.callee as
-        | {
-            type: string;
-            name?: string;
-          }
-        | undefined;
-      if (callee?.type !== "Identifier" || !callee.name) {
+      const callee = node.callee;
+      if (callee.type !== "Identifier") {
         return;
       }
       const declaration = scopeTracker.getDeclaration(callee.name);
       if (!isDocgenGetDocsImport(declaration)) {
         return;
       }
-      const args = node.arguments as Argument[];
+      const args = node.arguments;
       const argument = args[0];
       const hasRuntimeOptions = args.length > 0;
-      const typeParams = node.typeArguments as {
-        start: number;
-        end: number;
-        params: TSType[];
-      } | null;
+      const typeParams = node.typeArguments;
       let typeArgText: string | undefined;
       let typeArg: TSType | undefined;
       const typeArgCount = typeParams?.params.length ?? 0;
@@ -206,7 +210,6 @@ export const findGetDocsCalls = (program: Program, source: string): GetDocsCall[
                 }
               : evaluateGetDocsOptions({
                   argument,
-                  constExpressions,
                   resolveIdentifier: (identifier) =>
                     resolveTopLevelConstIdentifier({
                       identifier,
@@ -215,15 +218,15 @@ export const findGetDocsCalls = (program: Program, source: string): GetDocsCall[
                     }),
                 });
         calls.push({
-          start: node.start as number,
-          end: node.end as number,
+          start: node.start,
+          end: node.end,
           ...optionsResult,
         });
         return;
       }
       calls.push({
-        start: node.start as number,
-        end: node.end as number,
+        start: node.start,
+        end: node.end,
         kind: "generic",
         typeArgText,
         typeArg,
@@ -231,33 +234,13 @@ export const findGetDocsCalls = (program: Program, source: string): GetDocsCall[
       });
     },
   });
-  return calls;
-};
-const collectTopLevelConstExpressions = (program: Program): Map<string, StaticConstExpression> => {
-  const constExpressions = new Map<string, StaticConstExpression>();
-  for (const stmt of program.body) {
-    if (stmt.type !== "VariableDeclaration" || stmt.kind !== "const") {
-      continue;
-    }
-    for (const declaration of stmt.declarations) {
-      if (declaration.id.type !== "Identifier" || !declaration.init) {
-        continue;
-      }
-      constExpressions.set(declaration.id.name, {
-        expression: declaration.init,
-        idStart: declaration.id.start,
-        idEnd: declaration.id.end,
-      });
-    }
-  }
-  return constExpressions;
+  return { calls, typeImports, getDocsImports };
 };
 const evaluateGetDocsOptions = (options: {
   argument: Argument | undefined;
-  constExpressions: Map<string, StaticConstExpression>;
   resolveIdentifier: (identifier: BindingIdentifier) => Expression | undefined;
 }): StaticOptionsResult => {
-  const { argument, constExpressions, resolveIdentifier } = options;
+  const { argument, resolveIdentifier } = options;
   if (!argument || argument.type === "SpreadElement") {
     return {
       kind: "object",
@@ -273,13 +256,13 @@ const evaluateGetDocsOptions = (options: {
   if (expression.type === "ObjectExpression") {
     return {
       kind: "object",
-      ...evaluateStaticTarget({ expression, constExpressions }),
+      ...evaluateStaticTarget(expression),
     };
   }
   if (expression.type === "ArrayExpression") {
     return {
       kind: "batch",
-      ...evaluateStaticTargetList({ expression, constExpressions }),
+      ...evaluateStaticTargetList(expression),
     };
   }
   return {
@@ -288,14 +271,12 @@ const evaluateGetDocsOptions = (options: {
     unsupportedReason: "must pass a static object or array argument",
   };
 };
-const evaluateStaticTargetList = (options: {
-  expression: ArrayExpression;
-  constExpressions: Map<string, StaticConstExpression>;
-}): {
+const evaluateStaticTargetList = (
+  expression: ArrayExpression,
+): {
   targets: GetDocsStaticTarget[] | undefined;
   unsupportedReason: string | undefined;
 } => {
-  const { expression, constExpressions } = options;
   const targets: GetDocsStaticTarget[] = [];
   for (const element of expression.elements) {
     if (!element || element.type === "SpreadElement") {
@@ -304,20 +285,14 @@ const evaluateStaticTargetList = (options: {
         unsupportedReason: "batch targets must be static object literals without spreads",
       };
     }
-    const resolvedElement = resolveStaticExpression({
-      expression: element,
-      seenIdentifiers: new Set(),
-    });
+    const resolvedElement = unwrapExpression(element);
     if (resolvedElement.type !== "ObjectExpression") {
       return {
         targets: undefined,
         unsupportedReason: "batch targets must be static object literals",
       };
     }
-    const targetResult = evaluateStaticTarget({
-      expression: resolvedElement,
-      constExpressions,
-    });
+    const targetResult = evaluateStaticTarget(resolvedElement);
     if (!targetResult.target) {
       return {
         targets: undefined,
@@ -328,15 +303,13 @@ const evaluateStaticTargetList = (options: {
   }
   return { targets, unsupportedReason: undefined };
 };
-const evaluateStaticTarget = (options: {
-  expression: ObjectExpression;
-  constExpressions: Map<string, StaticConstExpression>;
-}): {
+const evaluateStaticTarget = (
+  expression: ObjectExpression,
+): {
   target: GetDocsStaticTarget | undefined;
   unsupportedReason: string | undefined;
 } => {
-  const { expression, constExpressions } = options;
-  const values: Record<string, GetDocsJsonValue> = {};
+  const values: Record<string, GetDocsJsonValue> = Object.create(null);
   for (const property of expression.properties) {
     if (property.type === "SpreadElement") {
       return {
@@ -351,17 +324,13 @@ const evaluateStaticTarget = (options: {
       };
     }
     const key = getStaticPropertyKey(property.key);
-    if (!key) {
+    if (key === undefined) {
       return {
         target: undefined,
         unsupportedReason: "target objects must use static string property names",
       };
     }
-    const value = evaluateJsonValue({
-      expression: property.value,
-      constExpressions,
-      seenIdentifiers: new Set(),
-    });
+    const value = evaluateJsonValue(property.value);
     if (value === undefined) {
       return {
         target: undefined,
@@ -384,25 +353,9 @@ const evaluateStaticTarget = (options: {
     unsupportedReason: undefined,
   };
 };
-const evaluateJsonValue = (options: {
-  expression: Expression;
-  constExpressions: Map<string, StaticConstExpression>;
-  seenIdentifiers: Set<string>;
-}): GetDocsJsonValue | undefined => {
-  const expression = resolveStaticExpression(options);
-  const literal = expression as {
-    type: string;
-    value?: unknown;
-  };
-  if (literal.type === "NullLiteral") {
-    return null;
-  }
-  if (
-    literal.type === "Literal" ||
-    literal.type === "StringLiteral" ||
-    literal.type === "NumericLiteral" ||
-    literal.type === "BooleanLiteral"
-  ) {
+const evaluateJsonValue = (value: Expression): GetDocsJsonValue | undefined => {
+  const literal = unwrapExpression(value);
+  if (literal.type === "Literal") {
     if (
       typeof literal.value === "string" ||
       typeof literal.value === "number" ||
@@ -414,9 +367,11 @@ const evaluateJsonValue = (options: {
   }
   return undefined;
 };
-const resolveStaticExpression = (
-  options: Omit<StaticEvaluationContext, "constExpressions"> & { expression: Expression },
-): Expression => {
+const resolveStaticExpression = (options: {
+  expression: Expression;
+  resolveIdentifier: (identifier: BindingIdentifier) => Expression | undefined;
+  seenIdentifiers: Set<string>;
+}): Expression => {
   const { expression, resolveIdentifier, seenIdentifiers } = options;
   const unwrapped = unwrapExpression(expression);
   if (unwrapped.type !== "Identifier") {
@@ -425,7 +380,7 @@ const resolveStaticExpression = (
   if (seenIdentifiers.has(unwrapped.name)) {
     return unwrapped;
   }
-  const init = resolveIdentifier?.(unwrapped);
+  const init = resolveIdentifier(unwrapped);
   if (!init) {
     return unwrapped;
   }
@@ -468,20 +423,12 @@ const unwrapExpression = (expression: Expression): Expression => {
   return current;
 };
 const getStaticPropertyKey = (key: ObjectProperty["key"]): string | undefined => {
-  const literal = key as {
-    type: string;
-    value?: unknown;
-  };
   if (key.type === "Identifier") {
     return key.name;
   }
-  if (
-    literal.type === "Literal" ||
-    literal.type === "StringLiteral" ||
-    literal.type === "NumericLiteral"
-  ) {
-    if (typeof literal.value === "string" || typeof literal.value === "number") {
-      return String(literal.value);
+  if (key.type === "Literal") {
+    if (typeof key.value === "string" || typeof key.value === "number") {
+      return String(key.value);
     }
   }
   return undefined;
@@ -508,11 +455,8 @@ const findDirectivePrologueEnd = (code: string, program: Program): number => {
     if (stmt.type !== "ExpressionStatement") {
       break;
     }
-    const expression = stmt.expression as {
-      type: string;
-      value?: unknown;
-    };
-    if (expression.type !== "StringLiteral" && expression.type !== "Literal") {
+    const expression = stmt.expression;
+    if (expression.type !== "Literal") {
       break;
     }
     if (typeof expression.value !== "string") {

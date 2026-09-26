@@ -55,6 +55,10 @@ const docs = getDocs<ButtonProps>();
 </script>
 ```
 
+The adapter uses Vue's SFC descriptor parser to locate script content, so
+commented tags and quoted tag attributes do not affect transforms. Inline
+schemas preserve documentation containing text such as `</script>`.
+
 The plugin resolves the requested type, generates a `DocSchema`, and compiles
 the call away. Imported generic targets and object/batch targets must resolve
 to exported TypeScript module symbols; private declarations are not compiled
@@ -130,7 +134,7 @@ included, and the configured `tsconfig` is valid.
 
 ## Requirements
 
-Published packages support Node.js >=22.12.0. The Vite plugin declares support
+Published packages support Node.js >=22.13.0. The Vite plugin declares support
 for Vite 7 and 8 through its peer dependency range.
 
 Report adapter problems in the

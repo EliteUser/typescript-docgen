@@ -82,6 +82,24 @@ describe("documentation generation API", () => {
     );
   });
 
+  it("preserves enum auto values, numeric expressions, and unresolved initializers", () => {
+    const schema = generateDocsFromSource({
+      source:
+        "export enum Sequence { Auto, Negative = -2, Next, Shift = 1 << 2, Unknown = external, AfterUnknown }",
+      typeName: "Sequence",
+      fileName: "sequence.ts",
+    });
+
+    expect(schema.entries[0].properties.map((property) => [property.name, property.type])).toEqual([
+      ["Auto", { kind: "literal", value: "0" }],
+      ["Negative", { kind: "literal", value: "-2" }],
+      ["Next", { kind: "literal", value: "-1" }],
+      ["Shift", { kind: "literal", value: "4" }],
+      ["Unknown", { kind: "unresolved", text: "external" }],
+      ["AfterUnknown", { kind: "literal", value: "AfterUnknown" }],
+    ]);
+  });
+
   it("represents unions and function properties structurally", () => {
     const schema = generateDocsFromSource({
       source: [
