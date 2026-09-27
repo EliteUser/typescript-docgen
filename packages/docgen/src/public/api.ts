@@ -171,21 +171,8 @@ export const generateDocsResultWithResolver = (
   try {
     assertResolverConfig({ resolver, config });
 
-    const parsed = resolver.parseFileCached(filePath);
-    if (!parsed) {
-      const source = readFileSync(filePath, "utf-8");
-      const freshParsed = parseSource(source, filePath);
-      return toDocGenerationResult(
-        buildDocSchema({
-          parsed: freshParsed,
-          typeName: options.typeName,
-          filePath,
-          config,
-          resolver,
-        }),
-      );
-    }
-
+    const parsed =
+      resolver.parseFileCached(filePath) ?? parseSource(readFileSync(filePath, "utf-8"), filePath);
     return toDocGenerationResult(
       buildDocSchema({
         parsed,

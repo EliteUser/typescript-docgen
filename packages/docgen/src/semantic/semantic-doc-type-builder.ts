@@ -253,7 +253,6 @@ export const buildSemanticDocType = (options: BuildSemanticDocTypeOptions): DocT
       context,
       type,
       depth: depth + 1,
-      allowEmpty: false,
     });
 
     if (objectProperties) {

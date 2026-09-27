@@ -35,7 +35,7 @@ export const buildSemanticProperty = (options: BuildSemanticPropertyOptions): Do
   const type = declaration
     ? context.checker.getTypeOfSymbolAtLocation(symbol, declaration)
     : context.checker.getDeclaredTypeOfSymbol(symbol);
-  const jsdoc = getSemanticJSDoc({ context, symbol });
+  const jsdoc = getSemanticJSDoc({ context, subject: symbol });
   const optional = Boolean(symbol.flags & context.ts.SymbolFlags.Optional);
   const annotationType = buildPropertyTypeAnnotation({ context, symbol });
   const docType =
@@ -84,16 +84,12 @@ export type BuildSemanticObjectPropertiesOptions = {
    * Current recursion depth for bounded type conversion.
    */
   depth: number;
-  /**
-   * Whether a filtered empty object should remain an object.
-   */
-  allowEmpty: boolean;
 };
 
 export const buildSemanticObjectProperties = (
   options: BuildSemanticObjectPropertiesOptions,
 ): DocProperty[] | undefined => {
-  const { context, type, depth, allowEmpty } = options;
+  const { context, type, depth } = options;
   const properties = context.checker
     .getPropertiesOfType(type)
     .map((property) =>
@@ -105,11 +101,7 @@ export const buildSemanticObjectProperties = (
     )
     .filter((prop) => shouldKeepSemanticProperty({ prop, config: context.config }));
 
-  if (properties.length > 0 || allowEmpty) {
-    return properties;
-  }
-
-  return undefined;
+  return properties.length > 0 ? properties : undefined;
 };
 
 type BuildSemanticFnParamOptions = {

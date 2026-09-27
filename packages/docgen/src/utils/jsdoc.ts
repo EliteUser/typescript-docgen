@@ -123,29 +123,37 @@ export const parseJSDocComment = (rawValue: string): JSDocData => {
     return { ...EMPTY_JSDOC };
   }
   const block = parsed[0];
-  const description = block.description.trim();
+  return collectJSDocData(
+    block.description.trim(),
+    block.tags.map((tag) => ({ name: tag.tag, value: buildTagValue(tag) })),
+  );
+};
+export const collectJSDocData = (
+  description: string,
+  tagValues: Iterable<{ name: string; value: string | true }>,
+): JSDocData => {
   const tags: Record<string, string | string[] | true> = {};
   let defaultValue: string | undefined;
-  for (const tag of block.tags) {
-    const tagName = tag.tag.toLowerCase();
-    const tagValue = buildTagValue(tag);
-    if (tagName === "default" || tagName === "defaultvalue") {
-      defaultValue = typeof tagValue === "string" ? tagValue : undefined;
-      tags["default"] = tagValue;
+  for (const { name, value } of tagValues) {
+    const normalizedName = name.toLowerCase();
+    const tagName = normalizedName === "defaultvalue" ? "default" : normalizedName;
+    if (tagName === "default") {
+      defaultValue = typeof value === "string" ? value : undefined;
+      tags.default = value;
       continue;
     }
     const existing = tags[tagName];
     if (existing !== undefined) {
       if (Array.isArray(existing)) {
-        existing.push(typeof tagValue === "string" ? tagValue : "");
+        existing.push(typeof value === "string" ? value : "");
       } else {
         tags[tagName] = [
           typeof existing === "string" ? existing : "",
-          typeof tagValue === "string" ? tagValue : "",
+          typeof value === "string" ? value : "",
         ];
       }
     } else {
-      tags[tagName] = tagValue;
+      tags[tagName] = value;
     }
   }
   return { description, tags, defaultValue };

@@ -16,7 +16,7 @@ import {
 import { visitDocType } from "../model/doc-type-traversal";
 import { resolvePresetDisplayAlias } from "../public/presets";
 import { isIgnoredTypeName } from "../resolver/ignored-types";
-import { getSemanticJSDoc, getSemanticSignatureJSDoc } from "./semantic-jsdoc";
+import { getSemanticJSDoc } from "./semantic-jsdoc";
 import { hasReadonlyModifier, semanticSourceLocation } from "./semantic-source";
 
 type SemanticTypeAnnotationContext = {
@@ -55,7 +55,7 @@ export const buildIgnoredTypeAnnotation = (
     return undefined;
   }
 
-  const reference = buildTypeReferenceAnnotation({ context, typeNode });
+  const reference = buildTypeReferenceAnnotation(context, typeNode);
 
   if (!reference) {
     return undefined;
@@ -88,10 +88,7 @@ export const buildPropertyTypeAnnotation = (
 
   for (const declaration of declarations) {
     if (context.ts.isMethodSignature(declaration)) {
-      const type = buildSignatureTypeAnnotation({
-        context,
-        signature: declaration,
-      });
+      const type = buildSignatureTypeAnnotation(context, declaration);
 
       if (type && containsReferenceType(type)) {
         return type;
@@ -104,13 +101,9 @@ export const buildPropertyTypeAnnotation = (
       continue;
     }
 
-    const reference = buildPreservedTypeAnnotation({
-      context,
-      typeNode,
-      requireReference: true,
-    });
+    const reference = buildPreservedTypeAnnotation(context, typeNode);
 
-    if (reference) {
+    if (reference && containsReferenceType(reference)) {
       return reference;
     }
   }
@@ -118,133 +111,77 @@ export const buildPropertyTypeAnnotation = (
   return undefined;
 };
 
-type BuildTypeReferenceAnnotationOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticTypeAnnotationContext;
-  /**
-   * Type node potentially encoding a reference annotation.
-   */
-  typeNode: TypeScript.TypeNode;
-  /**
-   * Declaration positions currently being resolved.
-   */
-  resolving?: Set<string>;
-  /**
-   * Whether primitive and literal nodes can be preserved as part of a richer wrapper.
-   */
-  allowScalar?: boolean;
-  /**
-   * Whether the built type must contain a reference to override checker output.
-   */
-  requireReference?: boolean;
-};
-
 const buildPreservedTypeAnnotation = (
-  options: BuildTypeReferenceAnnotationOptions,
+  context: SemanticTypeAnnotationContext,
+  typeNode: TypeScript.TypeNode,
+  resolving?: Set<string>,
+  allowScalar?: boolean,
 ): DocType | undefined => {
-  const preserved = buildAnyPreservedTypeAnnotation(options);
-
-  if (!preserved) {
-    return undefined;
-  }
-
-  if (options.requireReference && !containsReferenceType(preserved)) {
-    return undefined;
-  }
-
-  return preserved;
-};
-
-const buildAnyPreservedTypeAnnotation = (
-  options: BuildTypeReferenceAnnotationOptions,
-): DocType | undefined => {
-  const { context, typeNode } = options;
-  const reference = buildTypeReferenceAnnotation(options);
+  const reference = buildTypeReferenceAnnotation(context, typeNode, resolving);
 
   if (reference) {
     return reference;
   }
 
   if (context.ts.isFunctionTypeNode(typeNode)) {
-    return buildSignatureTypeAnnotation({
-      context,
-      signature: typeNode,
-      resolving: options.resolving,
-    });
+    return buildSignatureTypeAnnotation(context, typeNode, resolving);
   }
 
   if (context.ts.isParenthesizedTypeNode(typeNode)) {
-    return buildPreservedTypeAnnotation({
-      context,
-      typeNode: typeNode.type,
-      resolving: options.resolving,
-      allowScalar: options.allowScalar,
-    });
+    return buildPreservedTypeAnnotation(context, typeNode.type, resolving, allowScalar);
   }
 
   if (context.ts.isArrayTypeNode(typeNode)) {
-    const elementType = buildPreservedTypeAnnotation({
+    const elementType = buildPreservedTypeAnnotation(
       context,
-      typeNode: typeNode.elementType,
-      resolving: options.resolving,
-      allowScalar: options.allowScalar,
-    });
+      typeNode.elementType,
+      resolving,
+      allowScalar,
+    );
 
     return elementType ? createArrayDocType(elementType) : undefined;
   }
 
   if (context.ts.isUnionTypeNode(typeNode)) {
-    return buildPreservedTypeListAnnotation({
-      context,
-      typeNodes: typeNode.types,
-      kind: "union",
-      resolving: options.resolving,
-    });
+    return buildPreservedTypeListAnnotation(context, typeNode.types, "union", resolving);
   }
 
   if (context.ts.isIntersectionTypeNode(typeNode)) {
-    return buildPreservedTypeListAnnotation({
-      context,
-      typeNodes: typeNode.types,
-      kind: "intersection",
-      resolving: options.resolving,
-    });
+    return buildPreservedTypeListAnnotation(context, typeNode.types, "intersection", resolving);
   }
 
   if (context.ts.isTypeLiteralNode(typeNode)) {
-    return buildTypeLiteralAnnotation({ context, typeNode, resolving: options.resolving });
+    return buildTypeLiteralAnnotation(context, typeNode, resolving);
   }
 
   if (context.ts.isTupleTypeNode(typeNode)) {
-    return buildTupleTypeAnnotation({ context, typeNode, resolving: options.resolving });
+    return buildTupleTypeAnnotation(context, typeNode, resolving);
   }
 
   if (context.ts.isTypeOperatorNode(typeNode)) {
-    return buildTypeOperatorAnnotation({ context, typeNode, resolving: options.resolving });
+    return buildTypeOperatorAnnotation(context, typeNode, resolving);
   }
 
   if (context.ts.isConditionalTypeNode(typeNode)) {
-    return buildConditionalTypeAnnotation({ context, typeNode, resolving: options.resolving });
+    return buildConditionalTypeAnnotation(context, typeNode, resolving);
   }
 
   if (context.ts.isIndexedAccessTypeNode(typeNode)) {
-    return buildIndexedAccessTypeAnnotation({ context, typeNode, resolving: options.resolving });
+    return buildIndexedAccessTypeAnnotation(context, typeNode, resolving);
   }
 
   if (context.ts.isMappedTypeNode(typeNode)) {
-    return buildMappedTypeAnnotation({ context, typeNode, resolving: options.resolving });
+    return buildMappedTypeAnnotation(context, typeNode, resolving);
   }
 
   if (context.ts.isTemplateLiteralTypeNode(typeNode)) {
-    return buildTemplateLiteralTypeAnnotation({ context, typeNode, resolving: options.resolving });
+    return buildTemplateLiteralTypeAnnotation(context, typeNode, resolving);
   }
 
-  if (options.allowScalar) {
+  if (allowScalar) {
     return (
-      buildPrimitiveTypeAnnotation({ context, typeNode }) ??
-      buildLiteralTypeAnnotation({ context, typeNode })
+      buildPrimitiveTypeAnnotation(context, typeNode) ??
+      buildLiteralTypeAnnotation(context, typeNode)
     );
   }
 
@@ -252,10 +189,10 @@ const buildAnyPreservedTypeAnnotation = (
 };
 
 const buildTypeReferenceAnnotation = (
-  options: BuildTypeReferenceAnnotationOptions,
+  context: SemanticTypeAnnotationContext,
+  typeNode: TypeScript.TypeNode,
+  resolving?: Set<string>,
 ): DocType | undefined => {
-  const { context, typeNode } = options;
-
   if (!context.ts.isTypeReferenceNode(typeNode)) {
     return undefined;
   }
@@ -270,12 +207,7 @@ const buildTypeReferenceAnnotation = (
   const typeArguments: DocType[] = [];
 
   for (const arg of typeNode.typeArguments ?? []) {
-    const typeArgument = buildPreservedTypeAnnotation({
-      context,
-      typeNode: arg,
-      resolving: options.resolving,
-      allowScalar: true,
-    });
+    const typeArgument = buildPreservedTypeAnnotation(context, arg, resolving, true);
 
     if (!typeArgument) {
       return undefined;
@@ -295,38 +227,16 @@ const buildTypeReferenceAnnotation = (
   return createReferenceDocType({ name });
 };
 
-type BuildPreservedTypeListAnnotationOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticTypeAnnotationContext;
-  /**
-   * Type nodes to preserve as a union or intersection.
-   */
-  typeNodes: readonly TypeScript.TypeNode[];
-  /**
-   * Container kind to build after preserving all members.
-   */
-  kind: "union" | "intersection";
-  /**
-   * Declaration positions currently being resolved.
-   */
-  resolving?: Set<string>;
-};
-
 const buildPreservedTypeListAnnotation = (
-  options: BuildPreservedTypeListAnnotationOptions,
+  context: SemanticTypeAnnotationContext,
+  typeNodes: readonly TypeScript.TypeNode[],
+  kind: "union" | "intersection",
+  resolving?: Set<string>,
 ): DocType | undefined => {
-  const { context, typeNodes, kind } = options;
   const members: DocType[] = [];
 
   for (const typeNode of typeNodes) {
-    const member = buildPreservedTypeAnnotation({
-      context,
-      typeNode,
-      resolving: options.resolving,
-      allowScalar: true,
-    });
+    const member = buildPreservedTypeAnnotation(context, typeNode, resolving, true);
 
     if (!member) {
       return undefined;
@@ -343,24 +253,15 @@ type SignatureTypeNode =
   | TypeScript.MethodSignature
   | TypeScript.CallSignatureDeclaration;
 
-type BuildSignatureTypeAnnotationOptions = {
-  context: SemanticTypeAnnotationContext;
-  signature: SignatureTypeNode;
-  resolving?: Set<string>;
-};
-
 const buildSignatureTypeAnnotation = (
-  options: BuildSignatureTypeAnnotationOptions,
+  context: SemanticTypeAnnotationContext,
+  signature: SignatureTypeNode,
+  resolving?: Set<string>,
 ): DocType | undefined => {
-  const { context, signature } = options;
   const parameters: DocFnParam[] = [];
 
   for (const parameter of signature.parameters) {
-    const docParam = buildFunctionParameterAnnotation({
-      context,
-      parameter,
-      resolving: options.resolving,
-    });
+    const docParam = buildFunctionParameterAnnotation(context, parameter, resolving);
 
     if (!docParam) {
       return undefined;
@@ -370,12 +271,7 @@ const buildSignatureTypeAnnotation = (
   }
 
   const returnType = signature.type
-    ? buildPreservedTypeAnnotation({
-        context,
-        typeNode: signature.type,
-        resolving: options.resolving,
-        allowScalar: true,
-      })
+    ? buildPreservedTypeAnnotation(context, signature.type, resolving, true)
     : createIntrinsicDocType("void");
 
   if (!returnType) {
@@ -389,71 +285,32 @@ const buildSignatureTypeAnnotation = (
   };
 };
 
-type BuildTypeLiteralAnnotationOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticTypeAnnotationContext;
-  /**
-   * Type literal node whose members should be preserved.
-   */
-  typeNode: TypeScript.TypeLiteralNode;
-  /**
-   * Declaration positions currently being resolved.
-   */
-  resolving?: Set<string>;
-};
-
 const buildTypeLiteralAnnotation = (
-  options: BuildTypeLiteralAnnotationOptions,
+  context: SemanticTypeAnnotationContext,
+  typeNode: TypeScript.TypeLiteralNode,
+  resolving?: Set<string>,
 ): DocType | undefined => {
-  const properties = options.typeNode.members
-    .map((member) =>
-      buildTypeElementProperty({
-        context: options.context,
-        member,
-        resolving: options.resolving,
-      }),
-    )
+  const properties = typeNode.members
+    .map((member) => buildTypeElementProperty(context, member, resolving))
     .filter((property): property is NonNullable<typeof property> => Boolean(property));
 
-  if (properties.length !== options.typeNode.members.length) {
+  if (properties.length !== typeNode.members.length) {
     return undefined;
   }
 
   return { kind: "object", properties };
 };
 
-type BuildTypeElementPropertyOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticTypeAnnotationContext;
-  /**
-   * Object type member to preserve as a property.
-   */
-  member: TypeScript.TypeElement;
-  /**
-   * Declaration positions currently being resolved.
-   */
-  resolving?: Set<string>;
-};
-
 const buildTypeElementProperty = (
-  options: BuildTypeElementPropertyOptions,
+  context: SemanticTypeAnnotationContext,
+  member: TypeScript.TypeElement,
+  resolving?: Set<string>,
 ): DocProperty | undefined => {
-  const { context, member } = options;
-
   if (context.ts.isPropertySignature(member)) {
     const name = getPropertyNameText(context.ts, member.name);
-    const jsDoc = getTypeElementJSDoc({ context, member });
+    const jsDoc = getTypeElementJSDoc(context, member);
     const type = member.type
-      ? buildPreservedTypeAnnotation({
-          context,
-          typeNode: member.type,
-          resolving: options.resolving,
-          allowScalar: true,
-        })
+      ? buildPreservedTypeAnnotation(context, member.type, resolving, true)
       : createIntrinsicDocType("any");
 
     if (!name || !type) {
@@ -474,12 +331,8 @@ const buildTypeElementProperty = (
 
   if (context.ts.isMethodSignature(member)) {
     const name = getPropertyNameText(context.ts, member.name);
-    const jsDoc = getTypeElementJSDoc({ context, member });
-    const type = buildSignatureTypeAnnotation({
-      context,
-      signature: member,
-      resolving: options.resolving,
-    });
+    const jsDoc = getTypeElementJSDoc(context, member);
+    const type = buildSignatureTypeAnnotation(context, member, resolving);
 
     if (!name || !type) {
       return undefined;
@@ -500,20 +353,10 @@ const buildTypeElementProperty = (
   if (context.ts.isIndexSignatureDeclaration(member)) {
     const parameter = member.parameters[0];
     const keyType = parameter?.type
-      ? buildPreservedTypeAnnotation({
-          context,
-          typeNode: parameter.type,
-          resolving: options.resolving,
-          allowScalar: true,
-        })
+      ? buildPreservedTypeAnnotation(context, parameter.type, resolving, true)
       : createPrimitiveDocType("string");
     const valueType = member.type
-      ? buildPreservedTypeAnnotation({
-          context,
-          typeNode: member.type,
-          resolving: options.resolving,
-          allowScalar: true,
-        })
+      ? buildPreservedTypeAnnotation(context, member.type, resolving, true)
       : createIntrinsicDocType("any");
 
     if (!parameter || !keyType || !valueType) {
@@ -535,11 +378,7 @@ const buildTypeElementProperty = (
   }
 
   if (context.ts.isCallSignatureDeclaration(member)) {
-    const type = buildSignatureTypeAnnotation({
-      context,
-      signature: member,
-      resolving: options.resolving,
-    });
+    const type = buildSignatureTypeAnnotation(context, member, resolving);
 
     if (!type) {
       return undefined;
@@ -550,7 +389,7 @@ const buildTypeElementProperty = (
       type,
       optional: false,
       readonly: false,
-      ...getCallSignatureJSDoc({ context, member }),
+      ...getCallSignatureJSDoc(context, member),
       source: semanticSourceLocation(member),
     };
   }
@@ -558,22 +397,10 @@ const buildTypeElementProperty = (
   return undefined;
 };
 
-type GetTypeElementJSDocOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticTypeAnnotationContext;
-  /**
-   * Object type member whose documentation should be preserved.
-   */
-  member: TypeScript.TypeElement;
-};
-
 const getTypeElementJSDoc = (
-  options: GetTypeElementJSDocOptions,
+  context: SemanticTypeAnnotationContext,
+  member: TypeScript.TypeElement,
 ): Pick<DocProperty, "description" | "tags" | "defaultValue"> => {
-  const { context, member } = options;
-
   const name = "name" in member ? member.name : undefined;
 
   if (!name) {
@@ -594,24 +421,13 @@ const getTypeElementJSDoc = (
     };
   }
 
-  return getSemanticJSDoc({ context, symbol });
-};
-
-type GetCallSignatureJSDocOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticTypeAnnotationContext;
-  /**
-   * Call signature whose documentation should be preserved.
-   */
-  member: TypeScript.CallSignatureDeclaration;
+  return getSemanticJSDoc({ context, subject: symbol });
 };
 
 const getCallSignatureJSDoc = (
-  options: GetCallSignatureJSDocOptions,
+  context: SemanticTypeAnnotationContext,
+  member: TypeScript.CallSignatureDeclaration,
 ): Pick<DocProperty, "description" | "tags" | "defaultValue"> => {
-  const { context, member } = options;
   const signature = context.checker.getSignatureFromDeclaration(member);
 
   if (!signature) {
@@ -622,35 +438,18 @@ const getCallSignatureJSDoc = (
     };
   }
 
-  return getSemanticSignatureJSDoc({ context, signature });
-};
-
-type BuildTupleTypeAnnotationOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticTypeAnnotationContext;
-  /**
-   * Tuple node to preserve.
-   */
-  typeNode: TypeScript.TupleTypeNode;
-  /**
-   * Declaration positions currently being resolved.
-   */
-  resolving?: Set<string>;
+  return getSemanticJSDoc({ context, subject: signature });
 };
 
 const buildTupleTypeAnnotation = (
-  options: BuildTupleTypeAnnotationOptions,
+  context: SemanticTypeAnnotationContext,
+  typeNode: TypeScript.TupleTypeNode,
+  resolving?: Set<string>,
 ): DocType | undefined => {
   const elements: DocType[] = [];
 
-  for (const element of options.typeNode.elements) {
-    const docType = buildTupleElementAnnotation({
-      context: options.context,
-      typeNode: element,
-      resolving: options.resolving,
-    });
+  for (const element of typeNode.elements) {
+    const docType = buildTupleElementAnnotation(context, element, resolving);
 
     if (!docType) {
       return undefined;
@@ -662,87 +461,34 @@ const buildTupleTypeAnnotation = (
   return createTupleDocType(elements);
 };
 
-type BuildTupleElementAnnotationOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticTypeAnnotationContext;
-  /**
-   * Tuple element node to preserve.
-   */
-  typeNode: TypeScript.TypeNode | TypeScript.NamedTupleMember;
-  /**
-   * Declaration positions currently being resolved.
-   */
-  resolving?: Set<string>;
-};
-
 const buildTupleElementAnnotation = (
-  options: BuildTupleElementAnnotationOptions,
+  context: SemanticTypeAnnotationContext,
+  typeNode: TypeScript.TypeNode | TypeScript.NamedTupleMember,
+  resolving?: Set<string>,
 ): DocType | undefined => {
-  const { context, typeNode } = options;
-
   if (context.ts.isNamedTupleMember(typeNode)) {
-    return buildTupleElementAnnotation({
-      context,
-      typeNode: typeNode.type,
-      resolving: options.resolving,
-    });
+    return buildTupleElementAnnotation(context, typeNode.type, resolving);
   }
 
   if (context.ts.isRestTypeNode(typeNode)) {
-    const type = buildPreservedTypeAnnotation({
-      context,
-      typeNode: typeNode.type,
-      resolving: options.resolving,
-      allowScalar: true,
-    });
+    const type = buildPreservedTypeAnnotation(context, typeNode.type, resolving, true);
 
     return type ? { kind: "rest", type } : undefined;
   }
 
   if (context.ts.isOptionalTypeNode(typeNode)) {
-    return buildPreservedTypeAnnotation({
-      context,
-      typeNode: typeNode.type,
-      resolving: options.resolving,
-      allowScalar: true,
-    });
+    return buildPreservedTypeAnnotation(context, typeNode.type, resolving, true);
   }
 
-  return buildPreservedTypeAnnotation({
-    context,
-    typeNode,
-    resolving: options.resolving,
-    allowScalar: true,
-  });
-};
-
-type BuildTypeOperatorAnnotationOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticTypeAnnotationContext;
-  /**
-   * Type operator node to preserve.
-   */
-  typeNode: TypeScript.TypeOperatorNode;
-  /**
-   * Declaration positions currently being resolved.
-   */
-  resolving?: Set<string>;
+  return buildPreservedTypeAnnotation(context, typeNode, resolving, true);
 };
 
 const buildTypeOperatorAnnotation = (
-  options: BuildTypeOperatorAnnotationOptions,
+  context: SemanticTypeAnnotationContext,
+  typeNode: TypeScript.TypeOperatorNode,
+  resolving?: Set<string>,
 ): DocType | undefined => {
-  const { context, typeNode } = options;
-  const type = buildPreservedTypeAnnotation({
-    context,
-    typeNode: typeNode.type,
-    resolving: options.resolving,
-    allowScalar: true,
-  });
+  const type = buildPreservedTypeAnnotation(context, typeNode.type, resolving, true);
 
   if (!type) {
     return undefined;
@@ -759,49 +505,15 @@ const buildTypeOperatorAnnotation = (
   return undefined;
 };
 
-type BuildConditionalTypeAnnotationOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticTypeAnnotationContext;
-  /**
-   * Conditional type node to preserve.
-   */
-  typeNode: TypeScript.ConditionalTypeNode;
-  /**
-   * Declaration positions currently being resolved.
-   */
-  resolving?: Set<string>;
-};
-
 const buildConditionalTypeAnnotation = (
-  options: BuildConditionalTypeAnnotationOptions,
+  context: SemanticTypeAnnotationContext,
+  typeNode: TypeScript.ConditionalTypeNode,
+  resolving?: Set<string>,
 ): DocType | undefined => {
-  const { context, typeNode } = options;
-  const checkType = buildPreservedTypeAnnotation({
-    context,
-    typeNode: typeNode.checkType,
-    resolving: options.resolving,
-    allowScalar: true,
-  });
-  const extendsType = buildPreservedTypeAnnotation({
-    context,
-    typeNode: typeNode.extendsType,
-    resolving: options.resolving,
-    allowScalar: true,
-  });
-  const trueType = buildPreservedTypeAnnotation({
-    context,
-    typeNode: typeNode.trueType,
-    resolving: options.resolving,
-    allowScalar: true,
-  });
-  const falseType = buildPreservedTypeAnnotation({
-    context,
-    typeNode: typeNode.falseType,
-    resolving: options.resolving,
-    allowScalar: true,
-  });
+  const checkType = buildPreservedTypeAnnotation(context, typeNode.checkType, resolving, true);
+  const extendsType = buildPreservedTypeAnnotation(context, typeNode.extendsType, resolving, true);
+  const trueType = buildPreservedTypeAnnotation(context, typeNode.trueType, resolving, true);
+  const falseType = buildPreservedTypeAnnotation(context, typeNode.falseType, resolving, true);
 
   if (!checkType || !extendsType || !trueType || !falseType) {
     return undefined;
@@ -816,43 +528,19 @@ const buildConditionalTypeAnnotation = (
   };
 };
 
-type BuildIndexedAccessTypeAnnotationOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticTypeAnnotationContext;
-  /**
-   * Indexed access node to preserve.
-   */
-  typeNode: TypeScript.IndexedAccessTypeNode;
-  /**
-   * Declaration positions currently being resolved.
-   */
-  resolving?: Set<string>;
-};
-
 const buildIndexedAccessTypeAnnotation = (
-  options: BuildIndexedAccessTypeAnnotationOptions,
+  context: SemanticTypeAnnotationContext,
+  typeNode: TypeScript.IndexedAccessTypeNode,
+  resolving?: Set<string>,
 ): DocType | undefined => {
-  const { context, typeNode } = options;
-  const resolvedProperty = buildIndexedAccessPropertyAnnotation(options);
+  const resolvedProperty = buildIndexedAccessPropertyAnnotation(context, typeNode, resolving);
 
   if (resolvedProperty) {
     return resolvedProperty;
   }
 
-  const objectType = buildPreservedTypeAnnotation({
-    context,
-    typeNode: typeNode.objectType,
-    resolving: options.resolving,
-    allowScalar: true,
-  });
-  const indexType = buildPreservedTypeAnnotation({
-    context,
-    typeNode: typeNode.indexType,
-    resolving: options.resolving,
-    allowScalar: true,
-  });
+  const objectType = buildPreservedTypeAnnotation(context, typeNode.objectType, resolving, true);
+  const indexType = buildPreservedTypeAnnotation(context, typeNode.indexType, resolving, true);
 
   if (!objectType || !indexType) {
     return undefined;
@@ -865,43 +553,19 @@ const buildIndexedAccessTypeAnnotation = (
   };
 };
 
-type BuildMappedTypeAnnotationOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticTypeAnnotationContext;
-  /**
-   * Mapped type node to preserve.
-   */
-  typeNode: TypeScript.MappedTypeNode;
-  /**
-   * Declaration positions currently being resolved.
-   */
-  resolving?: Set<string>;
-};
-
 const buildMappedTypeAnnotation = (
-  options: BuildMappedTypeAnnotationOptions,
+  context: SemanticTypeAnnotationContext,
+  typeNode: TypeScript.MappedTypeNode,
+  resolving?: Set<string>,
 ): DocType | undefined => {
-  const { context, typeNode } = options;
   const constraintNode = typeNode.typeParameter.constraint;
 
   if (!constraintNode || !typeNode.type) {
     return undefined;
   }
 
-  const constraint = buildPreservedTypeAnnotation({
-    context,
-    typeNode: constraintNode,
-    resolving: options.resolving,
-    allowScalar: true,
-  });
-  const type = buildPreservedTypeAnnotation({
-    context,
-    typeNode: typeNode.type,
-    resolving: options.resolving,
-    allowScalar: true,
-  });
+  const constraint = buildPreservedTypeAnnotation(context, constraintNode, resolving, true);
+  const type = buildPreservedTypeAnnotation(context, typeNode.type, resolving, true);
 
   if (!constraint || !type) {
     return undefined;
@@ -915,33 +579,15 @@ const buildMappedTypeAnnotation = (
   };
 };
 
-type BuildTemplateLiteralTypeAnnotationOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticTypeAnnotationContext;
-  /**
-   * Template literal type node to preserve.
-   */
-  typeNode: TypeScript.TemplateLiteralTypeNode;
-  /**
-   * Declaration positions currently being resolved.
-   */
-  resolving?: Set<string>;
-};
-
 const buildTemplateLiteralTypeAnnotation = (
-  options: BuildTemplateLiteralTypeAnnotationOptions,
+  context: SemanticTypeAnnotationContext,
+  typeNode: TypeScript.TemplateLiteralTypeNode,
+  resolving?: Set<string>,
 ): DocType | undefined => {
-  const spans: Array<{ text: string } | { type: DocType }> = [{ text: options.typeNode.head.text }];
+  const spans: Array<{ text: string } | { type: DocType }> = [{ text: typeNode.head.text }];
 
-  for (const span of options.typeNode.templateSpans) {
-    const type = buildPreservedTypeAnnotation({
-      context: options.context,
-      typeNode: span.type,
-      resolving: options.resolving,
-      allowScalar: true,
-    });
+  for (const span of typeNode.templateSpans) {
+    const type = buildPreservedTypeAnnotation(context, span.type, resolving, true);
 
     if (!type) {
       return undefined;
@@ -956,36 +602,16 @@ const buildTemplateLiteralTypeAnnotation = (
   };
 };
 
-type BuildFunctionParameterAnnotationOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticTypeAnnotationContext;
-  /**
-   * Parameter declaration to preserve.
-   */
-  parameter: TypeScript.ParameterDeclaration;
-  /**
-   * Declaration positions currently being resolved.
-   */
-  resolving?: Set<string>;
-};
-
 const buildFunctionParameterAnnotation = (
-  options: BuildFunctionParameterAnnotationOptions,
+  context: SemanticTypeAnnotationContext,
+  parameter: TypeScript.ParameterDeclaration,
+  resolving?: Set<string>,
 ): DocFnParam | undefined => {
-  const { context, parameter } = options;
-
   if (!parameter.type) {
     return undefined;
   }
 
-  const type = buildPreservedTypeAnnotation({
-    context,
-    typeNode: parameter.type,
-    resolving: options.resolving,
-    allowScalar: true,
-  });
+  const type = buildPreservedTypeAnnotation(context, parameter.type, resolving, true);
 
   if (!type) {
     return undefined;
@@ -1000,10 +626,9 @@ const buildFunctionParameterAnnotation = (
 };
 
 const buildPrimitiveTypeAnnotation = (
-  options: BuildTypeReferenceAnnotationOptions,
+  context: SemanticTypeAnnotationContext,
+  typeNode: TypeScript.TypeNode,
 ): DocType | undefined => {
-  const { context, typeNode } = options;
-
   if (typeNode.kind === context.ts.SyntaxKind.StringKeyword) {
     return createPrimitiveDocType("string");
   }
@@ -1052,10 +677,9 @@ const buildPrimitiveTypeAnnotation = (
 };
 
 const buildLiteralTypeAnnotation = (
-  options: BuildTypeReferenceAnnotationOptions,
+  context: SemanticTypeAnnotationContext,
+  typeNode: TypeScript.TypeNode,
 ): DocType | undefined => {
-  const { context, typeNode } = options;
-
   if (!context.ts.isLiteralTypeNode(typeNode)) {
     return undefined;
   }
@@ -1078,11 +702,10 @@ const containsReferenceType = (type: DocType): boolean => {
 };
 
 const buildIndexedAccessPropertyAnnotation = (
-  options: BuildTypeReferenceAnnotationOptions,
+  context: SemanticTypeAnnotationContext,
+  typeNode: TypeScript.TypeNode,
+  resolving: Set<string> = new Set<string>(),
 ): DocType | undefined => {
-  const { context, typeNode } = options;
-  const resolving = options.resolving ?? new Set<string>();
-
   if (!context.ts.isIndexedAccessTypeNode(typeNode)) {
     return undefined;
   }
@@ -1110,11 +733,7 @@ const buildIndexedAccessPropertyAnnotation = (
     }
 
     resolving.add(declarationKey);
-    const preserved = buildPreservedTypeAnnotation({
-      context,
-      typeNode: propertyTypeNode,
-      resolving,
-    });
+    const preserved = buildPreservedTypeAnnotation(context, propertyTypeNode, resolving);
     resolving.delete(declarationKey);
 
     if (preserved) {

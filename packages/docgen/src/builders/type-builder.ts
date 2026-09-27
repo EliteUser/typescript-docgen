@@ -15,7 +15,7 @@ import type {
 import type { DocgenConfig } from "../public/config";
 import type { GenericDocPolicy } from "../resolver/generic-doc-policy";
 import type { ParsedSource } from "../resolver/parser";
-import type { DocProperty, DocType, DocTypeParam } from "../schema/doc-schema";
+import type { DocType, DocTypeParam } from "../schema/doc-schema";
 
 import {
   createArrayDocType,
@@ -35,7 +35,6 @@ import {
   unionOrNever,
 } from "../model/doc-type-utils";
 import { resolveGenericDisplayType } from "../resolver/generic-doc-policy";
-import { isIgnoredTypeName } from "../resolver/ignored-types";
 import { buildStaticFnParams } from "./static-function-params";
 import { buildStaticPropertiesFromSignatures } from "./static-property-builder";
 
@@ -88,11 +87,11 @@ const buildDocTypeInternal = (options: BuildDocTypeInternalOptions): DocType => 
     case "TSTupleType":
       return buildTupleType(tsType.elementTypes, recurse);
     case "TSTypeLiteral":
-      return buildTypeLiteral({ tsType, parsed, filePath, config, depth, genericPolicy });
+      return buildTypeLiteral(tsType, { parsed, filePath, config, buildType: recurse });
     case "TSTypeReference":
-      return buildTypeReference({ tsType, recurse, config, genericPolicy });
+      return buildTypeReference({ tsType, recurse, genericPolicy });
     case "TSFunctionType":
-      return buildFunctionType({ tsType, parsed, filePath, config, depth, genericPolicy });
+      return buildFunctionType(tsType, recurse);
     case "TSParenthesizedType":
       return recurse(tsType.typeAnnotation);
     case "TSTypeOperator":
@@ -197,12 +196,11 @@ const buildTupleElement = (el: TSTupleElement, recurse: (t: TSType) => DocType):
 type BuildTypeReferenceInput = {
   tsType: TSTypeReference;
   recurse: (t: TSType) => DocType;
-  config: DocgenConfig;
   genericPolicy?: GenericDocPolicy;
 };
 
 const buildTypeReference = (input: BuildTypeReferenceInput): DocType => {
-  const { tsType, recurse, config, genericPolicy } = input;
+  const { tsType, recurse, genericPolicy } = input;
   const name = resolveTypeName(tsType.typeName);
   const args = tsType.typeArguments?.params;
   if (!args || args.length === 0) {
@@ -223,13 +221,7 @@ const buildTypeReference = (input: BuildTypeReferenceInput): DocType => {
       return utilityType;
     }
   }
-  if (isIgnoredTypeName({ config, name })) {
-    return createReferenceDocType({ name, typeArguments });
-  }
-  if (typeArguments && typeArguments.length > 0) {
-    return createReferenceDocType({ name, typeArguments });
-  }
-  return createReferenceDocType({ name });
+  return createReferenceDocType({ name, typeArguments });
 };
 const buildSupportedUtilityDocType = (name: string, args: DocType[]): DocType | undefined => {
   if (name === "NonNullable" && args.length >= 1) {
@@ -271,71 +263,23 @@ export const resolveTypeName = (typeName: TSTypeName): string => {
   }
   return "<unknown>";
 };
-const buildTypeLiteral = (input: {
-  tsType: TSTypeLiteral;
-  parsed: ParsedSource;
-  filePath: string;
-  config: DocgenConfig;
-  depth: number;
-  genericPolicy?: GenericDocPolicy;
-}): DocType => {
-  const { tsType, parsed, filePath, config, depth, genericPolicy } = input;
-  const properties: DocProperty[] = buildStaticPropertiesFromSignatures(tsType.members, {
-    parsed,
-    filePath,
-    config,
-    buildType: (type) =>
-      buildDocTypeInternal({
-        tsType: type,
-        parsed,
-        filePath,
-        config,
-        depth: depth + 1,
-        genericPolicy,
-      }),
-    buildParams: (params) =>
-      buildStaticFnParams(params, {
-        buildType: (type) =>
-          buildDocTypeInternal({
-            tsType: type,
-            parsed,
-            filePath,
-            config,
-            depth: depth + 1,
-            genericPolicy,
-          }),
-      }),
-  });
+const buildTypeLiteral = (
+  tsType: TSTypeLiteral,
+  context: {
+    parsed: ParsedSource;
+    filePath: string;
+    config: DocgenConfig;
+    buildType: (type: TSType) => DocType;
+  },
+): DocType => {
+  const properties = buildStaticPropertiesFromSignatures(tsType.members, context);
   return { kind: "object", properties };
 };
-const buildFunctionType = (input: {
-  tsType: TSFunctionType;
-  parsed: ParsedSource;
-  filePath: string;
-  config: DocgenConfig;
-  depth: number;
-  genericPolicy?: GenericDocPolicy;
-}): DocType => {
-  const { tsType, parsed, filePath, config, depth, genericPolicy } = input;
+const buildFunctionType = (tsType: TSFunctionType, recurse: (type: TSType) => DocType): DocType => {
   const params = buildStaticFnParams(tsType.params, {
-    buildType: (type) =>
-      buildDocTypeInternal({
-        tsType: type,
-        parsed,
-        filePath,
-        config,
-        depth: depth + 1,
-        genericPolicy,
-      }),
+    buildType: recurse,
   });
-  const returnType = buildDocTypeInternal({
-    tsType: tsType.returnType.typeAnnotation,
-    parsed,
-    filePath,
-    config,
-    depth: depth + 1,
-    genericPolicy,
-  });
+  const returnType = recurse(tsType.returnType.typeAnnotation);
   return { kind: "function", parameters: params, returnType };
 };
 export const buildDocTypeShallow = (tsType: TSType, genericPolicy?: GenericDocPolicy): DocType => {

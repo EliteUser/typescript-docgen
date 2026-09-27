@@ -1,8 +1,7 @@
 import type { DocgenConfig } from "../public/config";
-import type { ParsedSource } from "../resolver/parser";
 import type { TypeResolver } from "../resolver/resolver";
 
-import { findAllTypeDeclarations, findExportedTypeDeclarations } from "../resolver/parser";
+import { findAllTypeDeclarations } from "../resolver/parser";
 import { scanProjectFiles } from "../resolver/project-file-scanner";
 import { normalizePath } from "../utils/path-utils";
 
@@ -119,7 +118,6 @@ export class ProjectTypeIndex {
     }
 
     const typeNames = findAllTypeDeclarations(parsed);
-    const startupTypeNames = this.getStartupTypeNames(typeNames, parsed);
     const keys = new Set<string>();
     const entries: ProjectTypeIndexEntry[] = [];
 
@@ -131,7 +129,9 @@ export class ProjectTypeIndex {
         key,
         filePath: normalizedPath,
         typeName,
-        startup: startupTypeNames.has(typeName),
+        startup:
+          this.buildMode === "eagerAll" ||
+          (this.buildMode === "eagerPublic" && parsed.index.exportedTypeNames.has(typeName)),
       };
 
       keys.add(key);
@@ -167,17 +167,5 @@ export class ProjectTypeIndex {
 
   clear(): void {
     this.fileToKeys.clear();
-  }
-
-  private getStartupTypeNames(typeNames: string[], parsed: ParsedSource): Set<string> {
-    if (this.buildMode === "eagerAll") {
-      return new Set(typeNames);
-    }
-
-    if (this.buildMode === "eagerPublic") {
-      return new Set(findExportedTypeDeclarations(parsed));
-    }
-
-    return new Set();
   }
 }

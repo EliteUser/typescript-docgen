@@ -189,19 +189,6 @@ type CompileSchemaOptions = {
   deps: string[];
   unresolved: string[];
 };
-type CreateSchemaReplacementOptions = {
-  schema: DocSchema;
-  consumerFile: string;
-  sourceFile: string;
-  resolvedTypeName: string;
-  requestedTypeName: string;
-  outputMode: TransformOutputMode | undefined;
-  createVirtualModuleId: ((request: VirtualModuleRequest) => string) | undefined;
-  allocateVirtualBinding: () => string;
-  allocateVirtualModuleIndex: () => number;
-  virtualImports: string[];
-  virtualModules: string[];
-};
 type BatchSchema = {
   target: GetDocsStaticTarget;
   schema: DocSchema;
@@ -243,6 +230,57 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
   const allocateVirtualModuleIndex =
     options.allocateVirtualModuleIndex ?? createVirtualModuleIndexAllocator();
   const initialDiagnosticCount = compiler.getDiagnostics().length;
+  const compileTarget = (
+    resolution: TargetResolution,
+  ): { schema: DocSchema; request: SchemaRequest } | undefined => {
+    if (resolution.kind === "unresolved") {
+      if (
+        recordUnresolvedTarget({
+          target: resolution.target,
+          compiler,
+          consumerModule: id,
+          deps,
+          unresolved,
+        })
+      ) {
+        hasUnchangedWatchDeps = true;
+      }
+      return undefined;
+    }
+    const { request } = resolution;
+    const schema = compileSchema({ request, compiler, consumerModule: id, deps, unresolved });
+    if (!schema) {
+      if (request.watchOnUnchanged) {
+        hasUnchangedWatchDeps = true;
+      }
+      return undefined;
+    }
+    return { schema, request };
+  };
+  const createReplacement = (
+    schema: DocSchema,
+    sourceFile: string,
+    resolvedTypeName: string,
+    requestedTypeName: string,
+  ): string => {
+    if (options.outputMode !== "virtual") {
+      return createInlineSchemaReplacement(schema);
+    }
+    const virtual = createVirtualSchemaReplacement(
+      {
+        consumerFile: id,
+        sourceFile,
+        typeName: resolvedTypeName,
+        localTypeName: requestedTypeName,
+        index: allocateVirtualModuleIndex(),
+        bindingName: allocateVirtualBinding(),
+      },
+      options.createVirtualModuleId,
+    );
+    virtualImports.push(virtual.importStatement);
+    virtualModules.push(virtual.moduleId);
+    return virtual.replacement;
+  };
   for (let i = calls.length - 1; i >= 0; i--) {
     const call = calls[i];
     if (call.kind === "batch") {
@@ -252,58 +290,38 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
       }
       const batchSchemas: BatchSchema[] = [];
       for (const target of call.targets) {
-        const targetResolution = resolveStaticTarget({
-          target,
-          currentFile: id,
-          resolver: compiler,
-        });
-        if (targetResolution.kind === "unresolved") {
-          if (
-            recordUnresolvedTarget({
-              target: targetResolution.target,
-              compiler,
-              consumerModule: id,
-              deps,
-              unresolved,
-            })
-          ) {
-            hasUnchangedWatchDeps = true;
-          }
-          continue;
-        }
-        const schema = compileSchema({
-          request: targetResolution.request,
-          compiler,
-          consumerModule: id,
-          deps,
-          unresolved,
-        });
-        if (!schema) {
-          if (targetResolution.request.watchOnUnchanged) {
-            hasUnchangedWatchDeps = true;
-          }
+        const compiled = compileTarget(
+          resolveStaticTarget({ target, currentFile: id, resolver: compiler }),
+        );
+        if (!compiled) {
           continue;
         }
         batchSchemas.push({
           target,
-          schema,
-          sourceFile: targetResolution.request.sourceFile,
-          resolvedTypeName: targetResolution.request.resolvedTypeName,
+          schema: compiled.schema,
+          sourceFile: compiled.request.sourceFile,
+          resolvedTypeName: compiled.request.resolvedTypeName,
         });
       }
       if (batchSchemas.length !== call.targets.length) {
         continue;
       }
-      const replacement = createBatchReplacement({
-        batchSchemas,
-        consumerFile: id,
-        outputMode: options?.outputMode,
-        createVirtualModuleId: options?.createVirtualModuleId,
-        allocateVirtualBinding,
-        allocateVirtualModuleIndex,
-        virtualImports,
-        virtualModules,
-      });
+      const replacement =
+        options.outputMode === "virtual"
+          ? `[${batchSchemas
+              .map(
+                (item) =>
+                  `{...${createInlineSchemaReplacement(item.target.metadata)},"docs":${createReplacement(
+                    item.schema,
+                    item.sourceFile,
+                    item.resolvedTypeName,
+                    item.target.symbol,
+                  )}}`,
+              )
+              .join(",")}]`
+          : createInlineSchemaReplacement(
+              batchSchemas.map((item) => ({ ...item.target.metadata, docs: item.schema })),
+            );
       edits.push({ start: call.start, end: call.end, content: replacement });
       transformedCallStarts.add(call.start);
       continue;
@@ -327,46 +345,16 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
     if (!targetResolution) {
       continue;
     }
-    if (targetResolution.kind === "unresolved") {
-      if (
-        recordUnresolvedTarget({
-          target: targetResolution.target,
-          compiler,
-          consumerModule: id,
-          deps,
-          unresolved,
-        })
-      ) {
-        hasUnchangedWatchDeps = true;
-      }
+    const compiled = compileTarget(targetResolution);
+    if (!compiled) {
       continue;
     }
-    const schema = compileSchema({
-      request: targetResolution.request,
-      compiler,
-      consumerModule: id,
-      deps,
-      unresolved,
-    });
-    if (!schema) {
-      if (targetResolution.request.watchOnUnchanged) {
-        hasUnchangedWatchDeps = true;
-      }
-      continue;
-    }
-    const replacement = createSchemaReplacement({
-      schema,
-      consumerFile: id,
-      sourceFile: targetResolution.request.sourceFile,
-      resolvedTypeName: targetResolution.request.resolvedTypeName,
-      requestedTypeName: targetResolution.request.requestedTypeName,
-      outputMode: options?.outputMode,
-      createVirtualModuleId: options?.createVirtualModuleId,
-      allocateVirtualBinding,
-      allocateVirtualModuleIndex,
-      virtualImports,
-      virtualModules,
-    });
+    const replacement = createReplacement(
+      compiled.schema,
+      compiled.request.sourceFile,
+      compiled.request.resolvedTypeName,
+      compiled.request.requestedTypeName,
+    );
     edits.push({ start: call.start, end: call.end, content: replacement });
     transformedCallStarts.add(call.start);
   }
@@ -553,21 +541,16 @@ const compileSchema = (options: CompileSchemaOptions): DocSchema | undefined => 
   const { request, compiler, consumerModule, deps, unresolved } = options;
   registerFileDependencies({ files: request.deps, compiler, consumerModule, deps });
   const result = compiler.getSchemaBuildResult(request.resolvedTypeName, request.sourceFile);
-  if (!result?.schema) {
-    compiler.registerConsumer({
-      consumerModule,
-      typeName: request.resolvedTypeName,
-      sourceFile: request.sourceFile,
-    });
-    unresolved.push(`${request.label} could not be resolved from ${request.sourceFile}`);
-    return undefined;
-  }
-  deps.push(...getBuildResultFileDependencies({ result, sourceFile: request.sourceFile }));
   compiler.registerConsumer({
     consumerModule,
     typeName: request.resolvedTypeName,
     sourceFile: request.sourceFile,
   });
+  if (!result?.schema) {
+    unresolved.push(`${request.label} could not be resolved from ${request.sourceFile}`);
+    return undefined;
+  }
+  deps.push(...getBuildResultFileDependencies({ result, sourceFile: request.sourceFile }));
   if (result.fallbackReason === "semanticFallbackUnavailable") {
     unresolved.push(
       `${request.label} requires semantic fallback, but semantic fallback was unavailable for ${request.sourceFile}`,
@@ -593,94 +576,6 @@ const getBuildResultFileDependencies = (options: BuildResultFileDependenciesOpti
   const files = result.dependencyRecords.map((record) => record.filePath);
   files.push(sourceFile);
   return [...new Set(files)];
-};
-const createSchemaReplacement = (options: CreateSchemaReplacementOptions): string => {
-  const {
-    schema,
-    consumerFile,
-    sourceFile,
-    resolvedTypeName,
-    requestedTypeName,
-    outputMode,
-    createVirtualModuleId,
-    allocateVirtualBinding,
-    allocateVirtualModuleIndex,
-    virtualImports,
-    virtualModules,
-  } = options;
-  if (outputMode !== "virtual") {
-    return createInlineSchemaReplacement(schema);
-  }
-  const virtual = createVirtualSchemaReplacement(
-    {
-      consumerFile,
-      sourceFile,
-      typeName: resolvedTypeName,
-      localTypeName: requestedTypeName,
-      index: allocateVirtualModuleIndex(),
-      bindingName: allocateVirtualBinding(),
-    },
-    createVirtualModuleId,
-  );
-  virtualImports.push(virtual.importStatement);
-  virtualModules.push(virtual.moduleId);
-  return virtual.replacement;
-};
-const createBatchReplacement = (options: {
-  batchSchemas: BatchSchema[];
-  consumerFile: string;
-  outputMode: TransformOutputMode | undefined;
-  createVirtualModuleId: ((request: VirtualModuleRequest) => string) | undefined;
-  allocateVirtualBinding: () => string;
-  allocateVirtualModuleIndex: () => number;
-  virtualImports: string[];
-  virtualModules: string[];
-}): string => {
-  const {
-    batchSchemas,
-    consumerFile,
-    outputMode,
-    createVirtualModuleId,
-    allocateVirtualBinding,
-    allocateVirtualModuleIndex,
-    virtualImports,
-    virtualModules,
-  } = options;
-  if (outputMode !== "virtual") {
-    return createInlineSchemaReplacement(
-      batchSchemas.map((item) => ({
-        ...item.target.metadata,
-        docs: item.schema,
-      })),
-    );
-  }
-  const entries = batchSchemas.map((item) => {
-    const docsExpression = createSchemaReplacement({
-      schema: item.schema,
-      consumerFile,
-      sourceFile: item.sourceFile,
-      resolvedTypeName: item.resolvedTypeName,
-      requestedTypeName: item.target.symbol,
-      outputMode,
-      createVirtualModuleId,
-      allocateVirtualBinding,
-      allocateVirtualModuleIndex,
-      virtualImports,
-      virtualModules,
-    });
-    return createVirtualBatchEntry({
-      metadata: item.target.metadata,
-      docsExpression,
-    });
-  });
-  return `[${entries.join(",")}]`;
-};
-const createVirtualBatchEntry = (options: {
-  metadata: GetDocsStaticTarget["metadata"];
-  docsExpression: string;
-}): string => {
-  const { metadata, docsExpression } = options;
-  return `{...${createInlineSchemaReplacement(metadata)},"docs":${docsExpression}}`;
 };
 const inferLang = (fileName: string): "ts" | "tsx" | "js" | "jsx" => {
   if (fileName.endsWith(".tsx")) {

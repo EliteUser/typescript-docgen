@@ -4,7 +4,7 @@ import type { ResolverDiagnostic } from "../resolver/module-resolver";
 import type { ParsedSource } from "../resolver/parser";
 import type { ResolutionResult } from "../resolver/resolution-controller";
 import type { TypeResolver } from "../resolver/resolver";
-import type { DocEntry, DocSchema } from "./doc-schema";
+import type { DocSchema } from "./doc-schema";
 
 import { SchemaBuildDependencyRecorder } from "../graph/schema-build-dependency-recorder";
 import { collectStaticTypeReferenceNames } from "../model/static-type-references";
@@ -74,15 +74,18 @@ export const buildDocSchema = (options: DocSchemaBuildOptions): DocSchemaBuildRe
     ownerFile: filePath,
     entryName: resolution.entry?.name,
   });
-  const schema = buildSchemaFromResolution({
-    resolution,
-    parsed,
-    ownerFile: filePath,
-    resolver,
-    config,
-    sourceText,
-    dependencyRecorder,
-  });
+  const entries = resolution.entry ? [resolution.entry] : [];
+  const schema: DocSchema = resolution.entry
+    ? attachRelatedToSchema({
+        schema: { version: 1, entries },
+        filePath,
+        resolver,
+        config,
+        parsedOverride: parsed,
+        sourceTextOverride: sourceText,
+        dependencyRecorder,
+      })
+    : { version: 1, entries, related: [] };
   dependencyRecorder.recordProjectConfigs(resolver.getProjectConfigDependencies(filePath));
   const dependencyRecords = dependencyRecorder.finish();
 
@@ -92,58 +95,6 @@ export const buildDocSchema = (options: DocSchemaBuildOptions): DocSchemaBuildRe
     dependencyRecords,
     diagnostics: dedupeDiagnostics([...resolution.diagnostics, ...resolver.getDiagnostics()]),
   };
-};
-
-type BuildSchemaFromResolutionOptions = {
-  /**
-   * Resolution result for the requested entry.
-   */
-  resolution: ResolutionResult;
-  /**
-   * Parsed source that owns the requested type.
-   */
-  parsed: ParsedSource;
-  /**
-   * Source file path that owns the requested type.
-   */
-  ownerFile: string;
-  /**
-   * Resolver reused for reference annotation and related entries.
-   */
-  resolver: TypeResolver;
-  /**
-   * Resolved docgen configuration for this build.
-   */
-  config: DocgenConfig;
-  /**
-   * In-memory source text for the root file when no on-disk file exists.
-   */
-  sourceText?: string;
-  dependencyRecorder: SchemaBuildDependencyRecorder;
-};
-
-const buildSchemaFromResolution = (options: BuildSchemaFromResolutionOptions): DocSchema => {
-  const { resolution, parsed, ownerFile, resolver, config, sourceText, dependencyRecorder } =
-    options;
-  const entries: DocEntry[] = [];
-  if (resolution.entry) {
-    entries.push(resolution.entry);
-  }
-
-  const base: DocSchema = { version: 1, entries };
-  if (!resolution.entry) {
-    return { ...base, related: [] };
-  }
-
-  return attachRelatedToSchema({
-    schema: base,
-    filePath: ownerFile,
-    resolver,
-    config,
-    parsedOverride: parsed,
-    sourceTextOverride: sourceText,
-    dependencyRecorder,
-  });
 };
 
 const recordStaticReferenceDependencies = (options: {

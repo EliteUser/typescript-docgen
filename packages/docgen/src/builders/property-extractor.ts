@@ -24,7 +24,6 @@ import {
   MAX_EXTENDS_DEPTH,
 } from "./property-extraction-policy";
 import { hasUnresolvedExtraction } from "./property-extraction-result";
-import { buildStaticFnParams } from "./static-function-params";
 import {
   buildStaticPropertiesFromSignatures,
   buildUnresolvedExtractionProperty,
@@ -82,11 +81,6 @@ export const buildPropertiesFromSignatures = (
     filePath,
     config,
     buildType: (type) => buildDocType({ tsType: type, parsed, filePath, config, genericPolicy }),
-    buildParams: (params) =>
-      buildStaticFnParams(params, {
-        buildType: (type) =>
-          buildDocType({ tsType: type, parsed, filePath, config, genericPolicy }),
-      }),
   });
 };
 export const extractPropertiesFromType = (

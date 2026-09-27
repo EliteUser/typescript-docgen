@@ -192,6 +192,82 @@ describe("documentation generation API", () => {
     );
   });
 
+  it.each(["Native", "Props"])("preserves JSDoc normalization and parsers for %s", (typeName) => {
+    const schema = generateDocsFromSource({
+      source: [
+        "interface Native {",
+        "  /** Value documentation.",
+        "   * @example first",
+        "   * @example",
+        "   * @example third",
+        "   * @default initial",
+        "   * @defaultValue final",
+        "   * @weight 2",
+        "   */",
+        "  value: string",
+        "}",
+        "declare function getNative(): Native",
+        "export type Props = ReturnType<typeof getNative>",
+      ].join("\n"),
+      typeName,
+      fileName: "jsdoc-parity.ts",
+      config: { tags: { weight: Number } },
+    });
+
+    expect(schema.entries[0].properties[0]).toMatchObject({
+      description: "Value documentation.",
+      tags: { example: ["first", "", "third"], default: "final", weight: 2 },
+      defaultValue: "final",
+    });
+  });
+
+  it("preserves reference-bearing semantic annotations", () => {
+    const schema = generateDocsFromSource({
+      source: [
+        "interface Reference { label: string }",
+        "interface Values { selected: Reference }",
+        "interface Native {",
+        "  value: Reference",
+        "  tuple: [Reference, ...Reference[]]",
+        '  selected: Values["selected"]',
+        '  mapped: { [K in "one" | "two"]: Reference }',
+        "  callable: {",
+        "    /** Call documentation. */",
+        "    (item: Reference): Reference",
+        "  }",
+        "}",
+        "declare function getNative(): Native",
+        "export type Props = ReturnType<typeof getNative>",
+      ].join("\n"),
+      typeName: "Props",
+      fileName: "semantic-annotations.ts",
+    });
+    const properties = schema.entries[0].properties;
+    const value = properties.find((property) => property.name === "value");
+
+    expect(value?.type).toMatchObject({ kind: "reference", name: "Reference" });
+    expect(properties.find((property) => property.name === "tuple")?.type.kind).toBe("tuple");
+    expect(properties.find((property) => property.name === "selected")?.type).toMatchObject({
+      kind: "reference",
+      name: "Reference",
+    });
+    expect(properties.find((property) => property.name === "mapped")?.type.kind).toBe("mapped");
+    expect(properties.find((property) => property.name === "callable")?.type).toMatchObject({
+      kind: "object",
+      properties: [
+        {
+          name: "__call",
+          description: "Call documentation.",
+          type: {
+            kind: "function",
+            parameters: [{ type: { kind: "reference", name: "Reference" } }],
+            returnType: { kind: "reference", name: "Reference" },
+          },
+        },
+      ],
+    });
+  });
+
   it("returns dependencies and diagnostics without exposing internal build state", () => {
     const result = generateDocsResultFromSource({
       source: [

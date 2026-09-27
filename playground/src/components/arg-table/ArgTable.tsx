@@ -1,9 +1,6 @@
-import type { DocProperty } from "@synthfall/oxc-ts-docgen";
-
-import type { ArgDescriptionTag, ArgRow } from "./arg-table-model";
+import type { DocProperty, DocTagValue } from "@synthfall/oxc-ts-docgen";
 
 import { formatDocType } from "../doc-type/doc-type-format";
-import { toRows } from "./arg-table-model";
 import styles from "./arg-table.module.css";
 
 type ArgTableProps = {
@@ -11,7 +8,7 @@ type ArgTableProps = {
 };
 
 export const ArgTable = ({ properties }: ArgTableProps) => {
-  const rows = toRows(properties).sort((left, right) => left.name.localeCompare(right.name));
+  const rows = [...properties].sort((left, right) => left.name.localeCompare(right.name));
 
   return (
     <div className={styles.shell}>
@@ -40,16 +37,16 @@ export const ArgTable = ({ properties }: ArgTableProps) => {
             <tr key={row.name} className={styles.row}>
               <td className={`${styles.cell} ${styles.nameCell}`}>{row.name}</td>
               <td className={`${styles.cell} ${styles.typeCell}`}>
-                <code>{formatDocType(row.docType)}</code>
+                <code>{formatDocType(row.type)}</code>
               </td>
               <td
-                className={`${styles.cell} ${row.required ? styles.requiredCell : styles.optionalCell}`}
+                className={`${styles.cell} ${row.optional ? styles.optionalCell : styles.requiredCell}`}
               >
-                {row.required ? "Yes" : "No"}
+                {row.optional ? "No" : "Yes"}
               </td>
-              <td className={styles.cell}>{row.defaultValue}</td>
+              <td className={styles.cell}>{row.defaultValue ?? "-"}</td>
               <td className={styles.cell}>
-                <DescriptionCell row={row} />
+                <DescriptionCell property={row} />
               </td>
             </tr>
           ))}
@@ -59,26 +56,39 @@ export const ArgTable = ({ properties }: ArgTableProps) => {
   );
 };
 
-const DescriptionCell = ({ row }: { row: ArgRow }) => {
-  if (!row.description && row.descriptionTags.length === 0) {
+const DescriptionCell = ({ property }: { property: DocProperty }) => {
+  const deprecated = property.tags.deprecated;
+  const deprecatedLabel = deprecated === undefined ? undefined : formatTagValue(deprecated);
+  if (!property.description && deprecated === undefined) {
     return null;
   }
 
   return (
     <div className={styles.descriptionStack}>
-      {row.description ? <p className={styles.descriptionText}>{row.description}</p> : null}
-      {row.descriptionTags.map((tag) => (
-        <DescriptionTagBlock key={tag.label} tag={tag} />
-      ))}
+      {property.description ? (
+        <p className={styles.descriptionText}>{property.description}</p>
+      ) : null}
+      {deprecated !== undefined ? (
+        <div className={styles.descriptionTag}>
+          <span className={styles.descriptionTagLabel}>Deprecated</span>
+          {deprecatedLabel ? (
+            <span className={styles.descriptionTagBody}>{deprecatedLabel}</span>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 };
 
-const DescriptionTagBlock = ({ tag }: { tag: ArgDescriptionTag }) => {
-  return (
-    <div className={styles.descriptionTag}>
-      <span className={styles.descriptionTagLabel}>{tag.label}</span>
-      {tag.value ? <span className={styles.descriptionTagBody}>{tag.value}</span> : null}
-    </div>
-  );
+const formatTagValue = (value: DocTagValue): string => {
+  if (value === true || value === null) {
+    return "";
+  }
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map(formatTagValue).filter(Boolean).join("\n");
+  }
+  return JSON.stringify(value);
 };

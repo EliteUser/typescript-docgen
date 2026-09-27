@@ -31,7 +31,6 @@ export type ParsedSourceIndex = {
   reExportsByName: Map<string, ReExportInfo[]>;
   exportAllSources: string[];
   defaultExportName: string | undefined;
-  typeNames: string[];
   exportedTypeNames: Set<string>;
   lineStarts: number[];
   jsdocComments: Comment[];
@@ -87,14 +86,10 @@ export const findTypeDeclaration = (
   return parsed.index.declarationsByName.get(typeName);
 };
 export const findAllTypeDeclarations = (parsed: ParsedSource): string[] => {
-  return [...parsed.index.typeNames];
-};
-export const findExportedTypeDeclarations = (parsed: ParsedSource): string[] => {
-  return [...parsed.index.exportedTypeNames];
+  return [...parsed.index.declarationsByName.keys()];
 };
 const buildParsedSourceIndex = (parsed: Omit<ParsedSource, "index">): ParsedSourceIndex => {
   const declarationsByName = new Map<string, FoundDeclaration>();
-  const typeNames: string[] = [];
   const exportedTypeNames = new Set<string>();
   for (const stmt of parsed.program.body) {
     collectTypeDeclarations({
@@ -102,7 +97,6 @@ const buildParsedSourceIndex = (parsed: Omit<ParsedSource, "index">): ParsedSour
       statementStart: stmt.start,
       exported: false,
       declarationsByName,
-      typeNames,
       exportedTypeNames,
     });
   }
@@ -114,7 +108,6 @@ const buildParsedSourceIndex = (parsed: Omit<ParsedSource, "index">): ParsedSour
     declarationsByName,
     importsByLocalName: buildImportIndex(parsed),
     ...exportIndex,
-    typeNames,
     exportedTypeNames,
     lineStarts: buildLineStarts(parsed.source),
     jsdocComments: parsed.comments
@@ -133,12 +126,10 @@ type CollectTypeDeclarationsOptions = {
   statementStart: number;
   exported: boolean;
   declarationsByName: Map<string, FoundDeclaration>;
-  typeNames: string[];
   exportedTypeNames: Set<string>;
 };
 const collectTypeDeclarations = (options: CollectTypeDeclarationsOptions): void => {
-  const { stmt, statementStart, exported, declarationsByName, typeNames, exportedTypeNames } =
-    options;
+  const { stmt, statementStart, exported, declarationsByName, exportedTypeNames } = options;
   if (
     stmt.type === "TSInterfaceDeclaration" ||
     stmt.type === "TSTypeAliasDeclaration" ||
@@ -150,7 +141,6 @@ const collectTypeDeclarations = (options: CollectTypeDeclarationsOptions): void 
       statementStart,
       exported,
       declarationsByName,
-      typeNames,
       exportedTypeNames,
     });
   } else if (stmt.type === "ExportNamedDeclaration" && stmt.declaration) {
@@ -159,7 +149,6 @@ const collectTypeDeclarations = (options: CollectTypeDeclarationsOptions): void 
       statementStart,
       exported: true,
       declarationsByName,
-      typeNames,
       exportedTypeNames,
     });
   } else if (stmt.type === "ExportDefaultDeclaration") {
@@ -171,7 +160,6 @@ const collectTypeDeclarations = (options: CollectTypeDeclarationsOptions): void 
         statementStart,
         exported: true,
         declarationsByName,
-        typeNames,
         exportedTypeNames,
       });
     }
@@ -183,15 +171,10 @@ type AddDeclarationOptions = {
   statementStart: number;
   exported: boolean;
   declarationsByName: Map<string, FoundDeclaration>;
-  typeNames: string[];
   exportedTypeNames: Set<string>;
 };
 const addDeclaration = (options: AddDeclarationOptions): void => {
-  const { name, decl, statementStart, exported, declarationsByName, typeNames, exportedTypeNames } =
-    options;
-  if (!declarationsByName.has(name)) {
-    typeNames.push(name);
-  }
+  const { name, decl, statementStart, exported, declarationsByName, exportedTypeNames } = options;
   declarationsByName.set(name, { decl, statementStart, exported });
   if (exported) {
     exportedTypeNames.add(name);
