@@ -1,8 +1,9 @@
 import type { DocgenConfig, DocgenProjectBuildMode } from "@synthfall/oxc-ts-docgen";
-import type { ModuleNode, Plugin } from "vite";
+import type { EnvironmentModuleNode, ModuleNode, Plugin, ViteDevServer } from "vite";
 
 import { formatDocgenDiagnostic, resolveConfig } from "@synthfall/oxc-ts-docgen";
-import { isAbsolute, resolve as resolvePath } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, isAbsolute, resolve as resolvePath } from "node:path";
 
 import type { TransformOptions } from "./transform/transform";
 
@@ -25,10 +26,14 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
   let registry: TypeRegistry | undefined;
   let rootDir = "";
   let command: "build" | "serve" = "serve";
+  let watcher: ViteDevServer["watcher"] | undefined;
+  let lastHotUpdate: { filePath: string; timestamp: number; ids: string[] } | undefined;
   const consumerToVirtualModules = new Map<string, Set<string>>();
   const disposeRegistry = () => {
     registry?.dispose();
     registry = undefined;
+    watcher = undefined;
+    lastHotUpdate = undefined;
   };
   const getRegistry = () => {
     if (!registry) {
@@ -36,15 +41,35 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
     }
     return registry;
   };
+  const affectedModuleIds = (filePath: string, timestamp?: number): string[] => {
+    const normalizedFile = normalizePath(filePath);
+    if (
+      timestamp !== undefined &&
+      lastHotUpdate?.filePath === normalizedFile &&
+      lastHotUpdate.timestamp === timestamp
+    ) {
+      return lastHotUpdate.ids;
+    }
+    const ids: string[] = [];
+    for (const consumerId of getRegistry().invalidateFile(filePath)) {
+      ids.push(...(consumerToVirtualModules.get(normalizePath(consumerId)) ?? []), consumerId);
+    }
+    if (timestamp !== undefined) {
+      lastHotUpdate = { filePath: normalizedFile, timestamp, ids };
+    }
+    return ids;
+  };
   return {
     name: "oxc-ts-docgen",
     enforce: "pre",
     configResolved(resolved) {
       rootDir = resolved.root;
       command = resolved.command;
+      lastHotUpdate = undefined;
       registry = createRegistry(options, rootDir);
     },
     configureServer(server) {
+      watcher = server.watcher;
       server.httpServer?.once("close", disposeRegistry);
     },
     resolveId(id) {
@@ -146,10 +171,21 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
       }
 
       const addWatchFile = this.addWatchFile;
-      if (typeof addWatchFile === "function") {
-        for (const dep of new Set(result.deps.map(normalizePath))) {
-          addWatchFile.call(this, dep);
+      const missingParents = new Set<string>();
+      for (const dep of new Set(result.deps.map(normalizePath))) {
+        if (existsSync(dep)) {
+          if (typeof addWatchFile === "function") {
+            addWatchFile.call(this, dep);
+          }
+        } else {
+          missingParents.add(dirname(dep));
         }
+      }
+      for (let parent of missingParents) {
+        while (!existsSync(parent) && dirname(parent) !== parent) {
+          parent = dirname(parent);
+        }
+        watcher?.add(parent);
       }
 
       if (result.virtualModules.length > 0) {
@@ -164,31 +200,10 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
       };
     },
     handleHotUpdate(ctx) {
-      const activeRegistry = getRegistry();
-      const affectedConsumers = activeRegistry.invalidateFile(ctx.file);
-      if (affectedConsumers.length === 0) {
-        return;
-      }
-
       const extraModules: ModuleNode[] = [];
       const invalidatedModules = new Set<ModuleNode>();
-      for (const consumerId of affectedConsumers) {
-        const virtualIds = consumerToVirtualModules.get(normalizePath(consumerId));
-        if (virtualIds) {
-          for (const virtualId of virtualIds) {
-            const virtualMod = ctx.server.moduleGraph.getModuleById(virtualId);
-            if (virtualMod) {
-              ctx.server.moduleGraph.invalidateModule(
-                virtualMod,
-                invalidatedModules,
-                ctx.timestamp,
-                true,
-              );
-              extraModules.push(virtualMod);
-            }
-          }
-        }
-        const mod = ctx.server.moduleGraph.getModuleById(consumerId);
+      for (const id of affectedModuleIds(ctx.file)) {
+        const mod = ctx.server.moduleGraph.getModuleById(id);
         if (mod) {
           ctx.server.moduleGraph.invalidateModule(mod, invalidatedModules, ctx.timestamp, true);
           extraModules.push(mod);
@@ -196,6 +211,21 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
       }
       if (extraModules.length > 0) {
         return [...(ctx.modules ?? []), ...extraModules];
+      }
+    },
+    hotUpdate(ctx) {
+      const graph = this.environment.moduleGraph;
+      const extraModules: EnvironmentModuleNode[] = [];
+      const invalidatedModules = new Set<EnvironmentModuleNode>();
+      for (const id of affectedModuleIds(ctx.file, ctx.timestamp)) {
+        const mod = graph.getModuleById(id);
+        if (mod) {
+          graph.invalidateModule(mod, invalidatedModules, ctx.timestamp, true);
+          extraModules.push(mod);
+        }
+      }
+      if (extraModules.length > 0) {
+        return [...ctx.modules, ...extraModules];
       }
     },
     buildEnd() {

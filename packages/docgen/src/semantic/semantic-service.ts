@@ -227,7 +227,7 @@ const readProjectConfig = (options: ReadProjectConfigOptions): ProjectConfig => 
       diagnostics: [],
     };
   }
-  const read = ts.readConfigFile(tsconfigFile, ts.sys.readFile);
+  const read = parseTypeScriptConfigJson(tsconfigFile);
   if (read.error) {
     return {
       options: defaultCompilerOptions(ts),
@@ -238,7 +238,7 @@ const readProjectConfig = (options: ReadProjectConfigOptions): ProjectConfig => 
           code: "tsconfig-invalid",
           filePath: tsconfigFile,
           message: `TypeScript semantic service could not read tsconfig file: ${tsconfigFile}.`,
-          cause: formatTsDiagnostic({ ts, diagnostic: read.error }),
+          cause: read.error,
         },
       ],
     };
@@ -289,6 +289,15 @@ const readSnapshot = (filePath: string): TypeScript.IScriptSnapshot | undefined 
   } catch {
     return undefined;
   }
+};
+export const parseTypeScriptConfigJson = (
+  filePath: string,
+): { config?: unknown; error?: string } => {
+  const ts = loadTypeScript();
+  const read = ts.readConfigFile(filePath, ts.sys.readFile);
+  return read.error
+    ? { error: formatTsDiagnostic({ ts, diagnostic: read.error }) }
+    : { config: read.config };
 };
 const loadTypeScript = (): typeof TypeScript => {
   cachedTypeScript ??= require("typescript") as typeof TypeScript;

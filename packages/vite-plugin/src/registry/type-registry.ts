@@ -92,6 +92,11 @@ export class TypeRegistry {
   ): ReturnType<DocgenProject["resolveImportedTypeDependencies"]> {
     return this.project.resolveImportedTypeDependencies(options);
   }
+  resolveMissingImportCandidates(
+    options: Parameters<DocgenProject["resolveMissingImportCandidates"]>[0],
+  ): ReturnType<DocgenProject["resolveMissingImportCandidates"]> {
+    return this.project.resolveMissingImportCandidates(options);
+  }
   resolveImportPath(
     options: Parameters<DocgenProject["resolveImportPath"]>[0],
   ): ReturnType<DocgenProject["resolveImportPath"]> {

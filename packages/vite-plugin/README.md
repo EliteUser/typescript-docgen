@@ -66,6 +66,11 @@ through fallback lookup. In dev mode unresolved calls are preserved with watch
 dependencies when possible so HMR can recover when types appear later. In build
 mode unresolved calls fail with diagnostics.
 
+Generic calls use the type binding at each call site. A nested type alias or
+type parameter that shadows an imported type remains unresolved and fails a
+production build. Development HMR also recovers object and batch targets after
+a missing relative file or directory index is created.
+
 Keep documented targets in `.ts` / `.tsx` modules, or use object and batch
 targets that point at exported TypeScript symbols. Same-file type declarations
 inside `.vue` files are not indexed by the core project cache yet.

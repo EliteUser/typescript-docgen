@@ -235,6 +235,10 @@ export class DocgenProject {
     return this.resolver.resolveImportedTypeDependencies(options);
   }
 
+  resolveMissingImportCandidates(options: DocgenProjectResolveImportPathOptions): string[] {
+    return this.resolver.resolveMissingImportCandidates(options.specifier, options.fromFile);
+  }
+
   resolveImportPath(options: DocgenProjectResolveImportPathOptions): string | undefined {
     return this.resolver.resolveImportPath(options.specifier, options.fromFile);
   }

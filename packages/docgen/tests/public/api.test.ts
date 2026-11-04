@@ -15,6 +15,32 @@ import { generateDocsWithResolver } from "../../src/public/api";
 import { TypeResolver } from "../../src/resolver/resolver";
 
 describe("documentation generation API", () => {
+  it.each([
+    [
+      "indexed access",
+      'type Registry = { button: { label: string } }; export type Props = Registry["button"]',
+      "label",
+    ],
+    [
+      "conditional",
+      "export type Props = true extends true ? { label: string } : { disabled: boolean }",
+      "label",
+    ],
+  ])("extracts properties from a direct %s alias", (_name, source, propertyName) => {
+    const result = generateDocsResultFromSource({ source, typeName: "Props" });
+    expect(result.schema.entries[0].properties.map((property) => property.name)).toEqual([
+      propertyName,
+    ]);
+  });
+
+  it("keeps a scalar indexed-access alias as a scalar schema", () => {
+    const result = generateDocsResultFromSource({
+      source: 'type Registry = { count: number }; export type Count = Registry["count"]',
+      typeName: "Count",
+    });
+    expect(result.schema.entries[0].properties).toEqual([]);
+    expect(result.diagnostics).toEqual([]);
+  });
   it("keeps source and file generation aligned and JSON-compatible", () => {
     const root = mkdtempSync(join(tmpdir(), "oxc-docgen-api-parity-"));
     const filePath = join(root, "button.ts");

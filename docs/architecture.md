@@ -85,8 +85,8 @@ Tests mirror the source domains under `packages/*/tests/{public,resolver,...}`.
 3. `DocgenProject` scans source files with `ProjectTypeIndex`, respecting
    include/exclude pruning and `include: []` as include-all.
 4. The transform only parses modules that contain `getDocs`.
-5. OXC scanning finds the imported `getDocs` binding and ignores shadowed local
-   bindings.
+5. OXC scanning finds the imported `getDocs` binding, ignores shadowed local
+   bindings, and identifies each generic target's type scope.
 6. Generic targets resolve local or imported named types; imported, object, and
    batch targets resolve exported TypeScript module symbols.
 7. Core records schema dependencies; the registry only records Vite consumer
@@ -94,7 +94,9 @@ Tests mirror the source domains under `packages/*/tests/{public,resolver,...}`.
 8. The transform emits inline `JSON.parse(...)` output or a virtual schema
    module import.
 9. HMR calls `DocgenProject.refreshFile()`, then invalidates consumers and
-   virtual modules for the affected schema keys returned by core.
+   virtual modules for the affected schema keys returned by core. Missing
+   relative targets retain exact file candidates so creation events can also
+   recover consumers.
 
 Unresolved but recoverable dev calls are left in place with watch dependencies.
 Build mode fails so incomplete schemas are not shipped.

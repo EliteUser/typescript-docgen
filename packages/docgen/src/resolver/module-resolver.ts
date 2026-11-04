@@ -1,16 +1,23 @@
 import type { NapiResolveOptions } from "oxc-resolver";
 
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { dirname, extname, join, resolve } from "node:path";
 import { ResolverFactory } from "oxc-resolver";
 
 import type { DocgenConfig } from "../public/config";
 
+import { parseTypeScriptConfigJson } from "../semantic/semantic-service";
 import { errorMessage } from "../utils/errors";
 import { normalizePath } from "../utils/path-utils";
 import { findNearestTsconfig } from "../utils/tsconfig";
 
 const RESOLVE_EXTENSIONS = [".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+const RESOLVE_EXTENSION_ALIASES: Record<string, string[]> = {
+  ".js": [".ts", ".tsx", ".js"],
+  ".jsx": [".tsx", ".jsx"],
+  ".mjs": [".mts", ".mjs"],
+  ".cjs": [".cts", ".cjs"],
+};
 export type ResolverDiagnosticCode =
   | "tsconfig-not-found"
   | "tsconfig-invalid"
@@ -50,6 +57,20 @@ export class ModuleResolver {
     const resolved = this.resolveImportUncached(specifier, fromFile);
     this.resolutionCache.set(key, resolved);
     return resolved;
+  }
+  getUnresolvedImportCandidates(specifier: string, fromFile: string): string[] {
+    if (!specifier.startsWith(".")) return [];
+    const base = resolve(dirname(fromFile), specifier);
+    const extension = extname(base);
+    const fileCandidates = extension
+      ? (RESOLVE_EXTENSION_ALIASES[extension]?.map(
+          (candidate) => base.slice(0, -extension.length) + candidate,
+        ) ?? [base])
+      : RESOLVE_EXTENSIONS.map((candidate) => base + candidate);
+    return [
+      ...fileCandidates.map(normalizePath),
+      ...RESOLVE_EXTENSIONS.map((extension) => normalizePath(join(base, `index${extension}`))),
+    ];
   }
   clearCache(): void {
     this.resolver.clearCache();
@@ -153,19 +174,17 @@ export class ModuleResolver {
       });
       return;
     }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(stripJsonCommentsAndTrailingCommas(readFileSync(normalized, "utf-8")));
-    } catch (error) {
+    const parsed = parseTypeScriptConfigJson(normalized);
+    if (parsed.error) {
       this.addDiagnostic({
         code: "tsconfig-invalid",
         filePath: normalized,
         message: `Invalid tsconfig JSON in ${normalized}.`,
-        cause: errorMessage(error),
+        cause: parsed.error,
       });
       return;
     }
-    const unsupported = validateTsconfigShape(parsed);
+    const unsupported = validateTsconfigShape(parsed.config);
     if (unsupported) {
       this.addDiagnostic({
         code: "tsconfig-unsupported",
@@ -185,12 +204,7 @@ const createResolverOptions = (config: DocgenConfig, useTsconfig = true): NapiRe
   const options: NapiResolveOptions = {
     conditionNames: ["node", "import"],
     extensions: RESOLVE_EXTENSIONS,
-    extensionAlias: {
-      ".js": [".ts", ".tsx", ".js"],
-      ".jsx": [".tsx", ".jsx"],
-      ".mjs": [".mts", ".mjs"],
-      ".cjs": [".cts", ".cjs"],
-    },
+    extensionAlias: RESOLVE_EXTENSION_ALIASES,
     mainFiles: ["index"],
   };
   if (useTsconfig) {
@@ -257,78 +271,4 @@ const validateTsconfigShape = (value: unknown): string | undefined => {
 };
 const isRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-};
-const stripJsonCommentsAndTrailingCommas = (source: string): string => {
-  return stripTrailingCommas(stripJsonComments(source));
-};
-const stripJsonComments = (source: string): string => {
-  let result = "";
-  let inString = false;
-  let escaped = false;
-  for (let i = 0; i < source.length; i++) {
-    const char = source[i];
-    const next = source[i + 1];
-    if (inString) {
-      result += char;
-      if (escaped) {
-        escaped = false;
-      } else if (char === "\\") {
-        escaped = true;
-      } else if (char === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (char === '"') {
-      inString = true;
-      result += char;
-      continue;
-    }
-    if (char === "/" && next === "/") {
-      while (i < source.length && source[i] !== "\n") i++;
-      result += "\n";
-      continue;
-    }
-    if (char === "/" && next === "*") {
-      i += 2;
-      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) i++;
-      i++;
-      continue;
-    }
-    result += char;
-  }
-  return result;
-};
-const stripTrailingCommas = (source: string): string => {
-  let result = "";
-  let inString = false;
-  let escaped = false;
-  for (let i = 0; i < source.length; i++) {
-    const char = source[i];
-    if (inString) {
-      result += char;
-      if (escaped) {
-        escaped = false;
-      } else if (char === "\\") {
-        escaped = true;
-      } else if (char === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (char === '"') {
-      inString = true;
-      result += char;
-      continue;
-    }
-    if (char === ",") {
-      let lookahead = i + 1;
-      while (/\s/.test(source[lookahead] ?? "")) lookahead++;
-      if (source[lookahead] === "}" || source[lookahead] === "]") {
-        continue;
-      }
-    }
-    result += char;
-  }
-  return result;
 };

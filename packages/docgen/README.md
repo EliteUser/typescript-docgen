@@ -46,6 +46,11 @@ integrations. Adapters use `getSchemaBuildResult()` to read cached results and
 `refreshFile()` to atomically refresh source or TypeScript configuration files.
 Previously built types requested outside configured scanning, including explicit
 `.d.ts` targets, are rebuilt when tracked tsconfig files change.
+Adapters can query `resolveMissingImportCandidates()` for relative unresolved
+imports; `resolveImportedTypeDependencies()` continues to return traversed files.
+Hybrid analysis evaluates direct indexed-access and conditional aliases when
+their properties require TypeScript semantics. Default-only declarations are
+available through `default`, but not through a named import or `export *`.
 
 ## Vite Runtime Stub
 

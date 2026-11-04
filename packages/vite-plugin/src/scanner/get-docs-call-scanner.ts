@@ -24,6 +24,7 @@ export type GetDocsGenericCall = {
   typeArgText: string | undefined;
   typeArg: TSType | undefined;
   typeArgCount: number;
+  hasNestedTypeBinding: boolean;
 };
 export type GetDocsObjectCall = {
   start: number;
@@ -224,6 +225,15 @@ export const scanGetDocsModule = (program: Program, source: string): GetDocsScan
         });
         return;
       }
+      const typeName =
+        typeArg?.type === "TSTypeReference" &&
+        !typeArg.typeArguments?.params.length &&
+        typeArg.typeName.type === "Identifier"
+          ? typeArg.typeName.name
+          : undefined;
+      const typeDeclaration = typeName
+        ? scopeTracker.getDeclaration(typeName, { mode: "type" })
+        : null;
       calls.push({
         start: node.start,
         end: node.end,
@@ -231,6 +241,7 @@ export const scanGetDocsModule = (program: Program, source: string): GetDocsScan
         typeArgText,
         typeArg,
         typeArgCount,
+        hasNestedTypeBinding: typeDeclaration !== null && typeDeclaration.scope !== "",
       });
     },
   });

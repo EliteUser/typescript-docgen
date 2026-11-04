@@ -158,7 +158,7 @@ const collectTypeDeclarations = (options: CollectTypeDeclarationsOptions): void 
         name: decl.id.name,
         decl,
         statementStart,
-        exported: true,
+        exported: false,
         declarationsByName,
         exportedTypeNames,
       });

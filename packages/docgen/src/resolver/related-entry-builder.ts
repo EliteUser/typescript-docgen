@@ -31,10 +31,19 @@ export type BuildRelatedDocEntriesOptions = {
    * In-memory source text for the root file when no on-disk file exists.
    */
   sourceTextOverride?: string;
+  dependencyRecorder?: SchemaBuildDependencyRecorder;
 };
 
 export const buildRelatedDocEntries = (options: BuildRelatedDocEntriesOptions): DocEntry[] => {
-  const { primary, filePath, resolver, config, parsedOverride, sourceTextOverride } = options;
+  const {
+    primary,
+    filePath,
+    resolver,
+    config,
+    parsedOverride,
+    sourceTextOverride,
+    dependencyRecorder,
+  } = options;
   const parsed = parsedOverride ?? resolver.parseFileCached(filePath);
 
   if (!parsed) {
@@ -50,6 +59,7 @@ export const buildRelatedDocEntries = (options: BuildRelatedDocEntriesOptions): 
     config,
     parsedOverride: parsed,
     sourceTextOverride,
+    dependencyRecorder,
   });
   const queue = collectReferencedTypeRecords({ entry: primary, fallbackFilePath: filePath });
 
@@ -143,6 +153,12 @@ const resolveRelatedCandidate = (options: ResolveRelatedCandidateOptions) => {
     });
 
     if (resolved) {
+      context.dependencyRecorder?.recordResolvedType({
+        resolved,
+        ownerFile: context.rootFile,
+        entryName: candidate.name,
+        referencedName: candidate.name,
+      });
       return resolved;
     }
   }
@@ -196,6 +212,7 @@ export const attachRelatedToSchema = (
     config,
     parsedOverride,
     sourceTextOverride,
+    dependencyRecorder,
   });
   const context = createReferenceAnnotationContext({
     rootFile: filePath,
@@ -209,7 +226,7 @@ export const attachRelatedToSchema = (
   const annotatedEntries = schema.entries.map((entry) =>
     annotateEntryReferences(entry, context, true),
   );
-  const annotatedRelated = related.map((entry) => annotateEntryReferences(entry, context));
+  const annotatedRelated = related.map((entry) => annotateEntryReferences(entry, context, true));
 
   for (const entry of annotatedEntries) {
     dependencyRecorder?.recordEntry(entry, false);

@@ -9,6 +9,25 @@ import { ProjectTypeIndex } from "../../src/project/project-type-index";
 import { TypeResolver } from "../../src/resolver/resolver";
 
 describe("ProjectSchemaCache", () => {
+  it("keeps resolved dependencies separate from missing-module recovery candidates", () => {
+    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-missing-import-candidates-"));
+    const fromFile = join(root, "consumer.ts");
+    writeFileSync(fromFile, "export interface Consumer {}");
+    const project = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
+    project.initialize(root);
+    expect(
+      project.resolveImportedTypeDependencies({
+        specifier: "./missing",
+        importedName: "Props",
+        fromFile,
+      }),
+    ).toEqual([]);
+    expect(project.resolveMissingImportCandidates({ specifier: "./missing", fromFile })).toContain(
+      join(root, "missing.ts").replace(/\\/g, "/"),
+    );
+    project.dispose();
+  });
+
   it("builds schemas lazily without Vite registry hooks", () => {
     const root = mkdtempSync(join(tmpdir(), "oxc-docgen-schema-cache-lazy-"));
     const typesFile = join(root, "types.ts");
@@ -264,6 +283,50 @@ describe("ProjectSchemaCache", () => {
         .getSchemaBuildResult({ sourceFile: buttonFile, typeName: "ButtonProps" })
         ?.schema?.entries[0].properties.map((property) => property.name),
     ).toEqual(["restored", "label"]);
+  });
+
+  it("refreshes related entries when an intermediate barrel changes or returns", () => {
+    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-related-barrel-refresh-"));
+    const b1 = join(root, "b1.ts");
+    const b2 = join(root, "b2.ts");
+    const barrel = join(root, "barrel.ts");
+    const a = join(root, "a.ts");
+    const rootFile = join(root, "root.ts");
+    const other = join(root, "other.ts");
+    writeFileSync(b1, "export interface B { first: string }");
+    writeFileSync(b2, "export interface B { second: number }");
+    writeFileSync(barrel, "export type { B } from './b1'");
+    writeFileSync(a, "import type { B } from './barrel'; export interface A { b: B }");
+    writeFileSync(rootFile, "import type { A } from './a'; export interface Root { a: A }");
+    writeFileSync(other, "export interface Other { stable: boolean }");
+    const project = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
+    project.initialize(root);
+    const rootKey = project.getTypeKey({ filePath: rootFile, typeName: "Root" });
+    const first = project.getSchemaBuildResult({ sourceFile: rootFile, typeName: "Root" });
+    const otherSchema = project.getSchema({ sourceFile: other, typeName: "Other" });
+    expect(first?.dependencyRecords.map((record) => record.filePath)).toContain(
+      barrel.replace(/\\/g, "/"),
+    );
+    writeFileSync(barrel, "export type { B } from './b2'");
+    expect(project.refreshFile(barrel).affectedKeys).toContain(rootKey);
+    expect(
+      project
+        .getSchema({ sourceFile: rootFile, typeName: "Root" })
+        ?.related?.find((entry) => entry.name === "B")
+        ?.properties.map((property) => property.name),
+    ).toEqual(["second"]);
+    expect(project.getSchema({ sourceFile: other, typeName: "Other" })).toBe(otherSchema);
+    unlinkSync(barrel);
+    expect(project.refreshFile(barrel).affectedKeys).toContain(rootKey);
+    writeFileSync(barrel, "export type { B } from './b1'");
+    expect(project.refreshFile(barrel).affectedKeys).toContain(rootKey);
+    expect(
+      project
+        .getSchema({ sourceFile: rootFile, typeName: "Root" })
+        ?.related?.find((entry) => entry.name === "B")
+        ?.properties.map((property) => property.name),
+    ).toEqual(["first"]);
+    project.dispose();
   });
 
   it("recovers dependents when a declaration-free barrel file is restored", () => {

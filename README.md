@@ -149,6 +149,9 @@ Runtime values, computed keys, spreads, and imported registries are not.
 Imported targets must be exported from their source module. In development,
 recoverable unresolved calls stay in place so HMR can recover. In production
 builds, unresolved targets fail the build.
+Generic targets shadowed by a nested type declaration remain unresolved; use a
+module-level named type for compile-time generation. Creating a previously
+missing relative object or batch target also triggers development recovery.
 
 ## Vue SFC Usage
 

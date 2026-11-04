@@ -434,6 +434,10 @@ const resolveGenericCall = (options: {
     unresolved.push(formatUnsupportedTypeArgumentMessage(typeArgSource, call.start));
     return undefined;
   }
+  if (call.hasNestedTypeBinding) {
+    unresolved.push(`getDocs<${typeName}> at ${call.start} refers to a nested type declaration`);
+    return undefined;
+  }
   const resolvedSource = resolveTypeSource({
     typeName,
     typeImports,
@@ -478,7 +482,7 @@ const resolveGenericCall = (options: {
           : `${label} imports ${resolvedSource.importedName} from ${JSON.stringify(
               resolvedSource.importSource,
             )}, but the target module does not export that type`,
-      watchOnUnchanged: target.status === "moduleResolvedSymbolUnexported",
+      watchOnUnchanged: target.deps.length > 0,
     },
   };
 };
@@ -527,7 +531,7 @@ const resolveStaticTarget = (options: ResolveStaticTargetOptions): TargetResolut
           : `${label} resolved ${JSON.stringify(target.path)}, but ${
               target.symbol
             } is not exported by the target module`,
-      watchOnUnchanged: resolved.status === "moduleResolvedSymbolUnexported",
+      watchOnUnchanged: resolved.deps.length > 0,
     },
   };
 };

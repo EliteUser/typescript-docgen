@@ -3,13 +3,21 @@ import type { ModuleNode, Plugin } from "vite";
 
 import vue from "@vitejs/plugin-vue";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build, createServer } from "vite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { docgenPlugin } from "../../src/plugin";
+import { TypeRegistry } from "../../src/registry/type-registry";
 
 function normalize(path: string): string {
   return path.replace(/\\/g, "/");
@@ -441,6 +449,100 @@ console.log(linkDocs)
     ).toMatchObject({ code: expect.stringContaining("restored") });
   });
 
+  it("invalidates consumers when a related type's barrel changes", async () => {
+    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-plugin-related-barrel-"));
+    const b1 = join(root, "b1.ts");
+    const b2 = join(root, "b2.ts");
+    const barrel = join(root, "barrel.ts");
+    const a = join(root, "a.ts");
+    const rootFile = join(root, "root.ts");
+    const consumerFile = join(root, "consumer.ts");
+    writeFileSync(b1, "export interface B { first: string }");
+    writeFileSync(b2, "export interface B { second: number }");
+    writeFileSync(barrel, "export type { B } from './b1'");
+    writeFileSync(a, "import type { B } from './barrel'; export interface A { b: B }");
+    writeFileSync(rootFile, "import type { A } from './a'; export interface Root { a: A }");
+    const code =
+      "import { getDocs } from '@synthfall/oxc-ts-docgen'; import type { Root } from './root'; export const docs = getDocs<Root>()";
+    writeFileSync(consumerFile, code);
+    const plugin = docgenPlugin();
+    getHook(plugin, "configResolved")({ root, command: "serve" } as never);
+    getHook(plugin, "buildStart").call({ warn() {} } as never);
+    const watches: string[] = [];
+    const transformContext = {
+      warn() {},
+      addWatchFile(file: string) {
+        watches.push(normalize(file));
+      },
+    };
+    const first = await getHook(plugin, "transform").call(
+      transformContext as never,
+      code,
+      consumerFile,
+    );
+    expect(first).toMatchObject({ code: expect.stringContaining("first") });
+    expect(watches).toContain(normalize(barrel));
+    writeFileSync(barrel, "export type { B } from './b2'");
+    const consumerModule = { id: normalize(consumerFile) } as ModuleNode;
+    const graph = {
+      getModuleById: (id: string) => (id === normalize(consumerFile) ? consumerModule : undefined),
+      invalidateModule: () => undefined,
+    };
+    const affected = await getHook(
+      plugin,
+      "handleHotUpdate",
+    )({
+      file: barrel,
+      modules: [],
+      timestamp: Date.now(),
+      server: { moduleGraph: graph },
+    } as never);
+    expect(affected).toContain(consumerModule);
+    const second = await getHook(plugin, "transform").call(
+      transformContext as never,
+      code,
+      consumerFile,
+    );
+    expect(second).toMatchObject({ code: expect.stringContaining("second") });
+  });
+
+  it("refreshes core once across Vite 8 environments for one file event", async () => {
+    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-plugin-multi-environment-"));
+    const typesFile = join(root, "types.ts");
+    const consumerFile = join(root, "consumer.ts");
+    const code =
+      "import { getDocs } from '@synthfall/oxc-ts-docgen'; import type { Props } from './types'; export const docs = getDocs<Props>()";
+    writeFileSync(typesFile, "export interface Props { label: string }");
+    writeFileSync(consumerFile, code);
+    const plugin = docgenPlugin();
+    getHook(plugin, "configResolved")({ root, command: "serve" } as never);
+    getHook(plugin, "buildStart").call({ warn() {} } as never);
+    await getHook(plugin, "transform").call(
+      { warn() {}, addWatchFile() {} } as never,
+      code,
+      consumerFile,
+    );
+    const refresh = vi.spyOn(TypeRegistry.prototype, "invalidateFile");
+    const module = { id: normalize(consumerFile) };
+    const graph = {
+      getModuleById: (id: string) => (id === module.id ? module : undefined),
+      invalidateModule() {},
+    };
+    const event = { file: typesFile, modules: [], timestamp: Date.now(), server: {} };
+    try {
+      const hook = getHook(plugin, "hotUpdate");
+      expect(
+        await hook.call({ environment: { moduleGraph: graph } } as never, event as never),
+      ).toContain(module);
+      expect(
+        await hook.call({ environment: { moduleGraph: graph } } as never, event as never),
+      ).toContain(module);
+      expect(refresh).toHaveBeenCalledTimes(1);
+    } finally {
+      refresh.mockRestore();
+    }
+  });
+
   it("recovers getDocs consumers through a live Vite dev server HMR cycle", async () => {
     const root = mkdtempSync(join(tmpdir(), "oxc-docgen-live-vite-hmr-"));
     const srcDir = join(root, "src");
@@ -520,6 +622,81 @@ console.log(linkDocs)
       );
       expect(restored).not.toContain("getDocs()");
       expect(restored).toContain("restored");
+    } finally {
+      await server.close();
+    }
+  }, 15_000);
+
+  it("recovers object targets when a missing file or directory index is created", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "oxc-docgen-live-vite-create-target-"));
+    const root = join(workspace, "app");
+    const srcDir = join(root, "src");
+    const sharedDir = join(workspace, "shared");
+    mkdirSync(srcDir, { recursive: true });
+    mkdirSync(sharedDir);
+    const consumerFile = join(srcDir, "main.tsx");
+    writeFileSync(
+      consumerFile,
+      [
+        "import { getDocs } from '@synthfall/oxc-ts-docgen'",
+        "export const fileDocs = getDocs({ path: './missing', symbol: 'FileProps' })",
+        "export const indexDocs = getDocs({ path: './directory', symbol: 'IndexProps' })",
+        "export const sharedDocs = getDocs({ path: '../../shared/newdir', symbol: 'SharedProps' })",
+      ].join("\n"),
+    );
+    const server = await createServer({
+      configFile: false,
+      logLevel: "silent",
+      root,
+      plugins: [docgenPlugin()],
+      resolve: {
+        alias: [
+          {
+            find: "@synthfall/oxc-ts-docgen",
+            replacement: join(__dirname, "..", "..", "..", "docgen", "src", "index.ts"),
+          },
+        ],
+      },
+      server: { host: "127.0.0.1", port: 0, strictPort: false },
+    });
+    try {
+      await server.listen();
+      expect(await fetchDevModule(server, "/src/main.tsx")).toContain("getDocs(");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      writeFileSync(
+        join(srcDir, "missing.ts"),
+        "export interface FileProps { /** File created. */ label: string }",
+      );
+      const withFile = await waitForDevModule(server, "/src/main.tsx", (code) =>
+        code.includes("File created."),
+      );
+      expect(withFile).toContain("getDocs(");
+      mkdirSync(join(srcDir, "directory"));
+      writeFileSync(
+        join(srcDir, "directory", "index.ts"),
+        "export interface IndexProps { /** Index created. */ count: number }",
+      );
+      const complete = await waitForDevModule(server, "/src/main.tsx", (code) =>
+        code.includes("Index created."),
+      );
+      expect(complete).toContain("File created.");
+      mkdirSync(join(sharedDir, "newdir"));
+      writeFileSync(
+        join(sharedDir, "newdir", "index.ts"),
+        "export interface SharedProps { /** Shared directory created. */ shared: boolean }",
+      );
+      const withShared = await waitForDevModule(server, "/src/main.tsx", (code) =>
+        code.includes("Shared directory created."),
+      );
+      expect(withShared).toContain("Index created.");
+      unlinkSync(join(srcDir, "missing.ts"));
+      const removed = await waitForDevModule(
+        server,
+        "/src/main.tsx",
+        (code) => code.includes("getDocs(") && !code.includes("File created."),
+      );
+      expect(removed).toContain("Index created.");
+      expect(removed).toContain("Shared directory created.");
     } finally {
       await server.close();
     }
@@ -977,6 +1154,18 @@ console.log(linkDocs)
     expect(returned).toContain(virtualModule);
     expect(invalidated).toContain(consumerModule);
     expect(invalidated).toContain(virtualModule);
+  });
+
+  it("accepts a BOM-prefixed tsconfig during build startup", () => {
+    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-plugin-bom-tsconfig-"));
+    writeFileSync(
+      join(root, "tsconfig.json"),
+      '\ufeff{"compilerOptions":{"strict":true},"include":["*.ts"]}',
+    );
+    const plugin = docgenPlugin({ tsconfig: "./tsconfig.json" });
+    getHook(plugin, "configResolved")({ root, command: "build" } as never);
+    expect(() => getHook(plugin, "buildStart").call({ warn() {} } as never)).not.toThrow();
+    getHook(plugin, "buildEnd").call({} as never);
   });
 
   it("throws a clear build-mode error for missing explicit tsconfig paths", () => {

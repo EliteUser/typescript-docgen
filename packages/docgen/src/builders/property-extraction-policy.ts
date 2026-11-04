@@ -69,6 +69,10 @@ export const shouldExtractAliasProperties = (tsType: TSType, config: DocgenConfi
     return true;
   }
 
+  if (config.analysis !== "static" && isSemanticObjectBoundary(tsType)) {
+    return true;
+  }
+
   if (tsType.type === "TSParenthesizedType") {
     return shouldExtractAliasProperties(tsType.typeAnnotation, config);
   }

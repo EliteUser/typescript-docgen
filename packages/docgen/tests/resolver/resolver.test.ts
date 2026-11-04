@@ -375,6 +375,38 @@ describe("generateDocs (file-based with resolution)", () => {
     expect(result.entries[0].properties.map((p) => p.name)).toEqual(["id", "label"]);
   });
 
+  it("does not expose a default-only declaration through named or star exports", () => {
+    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-default-visibility-"));
+    const baseFile = resolve(root, "base.ts");
+    const barrelFile = resolve(root, "barrel.ts");
+    const consumerFile = resolve(root, "consumer.ts");
+    writeFileSync(baseFile, "export default interface Props { label: string }\n");
+    writeFileSync(barrelFile, "export * from './base'\n");
+    writeFileSync(consumerFile, "export interface Consumer {}\n");
+    const resolver = new TypeResolver(resolveConfig());
+    expect(
+      resolver.resolveImportedType({
+        specifier: "./base",
+        importedName: "Props",
+        fromFile: consumerFile,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolver.resolveImportedType({
+        specifier: "./barrel",
+        importedName: "default",
+        fromFile: consumerFile,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolver.resolveImportedType({
+        specifier: "./base",
+        importedName: "default",
+        fromFile: consumerFile,
+      })?.decl.id.name,
+    ).toBe("Props");
+  });
+
   it("resolves aliased default type re-exports from barrel files", () => {
     const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-default-barrel-"));
     const srcDir = resolve(root, "src");

@@ -137,6 +137,9 @@ export class TypeResolver {
       allowExternal: this.config.externalTypes === "resolve",
     }).sourceFiles;
   }
+  resolveMissingImportCandidates(specifier: string, fromFile: string): string[] {
+    return this.moduleResolver.getUnresolvedImportCandidates(specifier, fromFile);
+  }
   private resolveImportedTypeInternal(
     options: ResolveImportedTypeInternalOptions,
   ): ResolvedType | undefined {
@@ -367,7 +370,7 @@ export class TypeResolver {
         return resolved;
       }
     }
-    for (const source of fromParsed.index.exportAllSources) {
+    for (const source of exportName === "default" ? [] : fromParsed.index.exportAllSources) {
       const resolved = this.resolveExportFromSource({
         source,
         exportName,

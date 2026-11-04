@@ -16,8 +16,8 @@ HMR behavior.
 - invalidate consumers and virtual modules during HMR.
 
 `packages/vite-plugin/src/transform/transform.ts` is syntax-only. One OXC module
-scan records imported type names, scope-checked `getDocs` calls, and import
-usage for cleanup. It ignores shadowed locals and accepts:
+scan records imported type names, scope-checked `getDocs` calls, generic type
+bindings, and import usage for cleanup. It ignores shadowed locals and accepts:
 
 ```ts
 getDocs<MyType>();
@@ -58,6 +58,11 @@ can recover; build mode fails.
 `DocgenProject` owns adapter-neutral dependency records, source/configuration
 invalidation, and schema rebuild closure. `packages/vite-plugin/src/graph`
 stores only consumer relationships needed for Vite module invalidation.
+For missing relative targets, core supplies exact extension and directory-index
+candidates through a separate adapter-facing query, leaving resolved dependency
+paths unchanged. Vite watches their nearest existing parent directories and connects only those
+candidate paths to consumers. The plugin handles Vite 8 creation events through
+`hotUpdate` and Vite 7 updates through `handleHotUpdate`.
 
 ## Core Flow
 
@@ -77,7 +82,8 @@ Generation steps:
 5. Route to semantic fallback when static extraction marks a semantic boundary.
 6. Attach related entries while a build-scoped recorder captures completed-entry
    sources, property locations, heritage and reference targets, actual resolver
-   traces, static references, and project configuration files.
+   traces for primary and related entries, static references, and project
+   configuration files.
 7. Return `DocSchema` plus build metadata for adapters.
 
 Dependency records are not reconstructed by resolving the completed schema a
@@ -107,8 +113,12 @@ The resolver stack is deterministic and bounded:
 
 Private declarations must not be compiled through imported, object, batch,
 star re-export, or explicit re-export paths.
+Default-only declarations resolve only through `default`; star exports never
+forward `default`.
 
-Diagnostics from module resolution and semantic tsconfig parsing surface through
+Core tsconfig validation and the semantic service share TypeScript's JSONC
+parser, including BOM, comments, and trailing commas. Diagnostics from module
+resolution and semantic tsconfig parsing surface through
 the same Vite warning/build-error path.
 
 ## Semantic Fallback

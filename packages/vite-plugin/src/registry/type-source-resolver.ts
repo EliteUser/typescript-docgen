@@ -5,7 +5,10 @@ import type { GetDocsTypeImport } from "../scanner/get-docs-call-scanner";
 
 export type TypeSourceImportResolver = Pick<
   DocgenProject,
-  "resolveImportedTypeSource" | "resolveImportedTypeDependencies" | "resolveImportPath"
+  | "resolveImportedTypeSource"
+  | "resolveImportedTypeDependencies"
+  | "resolveMissingImportCandidates"
+  | "resolveImportPath"
 >;
 
 export type ResolvedExportedTarget = {
@@ -56,7 +59,7 @@ export type ModuleUnresolvedTarget = {
   /**
    * Recovery dependency files.
    */
-  deps: [];
+  deps: string[];
 };
 export type ExportedTargetResolution =
   | ResolvedExportedTarget
@@ -133,17 +136,12 @@ export const resolveExportedTarget = (
     fromFile,
   };
   const dependencyFiles = resolver.resolveImportedTypeDependencies(dependencyOptions);
-  const unresolvedSourceFile =
-    dependencyFiles[0] ??
-    resolver.resolveImportPath({
-      specifier,
-      fromFile,
-    });
+  const unresolvedSourceFile = resolver.resolveImportPath({ specifier, fromFile });
   if (!unresolvedSourceFile) {
     return {
       status: "moduleUnresolved",
       typeName: importedName,
-      deps: [],
+      deps: resolver.resolveMissingImportCandidates({ specifier, fromFile }),
     };
   }
   return {

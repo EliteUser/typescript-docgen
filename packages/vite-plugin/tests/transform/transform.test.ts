@@ -369,7 +369,29 @@ const docs = getDocs({ path: './types', symbol: 'PrivateProps' })
     ).toThrow(/PrivateProps is not exported by the target module/);
   });
 
-  it("does not return unchanged transforms for object targets with unresolved modules", () => {
+  it("rejects object targets that request a default-only symbol through named or star exports", () => {
+    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-default-visibility-"));
+    const baseFile = resolve(root, "base.ts");
+    const barrelFile = resolve(root, "barrel.ts");
+    const consumerFile = resolve(root, "main.ts");
+    writeFileSync(baseFile, "export default interface Props { label: string }");
+    writeFileSync(barrelFile, "export * from './base'");
+    writeFileSync(consumerFile, "");
+    for (const [path, symbol] of [
+      ["./base", "Props"],
+      ["./barrel", "default"],
+    ]) {
+      const code = `import { getDocs } from '@synthfall/oxc-ts-docgen'; const docs = getDocs({ path: '${path}', symbol: '${symbol}' })`;
+      expect(() =>
+        transformGetDocs({ code, id: consumerFile, options: { failOnUnresolved: true } }),
+      ).toThrow(/is not exported by the target module/);
+    }
+    const valid =
+      "import { getDocs } from '@synthfall/oxc-ts-docgen'; const docs = getDocs({ path: './base', symbol: 'default' })";
+    expect(transformGetDocs({ code: valid, id: consumerFile })?.code).toContain("JSON.parse(");
+  });
+
+  it("tracks missing object-target files for creation recovery", () => {
     const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-missing-object-module-"));
     const consumerFile = resolve(root, "main.ts");
     writeFileSync(consumerFile, "");
@@ -387,8 +409,40 @@ const docs = getDocs({ path: './missing', symbol: 'MissingProps' })
       options: { onUnresolved: (items) => messages.push(...items) },
     });
 
-    expect(result).toBeNull();
+    expect(result?.code).toBe(code);
+    expect(result?.deps).toEqual(
+      expect.arrayContaining([
+        resolve(root, "missing.ts").replace(/\\/g, "/"),
+        resolve(root, "missing", "index.ts").replace(/\\/g, "/"),
+      ]),
+    );
+    const aliased = transformGetDocs({
+      code: "import { getDocs } from '@synthfall/oxc-ts-docgen'; getDocs({ path: './aliased.js', symbol: 'Props' })",
+      id: consumerFile,
+    });
+    expect(aliased?.deps).toContain(resolve(root, "aliased.ts").replace(/\\/g, "/"));
+    expect(aliased?.deps).toContain(resolve(root, "aliased.js", "index.ts").replace(/\\/g, "/"));
+    const dotted = transformGetDocs({
+      code: "import { getDocs } from '@synthfall/oxc-ts-docgen'; getDocs({ path: './directory.v2', symbol: 'Props' })",
+      id: consumerFile,
+    });
+    expect(dotted?.deps).toContain(resolve(root, "directory.v2", "index.ts").replace(/\\/g, "/"));
     expect(messages.join("\n")).toContain("could not resolve the target module");
+  });
+
+  it("watches the resolved file when a relative target is excluded as external", () => {
+    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-external-target-"));
+    const externalDir = resolve(root, "node_modules", "local-types");
+    mkdirSync(externalDir, { recursive: true });
+    const externalFile = resolve(externalDir, "index.ts");
+    const consumerFile = resolve(root, "main.ts");
+    writeFileSync(externalFile, "export interface Props { label: string }");
+    writeFileSync(consumerFile, "");
+    const code =
+      "import { getDocs } from '@synthfall/oxc-ts-docgen'; getDocs({ path: './node_modules/local-types', symbol: 'Props' })";
+    const result = transformGetDocs({ code, id: consumerFile });
+    expect(result?.code).toBe(code);
+    expect(result?.deps).toContain(externalFile.replace(/\\/g, "/"));
   });
 
   it("surfaces unavailable semantic fallback for registry-backed object targets", () => {
@@ -1374,6 +1428,31 @@ const schema = getDocs<Props>()
     expect(jsonMatch).not.toBeNull();
     const parsed = JSON.parse(JSON.parse(jsonMatch![1]));
     expect(parsed.entries[0].name).toBe("BaseProps");
+  });
+
+  it("rejects generic targets shadowed by nested type declarations", () => {
+    const typesFile = resolve(fixturesDir, "types.ts").replace(/\\/g, "/");
+    const code = [
+      "import { getDocs } from '@synthfall/oxc-ts-docgen'",
+      `import type { BaseProps } from '${typesFile}'`,
+      "function demo() { type BaseProps = { local: number }; return getDocs<BaseProps>() }",
+      "function generic<BaseProps>() { return getDocs<BaseProps>() }",
+      "const docs = getDocs<BaseProps>()",
+    ].join("\n");
+    const messages: string[] = [];
+    const result = transformGetDocs({
+      code,
+      id: "/test.ts",
+      options: { onUnresolved: (items) => messages.push(...items) },
+    });
+    expect(result?.code.match(/JSON\.parse/g)).toHaveLength(1);
+    expect(result?.code).toContain("return getDocs<BaseProps>()");
+    expect(messages.filter((message) => message.includes("nested type declaration"))).toHaveLength(
+      2,
+    );
+    expect(() =>
+      transformGetDocs({ code, id: "/test.ts", options: { failOnUnresolved: true } }),
+    ).toThrow(/nested type declaration/);
   });
 
   it("does not transform getDocs from unrelated docgen-like packages", () => {
