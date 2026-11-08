@@ -8,6 +8,7 @@ import type { DocgenConfig } from "../public/config";
 
 import { parseTypeScriptConfigJson } from "../semantic/semantic-service";
 import { errorMessage } from "../utils/errors";
+import { isRecord } from "../utils/is-record";
 import { normalizePath } from "../utils/path-utils";
 import { findNearestTsconfig } from "../utils/tsconfig";
 
@@ -18,7 +19,7 @@ const RESOLVE_EXTENSION_ALIASES: Record<string, string[]> = {
   ".mjs": [".mts", ".mjs"],
   ".cjs": [".cts", ".cjs"],
 };
-export type ResolverDiagnosticCode =
+type ResolverDiagnosticCode =
   | "tsconfig-not-found"
   | "tsconfig-invalid"
   | "tsconfig-unsupported"
@@ -90,6 +91,9 @@ export class ModuleResolver {
   }
   getDiagnostics(): ResolverDiagnostic[] {
     return [...this.diagnostics.values()];
+  }
+  getResolutionDiagnostic(specifier: string, fromFile: string): ResolverDiagnostic | undefined {
+    return this.diagnostics.get(moduleResolutionDiagnosticKey(specifier, fromFile));
   }
   private resolveImportUncached(specifier: string, fromFile: string): string | undefined {
     if (!this.explicitTsconfig) this.validateNearestTsconfig(fromFile);
@@ -268,7 +272,4 @@ const validateTsconfigShape = (value: unknown): string | undefined => {
     return `compilerOptions.paths["${alias}"] must be a string or string array`;
   }
   return undefined;
-};
-const isRecord = (value: unknown): value is Record<string, unknown> => {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 };

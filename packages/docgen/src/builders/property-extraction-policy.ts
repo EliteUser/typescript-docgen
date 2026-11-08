@@ -5,9 +5,9 @@ import type { DocType } from "../schema/doc-schema";
 
 import { resolveTypeName } from "./type-builder";
 
-export const MAX_EXTENDS_DEPTH = 10;
+export const MAX_EXTRACTION_DEPTH = 10;
 
-export const SUPPORTED_OBJECT_UTILITY_TYPES = new Set([
+const SUPPORTED_OBJECT_UTILITY_TYPES = new Set([
   "Pick",
   "Omit",
   "Partial",
@@ -17,7 +17,7 @@ export const SUPPORTED_OBJECT_UTILITY_TYPES = new Set([
   "NonNullable",
 ]);
 
-export const KNOWN_UTILITY_TYPES = new Set([
+const KNOWN_UTILITY_TYPES = new Set([
   ...SUPPORTED_OBJECT_UTILITY_TYPES,
   "Exclude",
   "Extract",
@@ -35,21 +35,6 @@ export const KNOWN_UTILITY_TYPES = new Set([
   "Uncapitalize",
   "NoInfer",
 ]);
-
-export type ShouldRequireAliasSemanticFallbackOptions = {
-  /**
-   * Alias type annotation being evaluated for semantic fallback.
-   */
-  tsType: TSType;
-  /**
-   * Static doc type produced for the alias annotation.
-   */
-  docType: DocType;
-  /**
-   * Resolved docgen configuration.
-   */
-  config: DocgenConfig;
-};
 
 export const shouldExtractAliasProperties = (tsType: TSType, config: DocgenConfig): boolean => {
   if (
@@ -80,9 +65,11 @@ export const shouldExtractAliasProperties = (tsType: TSType, config: DocgenConfi
   return false;
 };
 
-export const shouldRequireAliasSemanticFallback = (
-  options: ShouldRequireAliasSemanticFallbackOptions,
-): boolean => {
+export const shouldRequireAliasSemanticFallback = (options: {
+  tsType: TSType;
+  docType: DocType;
+  config: DocgenConfig;
+}): boolean => {
   const { tsType, docType, config } = options;
   if (config.analysis === "static") {
     return false;

@@ -1,194 +1,148 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { resolve } from "node:path";
-import { describe, it, expect } from "vitest";
+import { writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { describe, expect, it } from "vitest";
 
-import { generateDocs, resolveConfig } from "../../src/index";
-import { TypeResolver } from "../../src/resolver/resolver";
+import { generateDocs } from "../../src/index";
+import { createProject, normalize, writeProject } from "../support/project";
 
 const fixturesDir = resolve(__dirname, "..", "fixtures", "cross-file");
 const representativeFixturesDir = resolve(__dirname, "..", "fixtures", "representative");
 
-describe("generateDocs (file-based with resolution)", () => {
-  it("resolves ButtonProps from file with extends", () => {
-    const result = generateDocs({
+const propertyNames = (root: string, typeName = "ButtonProps", config = {}): string[] =>
+  generateDocs({
+    filePath: join(root, "src", "button.ts"),
+    typeName,
+    config,
+  }).entries[0].properties.map((property) => property.name);
+
+const EXTERNAL_LIB = {
+  "node_modules/external-lib/package.json": JSON.stringify({ types: "index.d.ts" }),
+  "node_modules/external-lib/index.d.ts": "export interface ExternalProps { external: string }\n",
+};
+
+describe("generateDocs resolution", () => {
+  it("resolves cross-file heritage with inherited props first and parent JSDoc", () => {
+    const button = generateDocs({
       filePath: resolve(fixturesDir, "button.ts"),
       typeName: "ButtonProps",
-    });
-
-    expect(result.version).toBe(1);
-    expect(result.entries).toHaveLength(1);
-
-    const entry = result.entries[0];
-    expect(entry.name).toBe("ButtonProps");
-    expect(entry.kind).toBe("interface");
-    expect(entry.description).toBe("Button component props.");
-
-    const propNames = entry.properties.map((p) => p.name);
-    expect(propNames).toContain("size");
-    expect(propNames).toContain("variant");
-    expect(propNames).toContain("disabled");
-    expect(propNames).toContain("id");
-    expect(propNames).toContain("className");
-  });
-
-  it("inherited props come before own props", () => {
-    const result = generateDocs({
-      filePath: resolve(fixturesDir, "button.ts"),
-      typeName: "ButtonProps",
-    });
-
-    const propNames = result.entries[0].properties.map((p) => p.name);
-    const idIndex = propNames.indexOf("id");
-    const sizeIndex = propNames.indexOf("size");
-    expect(idIndex).toBeLessThan(sizeIndex);
-  });
-
-  it("inherited props have correct JSDoc from parent file", () => {
-    const result = generateDocs({
-      filePath: resolve(fixturesDir, "button.ts"),
-      typeName: "ButtonProps",
-    });
-
-    const id = result.entries[0].properties.find((p) => p.name === "id")!;
-    expect(id.description).toBe("Unique identifier.");
-    expect(id.optional).toBe(true);
-  });
-
-  it("resolves multi-level inheritance (IconButton -> Button -> Base)", () => {
-    const result = generateDocs({
+    }).entries[0];
+    const iconButton = generateDocs({
       filePath: resolve(fixturesDir, "icon-button.ts"),
       typeName: "IconButtonProps",
-    });
+    }).entries[0];
 
-    const propNames = result.entries[0].properties.map((p) => p.name);
-    expect(propNames).toContain("icon");
-    expect(propNames).toContain("iconOnly");
-    expect(propNames).toContain("size");
-    expect(propNames).toContain("variant");
-    expect(propNames).toContain("id");
-    expect(propNames).toContain("className");
+    expect(button).toMatchObject({
+      name: "ButtonProps",
+      kind: "interface",
+      description: "Button component props.",
+    });
+    expect(button.properties.map((property) => property.name)).toEqual([
+      "id",
+      "className",
+      "size",
+      "variant",
+      "disabled",
+    ]);
+    expect(button.properties[0]).toMatchObject({
+      description: "Unique identifier.",
+      optional: true,
+    });
+    expect(button.properties[2].type).toEqual({
+      kind: "reference",
+      name: "ButtonSize",
+      target: { name: "ButtonSize", filePath: normalize(resolve(fixturesDir, "types.ts")) },
+    });
+    expect(iconButton.properties.map((property) => property.name)).toEqual([
+      "id",
+      "className",
+      "size",
+      "variant",
+      "disabled",
+      "icon",
+      "iconOnly",
+    ]);
   });
 
-  it("respects ignoreTypes configuration", () => {
+  it("keeps ignored heritage as a located reference", () => {
     const result = generateDocs({
       filePath: resolve(fixturesDir, "button.ts"),
       typeName: "ButtonProps",
-      config: {
-        ignoreTypes: ["BaseProps"],
-      },
+      config: { ignoreTypes: ["BaseProps"] },
     });
 
-    const propNames = result.entries[0].properties.map((p) => p.name);
-    expect(propNames).toContain("size");
-    expect(propNames).not.toContain("id");
-    expect(propNames).not.toContain("className");
+    expect(result.entries[0].properties.map((property) => property.name)).toEqual([
+      "size",
+      "variant",
+      "disabled",
+    ]);
     expect(result.entries[0].heritage).toEqual([
       {
         name: "BaseProps",
         reason: "ignored",
-        source: {
-          filePath: resolve(fixturesDir, "button.ts").replace(/\\/g, "/"),
-          line: 7,
-          column: 37,
-        },
-        target: {
-          name: "BaseProps",
-          filePath: resolve(fixturesDir, "types.ts").replace(/\\/g, "/"),
-        },
+        source: { filePath: normalize(resolve(fixturesDir, "button.ts")), line: 7, column: 37 },
+        target: { name: "BaseProps", filePath: normalize(resolve(fixturesDir, "types.ts")) },
       },
     ]);
   });
 
-  it("type references from imports are preserved", () => {
-    const result = generateDocs({
-      filePath: resolve(fixturesDir, "button.ts"),
-      typeName: "ButtonProps",
+  it("reports and clears module resolution diagnostics when the imported file appears", () => {
+    const root = writeProject({
+      "src/public.ts":
+        "import type { BaseProps } from './base'\nexport interface PublicProps extends BaseProps { label: string }\n",
     });
+    const publicFile = join(root, "src", "public.ts");
+    const project = createProject(root);
+    const request = { sourceFile: publicFile, typeName: "PublicProps" };
 
-    const size = result.entries[0].properties.find((p) => p.name === "size")!;
-    expect(size.type).toEqual({
-      kind: "reference",
-      name: "ButtonSize",
-      target: {
-        name: "ButtonSize",
-        filePath: resolve(fixturesDir, "types.ts").replace(/\\/g, "/"),
-      },
-    });
-  });
-
-  it("clears module resolution diagnostics after importer recovery", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-module-diagnostics-"));
-    const srcDir = resolve(root, "src");
-    mkdirSync(srcDir, { recursive: true });
-
-    const baseFile = resolve(srcDir, "base.ts");
-    const publicFile = resolve(srcDir, "public.ts");
-    writeFileSync(publicFile, "import type { BaseProps } from './base'\n");
-
-    const resolver = new TypeResolver(resolveConfig());
-    const missing = resolver.resolveImportPath("./base", publicFile);
-
-    expect(missing).toBeUndefined();
-    expect(resolver.getDiagnostics()).toEqual([
+    expect(project.getSchemaBuildResult(request)?.diagnostics).toEqual([
       expect.objectContaining({
         code: "module-resolution-failed",
-        importer: publicFile.replace(/\\/g, "/"),
+        importer: normalize(publicFile),
         specifier: "./base",
       }),
     ]);
 
+    const baseFile = join(root, "src", "base.ts");
     writeFileSync(baseFile, "export interface BaseProps { id: string }\n");
-    resolver.invalidateFile(publicFile);
+    project.refreshFile(baseFile);
 
-    const recovered = resolver.resolveImportPath("./base", publicFile);
-    const remainingResolutionDiagnostics = resolver
-      .getDiagnostics()
-      .filter((diagnostic) => diagnostic.code === "module-resolution-failed");
-
-    expect(recovered).toBe(baseFile.replace(/\\/g, "/"));
-    expect(remainingResolutionDiagnostics).toEqual([]);
+    const recovered = project.getSchemaBuildResult(request);
+    expect(recovered?.diagnostics).toEqual([]);
+    expect(recovered?.schema?.entries[0].properties.map((property) => property.name)).toEqual([
+      "id",
+      "label",
+    ]);
+    expect(project.getDiagnostics()).toEqual([]);
   });
 
   it("resolves related entries from inherited property source files", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-related-source-context-"));
-    const srcDir = resolve(root, "src");
-    mkdirSync(srcDir, { recursive: true });
-
-    const tokenFile = resolve(srcDir, "tokens.ts");
-    const baseFile = resolve(srcDir, "base.ts");
-    const publicFile = resolve(srcDir, "public.ts");
-    writeFileSync(tokenFile, "export type TokenName = 'primary' | 'secondary'\n");
-    writeFileSync(
-      baseFile,
-      [
+    const root = writeProject({
+      "src/tokens.ts": "export type TokenName = 'primary' | 'secondary'\n",
+      "src/base.ts": [
         "import type { TokenName } from './tokens'",
         "export interface BaseProps {",
         "  /** Token selected by inherited props. */",
         "  token?: TokenName",
         "}",
       ].join("\n"),
-    );
-    writeFileSync(
-      publicFile,
-      [
+      "src/public.ts": [
         "import type { BaseProps } from './base'",
         "export interface PublicProps extends BaseProps {",
         "  label: string",
         "}",
       ].join("\n"),
-    );
+    });
 
-    const result = generateDocs({ filePath: publicFile, typeName: "PublicProps" });
+    const result = generateDocs({
+      filePath: join(root, "src", "public.ts"),
+      typeName: "PublicProps",
+    });
     const token = result.entries[0].properties.find((property) => property.name === "token");
 
     expect(token?.type).toMatchObject({
       kind: "reference",
       name: "TokenName",
-      target: {
-        name: "TokenName",
-        filePath: tokenFile.replace(/\\/g, "/"),
-      },
+      target: { name: "TokenName", filePath: normalize(join(root, "src", "tokens.ts")) },
     });
     expect(result.related?.map((entry) => entry.name)).toEqual(["TokenName"]);
   });
@@ -200,7 +154,6 @@ describe("generateDocs (file-based with resolution)", () => {
     });
 
     const entry = result.entries[0];
-    expect(entry.name).toBe("LinkProps");
     expect(entry.properties.map((property) => property.name)).toEqual([
       "href",
       "target",
@@ -210,29 +163,23 @@ describe("generateDocs (file-based with resolution)", () => {
       "tokens",
       "onSave",
     ]);
-
-    const relatedNames = new Set(result.related?.map((related) => related.name));
-    expect(relatedNames).toEqual(
+    expect(new Set(result.related?.map((related) => related.name))).toEqual(
       new Set(["ControlTone", "DesignTokens", "SaveHandler", "TokenScale"]),
     );
-
-    const tone = entry.properties.find((property) => property.name === "tone");
-    expect(tone?.type).toMatchObject({
+    expect(entry.properties.find((property) => property.name === "tone")?.type).toMatchObject({
       kind: "reference",
       name: "ControlTone",
       target: {
         name: "ControlTone",
-        filePath: resolve(representativeFixturesDir, "controls.ts").replace(/\\/g, "/"),
+        filePath: normalize(resolve(representativeFixturesDir, "controls.ts")),
       },
     });
-
-    const token = entry.properties.find((property) => property.name === "token");
-    expect(token?.type).toMatchObject({
+    expect(entry.properties.find((property) => property.name === "token")?.type).toMatchObject({
       kind: "reference",
       name: "PublicTokenScale",
       target: {
         name: "TokenScale",
-        filePath: resolve(representativeFixturesDir, "tokens.ts").replace(/\\/g, "/"),
+        filePath: normalize(resolve(representativeFixturesDir, "tokens.ts")),
       },
     });
 
@@ -244,295 +191,150 @@ describe("generateDocs (file-based with resolution)", () => {
       ["Computed", { kind: "literal", value: "3" }],
     ]);
 
-    const callbackEntry = result.related?.find((related) => related.name === "SaveHandler");
-    expect(callbackEntry?.type.kind).toBe("function");
-    if (callbackEntry?.type.kind === "function") {
-      expect(callbackEntry.type.parameters.map((parameter) => parameter.name)).toEqual([
-        "event",
-        "changes",
+    const callback = result.related?.find((related) => related.name === "SaveHandler")?.type;
+    expect(callback?.kind).toBe("function");
+    if (callback?.kind === "function") {
+      expect(
+        callback.parameters.map((parameter) => [
+          parameter.name,
+          parameter.rest,
+          parameter.type.kind,
+        ]),
+      ).toEqual([
+        ["event", false, "object"],
+        ["changes", true, "array"],
       ]);
-      expect(callbackEntry.type.parameters[0].type.kind).toBe("object");
-      expect(callbackEntry.type.parameters[1].rest).toBe(true);
-      expect(callbackEntry.type.parameters[1].type.kind).toBe("array");
     }
   });
 
-  it("resolves imports through tsconfig baseUrl", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-baseurl-"));
-    const sharedDir = resolve(root, "src", "shared");
-    mkdirSync(sharedDir, { recursive: true });
+  it.each([
+    ["baseUrl", { baseUrl: "." }, "src/shared/base"],
+    ["paths aliases", { baseUrl: ".", paths: { "@shared/*": ["src/shared/*"] } }, "@shared/base"],
+  ])("resolves imports through tsconfig %s", (_name, compilerOptions, specifier) => {
+    const root = writeProject({
+      "tsconfig.json": JSON.stringify({ compilerOptions }),
+      "src/shared/base.ts": "export interface BaseProps { id?: string }\n",
+      "src/button.ts": `import type { BaseProps } from '${specifier}'\nexport interface ButtonProps extends BaseProps { label: string }`,
+    });
 
-    const baseFile = resolve(sharedDir, "base.ts");
-    const buttonFile = resolve(root, "src", "button.ts");
-    writeFileSync(
-      resolve(root, "tsconfig.json"),
-      JSON.stringify({ compilerOptions: { baseUrl: "." } }),
-    );
-    writeFileSync(baseFile, "export interface BaseProps { id?: string }\n");
-    writeFileSync(
-      buttonFile,
-      [
-        "import type { BaseProps } from 'src/shared/base'",
-        "export interface ButtonProps extends BaseProps { label: string }",
-      ].join("\n"),
-    );
-
-    const result = generateDocs({ filePath: buttonFile, typeName: "ButtonProps" });
-    expect(result.entries[0].properties.map((p) => p.name)).toEqual(["id", "label"]);
+    expect(propertyNames(root)).toEqual(["id", "label"]);
   });
 
-  it("resolves imports through tsconfig paths aliases", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-paths-"));
-    const sharedDir = resolve(root, "src", "shared");
-    mkdirSync(sharedDir, { recursive: true });
+  it("accepts POSIX-style and Windows-style file paths", () => {
+    const root = writeProject({
+      "src/button.ts": "export interface ButtonProps { label: string }\n",
+    });
+    const posixPath = normalize(join(root, "src", "button.ts"));
+    const paths =
+      process.platform === "win32" ? [posixPath, posixPath.replace(/\//g, "\\")] : [posixPath];
 
-    const baseFile = resolve(sharedDir, "base.ts");
-    const buttonFile = resolve(root, "src", "button.ts");
-    writeFileSync(
-      resolve(root, "tsconfig.json"),
-      JSON.stringify({
-        compilerOptions: {
-          baseUrl: ".",
-          paths: {
-            "@shared/*": ["src/shared/*"],
-          },
-        },
-      }),
-    );
-    writeFileSync(baseFile, "export interface BaseProps { id?: string }\n");
-    writeFileSync(
-      buttonFile,
-      [
-        "import type { BaseProps } from '@shared/base'",
-        "export interface ButtonProps extends BaseProps { label: string }",
-      ].join("\n"),
-    );
-
-    const result = generateDocs({ filePath: buttonFile, typeName: "ButtonProps" });
-    expect(result.entries[0].properties.map((p) => p.name)).toEqual(["id", "label"]);
-  });
-
-  it("accepts POSIX-style and Windows-style file paths on Windows", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-path-formats-"));
-    const srcDir = resolve(root, "src");
-    mkdirSync(srcDir, { recursive: true });
-
-    const buttonFile = resolve(srcDir, "button.ts");
-    writeFileSync(buttonFile, "export interface ButtonProps { label: string }\n");
-
-    const posixPath = buttonFile.replace(/\\/g, "/");
-    expect(generateDocs({ filePath: posixPath, typeName: "ButtonProps" }).entries[0].name).toBe(
-      "ButtonProps",
-    );
-
-    if (process.platform === "win32") {
-      const windowsPath = posixPath.replace(/\//g, "\\");
-      expect(generateDocs({ filePath: windowsPath, typeName: "ButtonProps" }).entries[0].name).toBe(
+    for (const filePath of paths) {
+      expect(generateDocs({ filePath, typeName: "ButtonProps" }).entries[0].name).toBe(
         "ButtonProps",
       );
     }
   });
 
-  it("resolves explicit type re-exports from barrel files", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-barrel-"));
-    const srcDir = resolve(root, "src");
-    mkdirSync(srcDir, { recursive: true });
+  const BASE = "export interface BaseProps { id?: string }\n";
+  const DEFAULT_BASE = "export default interface BaseProps { id?: string }\n";
+  const PRIVATE_BASE = "interface PrivateProps { secret: string }\n";
+  const button = (importLine: string, parents: string): string =>
+    `${importLine}\nexport interface ButtonProps extends ${parents} { label: string }`;
 
-    const baseFile = resolve(srcDir, "base.ts");
-    const barrelFile = resolve(srcDir, "index.ts");
-    const buttonFile = resolve(srcDir, "button.ts");
-    writeFileSync(baseFile, "export interface BaseProps { id?: string }\n");
-    writeFileSync(barrelFile, "export type { BaseProps } from './base'\n");
-    writeFileSync(
-      buttonFile,
-      [
-        "import type { BaseProps } from './index'",
-        "export interface ButtonProps extends BaseProps { label: string }",
-      ].join("\n"),
-    );
+  it.each([
+    [
+      "explicit type re-exports",
+      { "src/base.ts": BASE, "src/index.ts": "export type { BaseProps } from './base'\n" },
+      button("import type { BaseProps } from './index'", "BaseProps"),
+      ["id", "label"],
+    ],
+    [
+      "default imports of default-exported declarations",
+      { "src/base.ts": DEFAULT_BASE },
+      button("import type BaseProps from './base'", "BaseProps"),
+      ["id", "label"],
+    ],
+    [
+      "aliased default re-exports",
+      {
+        "src/base.ts": DEFAULT_BASE,
+        "src/index.ts": "export { default as PublicBaseProps } from './base'\n",
+      },
+      button("import type { PublicBaseProps } from './index'", "PublicBaseProps"),
+      ["id", "label"],
+    ],
+    [
+      "default re-exports of named types",
+      { "src/base.ts": BASE, "src/index.ts": "export { BaseProps as default } from './base'\n" },
+      button("import type BaseProps from './index'", "BaseProps"),
+      ["id", "label"],
+    ],
+    [
+      "aliased type re-exports behind star re-exports",
+      {
+        "src/base.ts": BASE,
+        "src/nested.ts": "export type { BaseProps as PublicBaseProps } from './base'\n",
+        "src/index.ts": "export * from './nested'\n",
+      },
+      button("import type { PublicBaseProps } from './index'", "PublicBaseProps"),
+      ["id", "label"],
+    ],
+    [
+      "local export lists without private declarations",
+      {
+        "src/base.ts":
+          "interface BaseProps { id?: string }\ninterface PrivateProps { secret: string }\nexport { BaseProps }",
+      },
+      button("import type { BaseProps, PrivateProps } from './base'", "BaseProps, PrivateProps"),
+      ["id", "label"],
+    ],
+    [
+      "private declarations behind star re-exports",
+      { "src/base.ts": PRIVATE_BASE, "src/index.ts": "export * from './base'\n" },
+      button("import type { PrivateProps } from './index'", "PrivateProps"),
+      ["label"],
+    ],
+    [
+      "explicit re-exports of private declarations",
+      {
+        "src/base.ts": PRIVATE_BASE,
+        "src/index.ts": "export type { PrivateProps } from './base'\n",
+      },
+      button("import type { PrivateProps } from './index'", "PrivateProps"),
+      ["label"],
+    ],
+    [
+      "imports of declarations the target module does not export",
+      { "src/base.ts": PRIVATE_BASE },
+      button("import type { PrivateProps } from './base'", "PrivateProps"),
+      ["label"],
+    ],
+    [
+      "named imports of default-only declarations",
+      { "src/base.ts": "export default interface Props { id?: string }\n" },
+      button("import type { Props } from './base'", "Props"),
+      ["label"],
+    ],
+    [
+      "default imports through star re-exports",
+      {
+        "src/base.ts": "export default interface Props { id?: string }\n",
+        "src/barrel.ts": "export * from './base'\n",
+      },
+      button("import type Props from './barrel'", "Props"),
+      ["label"],
+    ],
+  ])("follows export visibility for %s", (_name, files, buttonSource, expected) => {
+    const root = writeProject({ ...files, "src/button.ts": buttonSource });
 
-    const result = generateDocs({ filePath: buttonFile, typeName: "ButtonProps" });
-    expect(result.entries[0].properties.map((p) => p.name)).toEqual(["id", "label"]);
-  });
-
-  it("resolves default type imports from default-exported declarations", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-default-import-"));
-    const srcDir = resolve(root, "src");
-    mkdirSync(srcDir, { recursive: true });
-
-    const baseFile = resolve(srcDir, "base.ts");
-    const buttonFile = resolve(srcDir, "button.ts");
-    writeFileSync(baseFile, "export default interface BaseProps { id?: string }\n");
-    writeFileSync(
-      buttonFile,
-      [
-        "import type BaseProps from './base'",
-        "export interface ButtonProps extends BaseProps { label: string }",
-      ].join("\n"),
-    );
-
-    const result = generateDocs({ filePath: buttonFile, typeName: "ButtonProps" });
-    expect(result.entries[0].properties.map((p) => p.name)).toEqual(["id", "label"]);
-  });
-
-  it("does not expose a default-only declaration through named or star exports", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-default-visibility-"));
-    const baseFile = resolve(root, "base.ts");
-    const barrelFile = resolve(root, "barrel.ts");
-    const consumerFile = resolve(root, "consumer.ts");
-    writeFileSync(baseFile, "export default interface Props { label: string }\n");
-    writeFileSync(barrelFile, "export * from './base'\n");
-    writeFileSync(consumerFile, "export interface Consumer {}\n");
-    const resolver = new TypeResolver(resolveConfig());
-    expect(
-      resolver.resolveImportedType({
-        specifier: "./base",
-        importedName: "Props",
-        fromFile: consumerFile,
-      }),
-    ).toBeUndefined();
-    expect(
-      resolver.resolveImportedType({
-        specifier: "./barrel",
-        importedName: "default",
-        fromFile: consumerFile,
-      }),
-    ).toBeUndefined();
-    expect(
-      resolver.resolveImportedType({
-        specifier: "./base",
-        importedName: "default",
-        fromFile: consumerFile,
-      })?.decl.id.name,
-    ).toBe("Props");
-  });
-
-  it("resolves aliased default type re-exports from barrel files", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-default-barrel-"));
-    const srcDir = resolve(root, "src");
-    mkdirSync(srcDir, { recursive: true });
-
-    const baseFile = resolve(srcDir, "base.ts");
-    const barrelFile = resolve(srcDir, "index.ts");
-    const buttonFile = resolve(srcDir, "button.ts");
-    writeFileSync(baseFile, "export default interface BaseProps { id?: string }\n");
-    writeFileSync(barrelFile, "export { default as PublicBaseProps } from './base'\n");
-    writeFileSync(
-      buttonFile,
-      [
-        "import type { PublicBaseProps } from './index'",
-        "export interface ButtonProps extends PublicBaseProps { label: string }",
-      ].join("\n"),
-    );
-
-    const result = generateDocs({ filePath: buttonFile, typeName: "ButtonProps" });
-    expect(result.entries[0].properties.map((p) => p.name)).toEqual(["id", "label"]);
-  });
-
-  it("resolves default imports from default re-exported named types", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-named-default-barrel-"));
-    const srcDir = resolve(root, "src");
-    mkdirSync(srcDir, { recursive: true });
-
-    const baseFile = resolve(srcDir, "base.ts");
-    const barrelFile = resolve(srcDir, "index.ts");
-    const buttonFile = resolve(srcDir, "button.ts");
-    writeFileSync(baseFile, "export interface BaseProps { id?: string }\n");
-    writeFileSync(barrelFile, "export { BaseProps as default } from './base'\n");
-    writeFileSync(
-      buttonFile,
-      [
-        "import type BaseProps from './index'",
-        "export interface ButtonProps extends BaseProps { label: string }",
-      ].join("\n"),
-    );
-
-    const result = generateDocs({ filePath: buttonFile, typeName: "ButtonProps" });
-    expect(result.entries[0].properties.map((p) => p.name)).toEqual(["id", "label"]);
-  });
-
-  it("resolves aliased and star type re-exports from barrel files", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-star-barrel-"));
-    const srcDir = resolve(root, "src");
-    mkdirSync(srcDir, { recursive: true });
-
-    const baseFile = resolve(srcDir, "base.ts");
-    const nestedFile = resolve(srcDir, "nested.ts");
-    const barrelFile = resolve(srcDir, "index.ts");
-    const buttonFile = resolve(srcDir, "button.ts");
-    writeFileSync(baseFile, "export interface BaseProps { id?: string }\n");
-    writeFileSync(nestedFile, "export type { BaseProps as PublicBaseProps } from './base'\n");
-    writeFileSync(barrelFile, "export * from './nested'\n");
-    writeFileSync(
-      buttonFile,
-      [
-        "import type { PublicBaseProps } from './index'",
-        "export interface ButtonProps extends PublicBaseProps { label: string }",
-      ].join("\n"),
-    );
-
-    const result = generateDocs({ filePath: buttonFile, typeName: "ButtonProps" });
-    expect(result.entries[0].properties.map((p) => p.name)).toEqual(["id", "label"]);
-  });
-
-  it("does not expose private declarations through star re-exports", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-private-star-barrel-"));
-    const srcDir = resolve(root, "src");
-    mkdirSync(srcDir, { recursive: true });
-
-    const baseFile = resolve(srcDir, "base.ts");
-    const barrelFile = resolve(srcDir, "index.ts");
-    const buttonFile = resolve(srcDir, "button.ts");
-    writeFileSync(baseFile, "interface PrivateProps { secret: string }\n");
-    writeFileSync(barrelFile, "export * from './base'\n");
-    writeFileSync(
-      buttonFile,
-      [
-        "import type { PrivateProps } from './index'",
-        "export interface ButtonProps extends PrivateProps { label: string }",
-      ].join("\n"),
-    );
-
-    const result = generateDocs({ filePath: buttonFile, typeName: "ButtonProps" });
-    expect(result.entries[0].properties.map((p) => p.name)).toEqual(["label"]);
-  });
-
-  it("does not resolve explicit re-exports of private declarations", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-private-explicit-barrel-"));
-    const srcDir = resolve(root, "src");
-    mkdirSync(srcDir, { recursive: true });
-
-    const baseFile = resolve(srcDir, "base.ts");
-    const barrelFile = resolve(srcDir, "index.ts");
-    const buttonFile = resolve(srcDir, "button.ts");
-    writeFileSync(baseFile, "interface PrivateProps { secret: string }\n");
-    writeFileSync(barrelFile, "export type { PrivateProps } from './base'\n");
-    writeFileSync(
-      buttonFile,
-      [
-        "import type { PrivateProps } from './index'",
-        "export interface ButtonProps extends PrivateProps { label: string }",
-      ].join("\n"),
-    );
-
-    const result = generateDocs({ filePath: buttonFile, typeName: "ButtonProps" });
-    expect(result.entries[0].properties.map((p) => p.name)).toEqual(["label"]);
+    expect(propertyNames(root)).toEqual(expected);
   });
 
   it("keeps same-named related declarations from different files", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-related-same-name-"));
-    const srcDir = resolve(root, "src");
-    mkdirSync(srcDir, { recursive: true });
-
-    const firstFile = resolve(srcDir, "first.ts");
-    const secondFile = resolve(srcDir, "second.ts");
-    const buttonFile = resolve(srcDir, "button.ts");
-
-    writeFileSync(firstFile, "export interface Options { first: string }\n");
-    writeFileSync(secondFile, "export interface Options { second: number }\n");
-    writeFileSync(
-      buttonFile,
-      [
+    const root = writeProject({
+      "src/first.ts": "export interface Options { first: string }\n",
+      "src/second.ts": "export interface Options { second: number }\n",
+      "src/button.ts": [
         "import type { Options as FirstOptions } from './first'",
         "import type { Options as SecondOptions } from './second'",
         "export interface ButtonProps {",
@@ -540,273 +342,91 @@ describe("generateDocs (file-based with resolution)", () => {
         "  second: SecondOptions",
         "}",
       ].join("\n"),
-    );
+    });
+    const firstFile = normalize(join(root, "src", "first.ts"));
+    const secondFile = normalize(join(root, "src", "second.ts"));
 
-    const result = generateDocs({ filePath: buttonFile, typeName: "ButtonProps" });
-    expect(
-      result.related?.map((entry) => [entry.name, entry.source.filePath.replace(/\\/g, "/")]),
-    ).toEqual([
-      ["Options", firstFile.replace(/\\/g, "/")],
-      ["Options", secondFile.replace(/\\/g, "/")],
+    const result = generateDocs({
+      filePath: join(root, "src", "button.ts"),
+      typeName: "ButtonProps",
+    });
+    expect(result.related?.map((entry) => [entry.name, normalize(entry.source.filePath)])).toEqual([
+      ["Options", firstFile],
+      ["Options", secondFile],
     ]);
     expect(result.entries[0].properties.map((prop) => prop.type)).toEqual([
-      {
-        kind: "reference",
-        name: "FirstOptions",
-        target: { name: "Options", filePath: firstFile.replace(/\\/g, "/") },
-      },
+      { kind: "reference", name: "FirstOptions", target: { name: "Options", filePath: firstFile } },
       {
         kind: "reference",
         name: "SecondOptions",
-        target: { name: "Options", filePath: secondFile.replace(/\\/g, "/") },
+        target: { name: "Options", filePath: secondFile },
       },
     ]);
   });
 
-  it("does not resolve imported declarations that are not exported by the target module", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-private-import-"));
-    const srcDir = resolve(root, "src");
-    mkdirSync(srcDir, { recursive: true });
+  it.each([
+    ["imports", "reference", ["label"], ["externalReference"]],
+    ["imports", "ignore", ["label"], ["ignored"]],
+    ["imports", "resolve", ["external", "label"], undefined],
+    ["re-exports", "reference", ["label"], ["externalReference"]],
+    ["re-exports", "ignore", ["label"], ["ignored"]],
+    ["re-exports", "resolve", ["external", "label"], undefined],
+  ] as const)("handles external %s with externalTypes %s", (via, externalTypes, names, reasons) => {
+    const specifier = via === "imports" ? "external-lib" : "./external";
+    const root = writeProject({
+      ...EXTERNAL_LIB,
+      "src/external.ts": "export type { ExternalProps } from 'external-lib'\n",
+      "src/button.ts": button(`import type { ExternalProps } from '${specifier}'`, "ExternalProps"),
+    });
+    const entry = generateDocs({
+      filePath: join(root, "src", "button.ts"),
+      typeName: "ButtonProps",
+      config: { externalTypes },
+    }).entries[0];
 
-    const baseFile = resolve(srcDir, "base.ts");
-    const buttonFile = resolve(srcDir, "button.ts");
-    writeFileSync(baseFile, "interface PrivateProps { secret: string }\n");
-    writeFileSync(
-      buttonFile,
-      [
-        "import type { PrivateProps } from './base'",
-        "export interface ButtonProps extends PrivateProps { label: string }",
-      ].join("\n"),
-    );
-
-    const result = generateDocs({ filePath: buttonFile, typeName: "ButtonProps" });
-    expect(result.entries[0].properties.map((prop) => prop.name)).toEqual(["label"]);
-  });
-
-  it("resolves local export lists without exposing private declarations", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-local-export-list-"));
-    const srcDir = resolve(root, "src");
-    mkdirSync(srcDir, { recursive: true });
-
-    const baseFile = resolve(srcDir, "base.ts");
-    const buttonFile = resolve(srcDir, "button.ts");
-    writeFileSync(
-      baseFile,
-      [
-        "interface BaseProps { id?: string }",
-        "interface PrivateProps { secret: string }",
-        "export { BaseProps }",
-      ].join("\n"),
-    );
-    writeFileSync(
-      buttonFile,
-      [
-        "import type { BaseProps, PrivateProps } from './base'",
-        "export interface ButtonProps extends BaseProps, PrivateProps { label: string }",
-      ].join("\n"),
-    );
-
-    const result = generateDocs({ filePath: buttonFile, typeName: "ButtonProps" });
-    expect(result.entries[0].properties.map((prop) => prop.name)).toEqual(["id", "label"]);
-  });
-
-  it("preserves external imports as references by default", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-external-reference-"));
-    const pkgDir = resolve(root, "node_modules", "external-lib");
-    mkdirSync(pkgDir, { recursive: true });
-
-    const buttonFile = resolve(root, "src", "button.ts");
-    mkdirSync(resolve(root, "src"), { recursive: true });
-    writeFileSync(resolve(pkgDir, "package.json"), JSON.stringify({ types: "index.d.ts" }));
-    writeFileSync(
-      resolve(pkgDir, "index.d.ts"),
-      "export interface ExternalProps { external: string }\n",
-    );
-    writeFileSync(
-      buttonFile,
-      [
-        "import type { ExternalProps } from 'external-lib'",
-        "export interface ButtonProps extends ExternalProps { label: string }",
-      ].join("\n"),
-    );
-
-    const result = generateDocs({ filePath: buttonFile, typeName: "ButtonProps" });
-    expect(result.entries[0].properties.map((p) => p.name)).toEqual(["label"]);
-    expect(result.entries[0].heritage).toEqual([
-      {
-        name: "ExternalProps",
-        reason: "externalReference",
-        source: {
-          filePath: buttonFile.replace(/\\/g, "/"),
-          line: 2,
-          column: 37,
-        },
+    expect(entry.properties.map((property) => property.name)).toEqual(names);
+    expect(entry.heritage?.map((heritage) => heritage.reason)).toEqual(reasons);
+    if (reasons) {
+      expect(entry.heritage?.[0]).toMatchObject({
+        source: { filePath: normalize(join(root, "src", "button.ts")), line: 2, column: 37 },
         target: {
           name: "ExternalProps",
-          filePath: resolve(pkgDir, "index.d.ts").replace(/\\/g, "/"),
+          filePath: normalize(join(root, "node_modules", "external-lib", "index.d.ts")),
         },
-      },
-    ]);
+      });
+    }
   });
 
-  it("ignores external expansion attempts when externalTypes is ignore", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-external-ignore-"));
-    const pkgDir = resolve(root, "node_modules", "external-lib");
-    mkdirSync(pkgDir, { recursive: true });
-
-    const buttonFile = resolve(root, "src", "button.ts");
-    mkdirSync(resolve(root, "src"), { recursive: true });
-    writeFileSync(resolve(pkgDir, "package.json"), JSON.stringify({ types: "index.d.ts" }));
-    writeFileSync(
-      resolve(pkgDir, "index.d.ts"),
-      "export interface ExternalProps { external: string }\n",
-    );
-    writeFileSync(
-      buttonFile,
-      [
-        "import type { ExternalProps } from 'external-lib'",
-        "export interface ButtonProps extends ExternalProps { label: string }",
-      ].join("\n"),
-    );
-
-    const result = generateDocs({
-      filePath: buttonFile,
-      typeName: "ButtonProps",
-      config: { externalTypes: "ignore" },
-    });
-    expect(result.entries[0].properties.map((p) => p.name)).toEqual(["label"]);
-    expect(result.entries[0].heritage?.[0]).toMatchObject({
-      name: "ExternalProps",
-      reason: "ignored",
-      target: {
-        name: "ExternalProps",
-        filePath: resolve(pkgDir, "index.d.ts").replace(/\\/g, "/"),
-      },
-    });
-  });
-
-  it("can resolve external imports when externalTypes is resolve", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-external-resolve-"));
-    const pkgDir = resolve(root, "node_modules", "external-lib");
-    mkdirSync(pkgDir, { recursive: true });
-
-    const buttonFile = resolve(root, "src", "button.ts");
-    mkdirSync(resolve(root, "src"), { recursive: true });
-    writeFileSync(resolve(pkgDir, "package.json"), JSON.stringify({ types: "index.d.ts" }));
-    writeFileSync(
-      resolve(pkgDir, "index.d.ts"),
-      "export interface ExternalProps { external: string }\n",
-    );
-    writeFileSync(
-      buttonFile,
-      [
-        "import type { ExternalProps } from 'external-lib'",
-        "export interface ButtonProps extends ExternalProps { label: string }",
-      ].join("\n"),
-    );
-
-    const result = generateDocs({
-      filePath: buttonFile,
-      typeName: "ButtonProps",
-      config: { externalTypes: "resolve" },
-    });
-    expect(result.entries[0].properties.map((p) => p.name)).toEqual(["external", "label"]);
-    expect(result.entries[0].heritage).toBeUndefined();
-  });
-
-  it("preserves unresolved heritage references instead of treating them as successful empties", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-unresolved-heritage-"));
-    const buttonFile = resolve(root, "button.ts");
-    mkdirSync(root, { recursive: true });
-    writeFileSync(
-      buttonFile,
+  it.each([
+    [
+      "unresolved",
+      "button.ts",
       "export interface ButtonProps extends MissingProps { label: string }\n",
-    );
+      { name: "MissingProps", reason: "unresolved", source: { line: 1, column: 37 } },
+    ],
+    [
+      "ignored qualified",
+      "link.tsx",
+      "export interface ButtonProps extends React.HTMLAttributes<HTMLAnchorElement> {\n  label: string\n}",
+      { name: "React.HTMLAttributes", reason: "ignored", source: { line: 1, column: 37 } },
+    ],
+  ])(
+    "preserves %s heritage references without expanding them",
+    (_name, fileName, source, heritage) => {
+      const root = writeProject({ [fileName]: source });
+      const filePath = join(root, fileName);
+      const entry = generateDocs({ filePath, typeName: "ButtonProps" }).entries[0];
 
-    const result = generateDocs({ filePath: buttonFile, typeName: "ButtonProps" });
-
-    expect(result.entries[0].properties.map((p) => p.name)).toEqual(["label"]);
-    expect(result.entries[0].heritage).toEqual([
-      {
-        name: "MissingProps",
-        reason: "unresolved",
-        source: {
-          filePath: buttonFile.replace(/\\/g, "/"),
-          line: 1,
-          column: 37,
-        },
-      },
-    ]);
-  });
-
-  it("preserves ignored qualified heritage references", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-qualified-heritage-"));
-    const linkFile = resolve(root, "link.tsx");
-    mkdirSync(root, { recursive: true });
-    writeFileSync(
-      linkFile,
-      [
-        "export interface LinkProps extends React.HTMLAttributes<HTMLAnchorElement> {",
-        "  label: string",
-        "}",
-      ].join("\n"),
-    );
-
-    const result = generateDocs({ filePath: linkFile, typeName: "LinkProps" });
-
-    expect(result.entries[0].properties.map((p) => p.name)).toEqual(["label"]);
-    expect(result.entries[0].heritage).toEqual([
-      {
-        name: "React.HTMLAttributes",
-        reason: "ignored",
-        source: {
-          filePath: linkFile.replace(/\\/g, "/"),
-          line: 1,
-          column: 35,
-        },
-      },
-    ]);
-  });
-
-  it("preserves external re-exports as references by default", () => {
-    const buttonFile = writeExternalBarrelFixture("oxc-docgen-external-barrel-reference-");
-
-    const result = generateDocs({ filePath: buttonFile, typeName: "ButtonProps" });
-    expect(result.entries[0].properties.map((p) => p.name)).toEqual(["label"]);
-  });
-
-  it("ignores external re-export expansion attempts when externalTypes is ignore", () => {
-    const buttonFile = writeExternalBarrelFixture("oxc-docgen-external-barrel-ignore-");
-
-    const result = generateDocs({
-      filePath: buttonFile,
-      typeName: "ButtonProps",
-      config: { externalTypes: "ignore" },
-    });
-    expect(result.entries[0].properties.map((p) => p.name)).toEqual(["label"]);
-  });
-
-  it("can resolve external re-exports when externalTypes is resolve", () => {
-    const buttonFile = writeExternalBarrelFixture("oxc-docgen-external-barrel-resolve-");
-
-    const result = generateDocs({
-      filePath: buttonFile,
-      typeName: "ButtonProps",
-      config: { externalTypes: "resolve" },
-    });
-    expect(result.entries[0].properties.map((p) => p.name)).toEqual(["external", "label"]);
-  });
+      expect(entry.properties.map((property) => property.name)).toEqual(["label"]);
+      expect(entry.heritage).toEqual([
+        { ...heritage, source: { ...heritage.source, filePath: normalize(filePath) } },
+      ]);
+    },
+  );
 
   it("resolves cross-file named aliases that wrap supported utility types", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-utility-alias-"));
-    const srcDir = resolve(root, "src");
-    mkdirSync(srcDir, { recursive: true });
-
-    const baseFile = resolve(srcDir, "base.ts");
-    const buttonFile = resolve(srcDir, "button.ts");
-    writeFileSync(
-      baseFile,
-      [
+    const root = writeProject({
+      "src/base.ts": [
         "export interface BaseButtonProps {",
         "  /** Visible label. */",
         "  label?: string",
@@ -814,41 +434,24 @@ describe("generateDocs (file-based with resolution)", () => {
         "  disabled?: boolean",
         "}",
       ].join("\n"),
-    );
-    writeFileSync(
-      buttonFile,
-      [
-        "import type { BaseButtonProps } from './base'",
-        "export type ButtonProps = Required<BaseButtonProps>",
-      ].join("\n"),
-    );
-
-    const result = generateDocs({
-      filePath: buttonFile,
-      typeName: "ButtonProps",
+      "src/button.ts":
+        "import type { BaseButtonProps } from './base'\nexport type ButtonProps = Required<BaseButtonProps>",
     });
 
-    expect(result.entries[0].properties.map((property) => property.name)).toEqual([
-      "label",
-      "disabled",
+    const properties = generateDocs({
+      filePath: join(root, "src", "button.ts"),
+      typeName: "ButtonProps",
+    }).entries[0].properties;
+    expect(properties.map((property) => [property.name, property.optional])).toEqual([
+      ["label", false],
+      ["disabled", false],
     ]);
-    expect(result.entries[0].properties.map((property) => property.optional)).toEqual([
-      false,
-      false,
-    ]);
-    expect(result.entries[0].properties[0].source.filePath).toBe(baseFile.replace(/\\/g, "/"));
+    expect(properties[0].source.filePath).toBe(normalize(join(root, "src", "base.ts")));
   });
 
   it("resolves object-like union aliases with cross-file object members", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-barrel-union-"));
-    const srcDir = resolve(root, "src");
-    mkdirSync(srcDir, { recursive: true });
-
-    const sharedFile = resolve(srcDir, "shared.ts");
-    const componentFile = resolve(srcDir, "component.ts");
-    writeFileSync(
-      sharedFile,
-      [
+    const root = writeProject({
+      "src/shared.ts": [
         "import type { CSSProperties } from 'react'",
         "export type DOMProps = {",
         "  /** HTML style attribute. */",
@@ -857,10 +460,7 @@ describe("generateDocs (file-based with resolution)", () => {
         "  className?: string",
         "}",
       ].join("\n"),
-    );
-    writeFileSync(
-      componentFile,
-      [
+      "src/component.ts": [
         "import type { PropsWithChildren } from 'react'",
         "import type { DOMProps } from './shared'",
         "type DisplayVariant = 'primary' | 'secondary'",
@@ -890,50 +490,21 @@ describe("generateDocs (file-based with resolution)", () => {
         "}",
         "export type UnionComponentProps = SingleValueProps | MultipleValueProps",
       ].join("\n"),
-    );
-
-    const result = generateDocs({
-      filePath: componentFile,
-      typeName: "UnionComponentProps",
     });
+    const componentFile = join(root, "src", "component.ts");
 
-    const entry = result.entries[0];
-    const propertyNames = entry.properties.map((property) => property.name);
-    expect(new Set(propertyNames)).toEqual(
+    const entry = generateDocs({ filePath: componentFile, typeName: "UnionComponentProps" })
+      .entries[0];
+    const names = entry.properties.map((property) => property.name);
+    expect(new Set(names)).toEqual(
       new Set(["className", "style", "variant", "multiple", "value", "defaultValue", "onChange"]),
     );
-    expect(propertyNames).not.toContain("children");
-    expect(propertyNames).not.toContain("__unresolved");
+    expect(names).not.toContain("children");
+    expect(names).not.toContain("__unresolved");
     expect(entry.type.kind).toBe("union");
     expect(entry.properties.find((property) => property.name === "multiple")?.defaultValue).toBe(
       "false",
     );
-    expect(entry.source.filePath.replace(/\\/g, "/")).toBe(componentFile.replace(/\\/g, "/"));
+    expect(normalize(entry.source.filePath)).toBe(normalize(componentFile));
   });
 });
-
-function writeExternalBarrelFixture(prefix: string): string {
-  const root = mkdtempSync(resolve(tmpdir(), prefix));
-  const pkgDir = resolve(root, "node_modules", "external-lib");
-  const srcDir = resolve(root, "src");
-  mkdirSync(pkgDir, { recursive: true });
-  mkdirSync(srcDir, { recursive: true });
-
-  const barrelFile = resolve(srcDir, "external.ts");
-  const buttonFile = resolve(srcDir, "button.ts");
-  writeFileSync(resolve(pkgDir, "package.json"), JSON.stringify({ types: "index.d.ts" }));
-  writeFileSync(
-    resolve(pkgDir, "index.d.ts"),
-    "export interface ExternalProps { external: string }\n",
-  );
-  writeFileSync(barrelFile, "export type { ExternalProps } from 'external-lib'\n");
-  writeFileSync(
-    buttonFile,
-    [
-      "import type { ExternalProps } from './external'",
-      "export interface ButtonProps extends ExternalProps { label: string }",
-    ].join("\n"),
-  );
-
-  return buttonFile;
-}

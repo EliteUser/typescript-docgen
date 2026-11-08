@@ -1,4 +1,4 @@
-export type DocSchemaDependencyRecordKind =
+type DocSchemaDependencyRecordKind =
   | "schemaOwner"
   | "entrySource"
   | "relatedEntrySource"

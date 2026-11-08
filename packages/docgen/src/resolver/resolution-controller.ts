@@ -7,7 +7,7 @@ import type { TypeResolver } from "./resolver";
 
 import { buildStaticDocEntry } from "../builders/entry-builder";
 import { buildSemanticDocEntry } from "../semantic/semantic-property-resolver";
-export type ResolutionRequest = {
+type ResolutionRequest = {
   parsed: ParsedSource;
   typeName: string;
   filePath: string;
@@ -29,17 +29,16 @@ export type ResolutionResult = {
    */
   fallbackReason: ResolutionFallbackReason;
   /**
-   * Resolver and semantic setup diagnostics visible when this outcome was produced.
+   * Static extraction diagnostics for the selected outcome.
    */
   diagnostics: ResolverDiagnostic[];
 };
-type ResolveDocEntryOptions = {
+
+export const resolveDocEntry = (options: {
   request: ResolutionRequest;
   config: DocgenConfig;
   resolver: TypeResolver;
-};
-
-export const resolveDocEntry = (options: ResolveDocEntryOptions): ResolutionResult => {
+}): ResolutionResult => {
   const { request, config, resolver } = options;
   const staticResult = buildStaticDocEntry({
     parsed: request.parsed,
@@ -60,7 +59,7 @@ export const resolveDocEntry = (options: ResolveDocEntryOptions): ResolutionResu
         status: staticResult.status,
         hasEntry: Boolean(staticResult.entry),
       }),
-      diagnostics: [...resolver.getDiagnostics(), ...staticResult.diagnostics],
+      diagnostics: staticResult.diagnostics,
     };
   }
 
@@ -76,24 +75,21 @@ export const resolveDocEntry = (options: ResolveDocEntryOptions): ResolutionResu
     return {
       entry: staticResult.entry,
       fallbackReason: "semanticFallbackUnavailable",
-      diagnostics: [...resolver.getDiagnostics(), ...staticResult.diagnostics],
+      diagnostics: staticResult.diagnostics,
     };
   }
 
   return {
     entry: semanticEntry,
     fallbackReason: "semanticFallbackSucceeded",
-    diagnostics: resolver.getDiagnostics(),
+    diagnostics: [],
   };
 };
-type GetStaticFallbackReasonOptions = {
+const getStaticFallbackReason = (options: {
   analysis: DocgenConfig["analysis"];
   status: StaticResolutionStatus;
   hasEntry: boolean;
-};
-const getStaticFallbackReason = (
-  options: GetStaticFallbackReasonOptions,
-): ResolutionFallbackReason => {
+}): ResolutionFallbackReason => {
   const { analysis, status, hasEntry } = options;
   if (analysis === "static" && status === "semanticFallbackRequired") {
     return "staticAnalysis";

@@ -91,7 +91,7 @@ const registry = getDocs([
     path: "./Button",
     symbol: "ButtonProps",
   },
-] as const);
+]);
 ```
 
 Inline type expressions are intentionally unsupported. Name the type first, then
@@ -112,8 +112,9 @@ docgenPlugin({
 ```
 
 Vue projects usually do not need a Vue-specific preset when documenting explicit
-project-owned prop types. If React ignore names are not relevant to your codebase,
-set `presets: ["typescript", "dom"]` to opt out of the default React preset.
+project-owned prop types: preset names only apply to unresolved or installed types,
+so project types named like React or DOM types are still documented. Set
+`presets: ["typescript", "dom"]` to opt out of the default React preset entirely.
 
 - `buildMode` controls startup indexing and eager schema generation:
   `indexOnly`, `eagerPublic`, or `eagerAll`.

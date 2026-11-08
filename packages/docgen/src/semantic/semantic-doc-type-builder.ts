@@ -9,6 +9,7 @@ import {
   createIntersectionDocType,
   createLiteralDocType,
   createPrimitiveDocType,
+  createScalarDocType,
   createReferenceDocType,
   createTupleDocType,
   createUnionDocType,
@@ -35,44 +36,10 @@ export type SemanticResolverContext = {
   config: DocgenConfig;
 };
 
-type BuildSemanticDocTypeOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
+export const isSemanticObjectLikeType = (options: {
   context: SemanticResolverContext;
-  /**
-   * TypeScript type instance to map into DocType.
-   */
   type: TypeScript.Type;
-  /**
-   * Current recursion depth for bounded type conversion.
-   */
-  depth: number;
-};
-
-type GetSemanticTypeArgumentsOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticResolverContext;
-  /**
-   * Candidate type that may carry reference arguments.
-   */
-  type: TypeScript.Type;
-};
-
-type IsSemanticObjectLikeTypeOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticResolverContext;
-  /**
-   * TypeScript type to check before property-table fallback.
-   */
-  type: TypeScript.Type;
-};
-
-export const isSemanticObjectLikeType = (options: IsSemanticObjectLikeTypeOptions): boolean => {
+}): boolean => {
   const { context, type } = options;
 
   if (type.flags & context.ts.TypeFlags.Object || type.flags & context.ts.TypeFlags.NonPrimitive) {
@@ -90,51 +57,30 @@ export const isSemanticObjectLikeType = (options: IsSemanticObjectLikeTypeOption
   return false;
 };
 
-export const buildSemanticDocType = (options: BuildSemanticDocTypeOptions): DocType => {
+export const buildSemanticDocType = (options: {
+  context: SemanticResolverContext;
+  type: TypeScript.Type;
+  depth: number;
+}): DocType => {
   const { context, type, depth } = options;
 
-  if (type.flags & context.ts.TypeFlags.String) {
-    return createPrimitiveDocType("string");
-  }
-
-  if (type.flags & context.ts.TypeFlags.Number) {
-    return createPrimitiveDocType("number");
-  }
-
-  if (type.flags & context.ts.TypeFlags.Boolean) {
-    return createPrimitiveDocType("boolean");
-  }
-
-  if (type.flags & context.ts.TypeFlags.BigInt) {
-    return createPrimitiveDocType("bigint");
-  }
-
-  if (type.flags & context.ts.TypeFlags.ESSymbol) {
-    return createPrimitiveDocType("symbol");
-  }
-
-  if (type.flags & context.ts.TypeFlags.Any) {
-    return createIntrinsicDocType("any");
-  }
-
-  if (type.flags & context.ts.TypeFlags.Unknown) {
-    return createIntrinsicDocType("unknown");
-  }
-
-  if (type.flags & context.ts.TypeFlags.Never) {
-    return createIntrinsicDocType("never");
-  }
-
-  if (type.flags & context.ts.TypeFlags.Void) {
-    return createIntrinsicDocType("void");
-  }
-
-  if (type.flags & context.ts.TypeFlags.Null) {
-    return createIntrinsicDocType("null");
-  }
-
-  if (type.flags & context.ts.TypeFlags.Undefined) {
-    return createIntrinsicDocType("undefined");
+  const flags = context.ts.TypeFlags;
+  const scalars: [TypeScript.TypeFlags, string][] = [
+    [flags.String, "string"],
+    [flags.Number, "number"],
+    [flags.Boolean, "boolean"],
+    [flags.BigInt, "bigint"],
+    [flags.ESSymbol, "symbol"],
+    [flags.Any, "any"],
+    [flags.Unknown, "unknown"],
+    [flags.Never, "never"],
+    [flags.Void, "void"],
+    [flags.Null, "null"],
+    [flags.Undefined, "undefined"],
+  ];
+  const scalarName = scalars.find(([flag]) => type.flags & flag)?.[1];
+  if (scalarName) {
+    return createScalarDocType(scalarName);
   }
 
   if (type.isStringLiteral()) {
@@ -239,11 +185,7 @@ export const buildSemanticDocType = (options: BuildSemanticDocTypeOptions): DocT
   );
 
   if (name && name !== "__type") {
-    if (typeArguments.length > 0) {
-      return createReferenceDocType({ name, typeArguments });
-    }
-
-    return createReferenceDocType({ name });
+    return createReferenceDocType({ name, typeArguments });
   }
 
   const properties = context.checker.getPropertiesOfType(type);
@@ -258,8 +200,6 @@ export const buildSemanticDocType = (options: BuildSemanticDocTypeOptions): DocT
     if (objectProperties) {
       return { kind: "object", properties: objectProperties };
     }
-
-    return createUnresolvedDocType(context.checker.typeToString(type));
   }
 
   return createUnresolvedDocType(context.checker.typeToString(type));
@@ -277,9 +217,10 @@ const isBooleanLiteralUnion = (ts: typeof TypeScript, type: TypeScript.Type): bo
   );
 };
 
-const getSemanticTypeArguments = (
-  options: GetSemanticTypeArgumentsOptions,
-): readonly TypeScript.Type[] => {
+const getSemanticTypeArguments = (options: {
+  context: SemanticResolverContext;
+  type: TypeScript.Type;
+}): readonly TypeScript.Type[] => {
   const { context, type } = options;
 
   if (!(type.flags & context.ts.TypeFlags.Object)) {

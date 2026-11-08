@@ -12,8 +12,8 @@ HMR behavior.
 - initialize project scanning in `buildStart`;
 - route `transform()` to module or Vue SFC transforms;
 - emit dev warnings or build errors for resolver diagnostics;
-- load virtual schema modules;
-- invalidate consumers and virtual modules during HMR.
+- load virtual schema modules and register each as a consumer of its type;
+- invalidate consumers during HMR.
 
 `packages/vite-plugin/src/transform/transform.ts` is syntax-only. One OXC module
 scan records imported type names, scope-checked `getDocs` calls, generic type
@@ -22,7 +22,7 @@ bindings, and import usage for cleanup. It ignores shadowed locals and accepts:
 ```ts
 getDocs<MyType>();
 getDocs({ path: "./types", symbol: "MyType" });
-getDocs([{ id: "my-type", path: "./types", symbol: "MyType" }] as const);
+getDocs([{ id: "my-type", path: "./types", symbol: "MyType" }]);
 ```
 
 `packages/vite-plugin/src/transform/vue-sfc-transform.ts` uses Vue's official
@@ -57,12 +57,20 @@ can recover; build mode fails.
 
 `DocgenProject` owns adapter-neutral dependency records, source/configuration
 invalidation, and schema rebuild closure. `packages/vite-plugin/src/graph`
-stores only consumer relationships needed for Vite module invalidation.
+stores only consumer relationships needed for Vite module invalidation. A
+resolved virtual schema id becomes a type consumer when Vite loads it, so no
+separate virtual-module map exists; an id whose `getDocs()` call was removed
+stays registered until it is loaded again, which at most invalidates it once
+more.
 For missing relative targets, core supplies exact extension and directory-index
 candidates through a separate adapter-facing query, leaving resolved dependency
 paths unchanged. Vite watches their nearest existing parent directories and connects only those
-candidate paths to consumers. The plugin handles Vite 8 creation events through
-`hotUpdate` and Vite 7 updates through `handleHotUpdate`.
+candidate paths to consumers. The plugin handles Vite 7 and 8 file events through
+`hotUpdate` only: Vite skips `handleHotUpdate` for plugins that define `hotUpdate`.
+One file event reaches `hotUpdate` once per environment, so the plugin refreshes
+core once per file and timestamp. Virtual schema modules are always addressed as
+`virtual:oxc-ts-docgen/schema?config=…&source=…&type=…`; the format lives in
+`transform-writer.ts`.
 
 ## Core Flow
 
@@ -88,7 +96,16 @@ Generation steps:
 
 Dependency records are not reconstructed by resolving the completed schema a
 second time. Structural facts are recorded when an entry is completed, and
-resolver traces are captured while references are annotated.
+resolver traces are captured while references are annotated. The build also runs
+inside `TypeResolver.collect()`, which records every source file the resolver
+read or attempted, including transitive heritage parents that contribute no
+output properties, and the diagnostics those reads produced.
+
+Build diagnostics are scoped to the build: a result carries resolver setup
+diagnostics (`tsconfig-*`, `resolver-setup-failed`), diagnostics of files and
+module resolutions that build touched, and its static-extraction diagnostics.
+`DocgenProject.getDiagnostics()` reports the resolver's current state, so a
+repaired file no longer reports its old parse failure.
 
 `packages/docgen/src/project/docgen-project.ts` is the official adapter facade.
 It hides `ProjectTypeIndex`, `ProjectSchemaCache`, `TypeResolver`, diagnostics,
@@ -108,7 +125,9 @@ The resolver stack is deterministic and bounded:
 - tsconfig `baseUrl` and wildcard `paths` through `oxc-resolver`;
 - explicit, aliased, and star type re-exports through common barrels;
 - exported-symbol visibility for imported targets and re-export traversal;
-- cross-file `extends`;
+- cross-file `extends`, with inherited properties deduplicated first-wins and
+  overridden by own properties;
+- interface declaration merging across repeated declarations in one file;
 - bounded generic substitution for local object-property extraction.
 
 Private declarations must not be compiled through imported, object, batch,
@@ -138,7 +157,15 @@ Fallback is used for property sets that syntax cannot safely compute:
 - source-aware related types and in-memory `generateDocsFromSource()` paths.
 
 Fallback returns normalized intermediate property/type data. Final
-`DocSchema` generation remains in the shared schema layer.
+`DocSchema` generation remains in the shared schema layer. A fallback target
+that is not object-like, such as `ReturnType<typeof f>` resolving to `string`,
+`keyof Props`, or `Props["size"]`, succeeds with no properties and the checker
+type as `entry.type`.
+
+Preset display aliases (`React.ReactNode` → `ReactNode`) are applied once, in
+the shared reference-annotation pass, so static and semantic entries render the
+same reference. Preset ignore names apply only to unresolved or external
+declarations; user `ignoreTypes` match by name.
 
 ## Output Rules
 

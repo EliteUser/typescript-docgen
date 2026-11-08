@@ -5,72 +5,32 @@ import type { TypeResolver } from "../resolver/resolver";
 import type { DocEntry, DocProperty, DocType } from "../schema/doc-schema";
 import type { SemanticResolverContext } from "./semantic-doc-type-builder";
 
-import { createUnionDocType } from "../model/doc-type-factory";
-import { mergeUnionDocProperty } from "../model/property-merge";
+import { createUnionDocType, uniqueDocTypesBy } from "../model/doc-type-factory";
+import { flattenUnion, mergeUnionProperties, unionOrFallback } from "../model/doc-type-utils";
 import { isIgnoredTypeName } from "../resolver/ignored-types";
 import { normalizePath } from "../utils/path-utils";
 import { filterEntryProperties } from "../utils/prop-filter";
-import { isSemanticObjectLikeType } from "./semantic-doc-type-builder";
-import { buildSemanticProperty } from "./semantic-property-builder";
-import { shouldKeepSemanticProperty } from "./semantic-property-policy";
+import { buildSemanticDocType, isSemanticObjectLikeType } from "./semantic-doc-type-builder";
+import { buildSemanticProperty, shouldKeepSemanticProperty } from "./semantic-property-builder";
+import { isProjectSemanticDeclaration } from "./semantic-source";
 
 type TargetDeclaration =
   | TypeScript.InterfaceDeclaration
   | TypeScript.TypeAliasDeclaration
   | TypeScript.EnumDeclaration;
-
-type FindTargetDeclarationOptions = {
-  /**
-   * TypeScript namespace used for declaration narrowing.
-   */
-  ts: typeof TypeScript;
-  /**
-   * Source file containing top-level candidate declarations.
-   */
-  sourceFile: TypeScript.SourceFile;
-  /**
-   * Requested exported type name to resolve.
-   */
-  typeName: string;
-};
-
-type GetDeclarationTypeOptions = {
-  /**
-   * TypeScript namespace for declaration kind checks.
-   */
-  ts: typeof TypeScript;
-  /**
-   * Checker used to read declaration-backed types.
-   */
-  checker: TypeScript.TypeChecker;
-  /**
-   * Resolved declaration target for semantic conversion.
-   */
-  declaration: TargetDeclaration;
-};
 type BuildSemanticPropertiesOptions = {
-  /**
-   * Semantic resolver context for TypeScript symbol conversion.
-   */
   context: SemanticResolverContext;
-  /**
-   * TypeScript type whose properties should be converted.
-   */
   type: TypeScript.Type;
 };
 
-type BuildSemanticDocEntryOptions = {
+export const buildSemanticDocEntry = (options: {
   config: DocgenConfig;
   resolver: TypeResolver;
   filePath: string;
   typeName: string;
   sourceText?: string;
   staticEntry: DocEntry;
-};
-
-export const buildSemanticDocEntry = (
-  options: BuildSemanticDocEntryOptions,
-): DocEntry | undefined => {
+}): DocEntry | undefined => {
   const { config, resolver, filePath, typeName, sourceText, staticEntry } = options;
   if (sourceText !== undefined) {
     resolver.updateSemanticFile(filePath, sourceText);
@@ -84,7 +44,8 @@ export const buildSemanticDocEntry = (
     return undefined;
   }
 
-  const sourceFile = program.getSourceFile(normalizePath(filePath));
+  const rootFile = normalizePath(filePath);
+  const sourceFile = program.getSourceFile(rootFile);
 
   if (!sourceFile) {
     return undefined;
@@ -110,20 +71,24 @@ export const buildSemanticDocEntry = (
   const context: SemanticResolverContext = {
     ts,
     checker,
-    rootFile: normalizePath(filePath),
+    rootFile,
     config,
   };
 
   if (!isSemanticObjectLikeType({ context, type })) {
-    return undefined;
+    // Static properties mean the checker lost an object shape (for example through an
+    // unresolved package type), so the static entry stays authoritative.
+    if (staticEntry.properties.length > 0) {
+      return undefined;
+    }
+    return {
+      ...staticEntry,
+      type: buildSemanticDocType({ context, type, depth: 0 }),
+    };
   }
 
-  const rootFile = normalizePath(filePath);
   const filteredSemanticProperties = buildSemanticProperties({ context, type }).filter((prop) =>
-    shouldKeepSemanticProperty({
-      prop,
-      config,
-    }),
+    shouldKeepSemanticProperty(prop, config),
   );
   const filteredProperties =
     staticEntry.type.kind === "union" && staticEntry.properties.length > 0
@@ -147,17 +112,6 @@ export const buildSemanticDocEntry = (
   });
 };
 
-type MergeStaticAndSemanticUnionPropertiesOptions = {
-  /**
-   * Canonical properties produced by the static union resolver.
-   */
-  staticProperties: DocProperty[];
-  /**
-   * Semantic properties collected per union constituent.
-   */
-  semanticProperties: DocProperty[];
-};
-
 const buildSemanticProperties = (options: BuildSemanticPropertiesOptions): DocProperty[] => {
   const { context, type } = options;
   if (!type.isUnion()) {
@@ -166,7 +120,11 @@ const buildSemanticProperties = (options: BuildSemanticPropertiesOptions): DocPr
 
   const properties: DocProperty[] = [];
   for (const member of type.types) {
-    mergeUnionProperties(properties, buildSemanticPropertiesForType({ context, type: member }));
+    mergeUnionProperties(
+      properties,
+      buildSemanticPropertiesForType({ context, type: member }),
+      normalizeUnionPropertyType,
+    );
   }
 
   return properties;
@@ -192,7 +150,13 @@ const isIgnoredSemanticPropertyContainer = (options: {
   const { context, symbol } = options;
   const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
   const containerName = declaration ? findContainingTypeName({ context, declaration }) : undefined;
-  return containerName ? isIgnoredTypeName({ config: context.config, name: containerName }) : false;
+  return containerName
+    ? isIgnoredTypeName({
+        config: context.config,
+        name: containerName,
+        isProjectType: () => isProjectSemanticDeclaration(declaration),
+      })
+    : false;
 };
 
 const findContainingTypeName = (options: {
@@ -215,9 +179,10 @@ const findContainingTypeName = (options: {
   return undefined;
 };
 
-const mergeStaticAndSemanticUnionProperties = (
-  options: MergeStaticAndSemanticUnionPropertiesOptions,
-): DocProperty[] => {
+const mergeStaticAndSemanticUnionProperties = (options: {
+  staticProperties: DocProperty[];
+  semanticProperties: DocProperty[];
+}): DocProperty[] => {
   const { staticProperties, semanticProperties } = options;
   const semanticPropertiesByName = new Map(
     semanticProperties.map((property) => [property.name, property]),
@@ -250,63 +215,28 @@ const normalizeUnionPropertyType = (property: DocProperty): DocProperty => {
   };
 };
 
-const normalizeMergedUnionDocType = (type: DocType, optional = false): DocType => {
+const normalizeMergedUnionDocType = (type: DocType, optional: boolean): DocType => {
   if (type.kind !== "union") {
     return type;
   }
 
-  const membersWithoutBottomTypes = type.members.filter((member) => {
-    if (isNeverDocType(member)) {
-      return false;
-    }
-    if (optional && isUndefinedDocType(member)) {
-      return false;
-    }
-    return true;
-  });
-  const hasNonNarrowingUtilityMember = membersWithoutBottomTypes.some((member) => {
-    return !isNarrowingUtilityReference(member);
-  });
-  const members = hasNonNarrowingUtilityMember
-    ? membersWithoutBottomTypes.filter((member) => !isNarrowingUtilityReference(member))
-    : membersWithoutBottomTypes;
-  const uniqueMembers = uniqueStructuralDocTypes(members);
-  if (uniqueMembers.length === 0) {
-    return type;
-  }
-
-  const uniqueUnion = createUnionDocType(uniqueMembers);
-  if (uniqueUnion.kind === "union" && uniqueUnion.members.length === 1) {
-    return uniqueUnion.members[0];
-  }
-
-  return uniqueUnion;
-};
-
-const isNeverDocType = (type: DocType): boolean => {
-  return type.kind === "intrinsic" && type.name === "never";
-};
-
-const isUndefinedDocType = (type: DocType): boolean => {
-  return type.kind === "intrinsic" && type.name === "undefined";
+  const kept = type.members.filter(
+    (member) =>
+      !(
+        member.kind === "intrinsic" &&
+        (member.name === "never" || (optional && member.name === "undefined"))
+      ),
+  );
+  const withoutNarrowing = kept.filter((member) => !isNarrowingUtilityReference(member));
+  const members = uniqueDocTypesBy(
+    withoutNarrowing.length > 0 ? withoutNarrowing : kept,
+    structuralDocTypeFingerprint,
+  );
+  return unionOrFallback(flattenUnion(createUnionDocType(members)), type);
 };
 
 const isNarrowingUtilityReference = (type: DocType): boolean => {
   return type.kind === "reference" && (type.name === "Extract" || type.name === "Exclude");
-};
-
-const uniqueStructuralDocTypes = (types: DocType[]): DocType[] => {
-  const unique: DocType[] = [];
-  const seen = new Set<string>();
-  for (const type of types) {
-    const fingerprint = structuralDocTypeFingerprint(type);
-    if (seen.has(fingerprint)) {
-      continue;
-    }
-    seen.add(fingerprint);
-    unique.push(type);
-  }
-  return unique;
 };
 
 const structuralDocTypeFingerprint = (type: DocType): string => {
@@ -324,23 +254,11 @@ const structuralDocTypeFingerprint = (type: DocType): string => {
   });
 };
 
-const mergeUnionProperties = (target: DocProperty[], additions: DocProperty[]): void => {
-  for (const prop of additions) {
-    const existingIndex = target.findIndex((candidate) => candidate.name === prop.name);
-    if (existingIndex === -1) {
-      target.push(prop);
-      continue;
-    }
-
-    target[existingIndex] = normalizeUnionPropertyType(
-      mergeUnionDocProperty(target[existingIndex], prop),
-    );
-  }
-};
-
-const findTargetDeclaration = (
-  options: FindTargetDeclarationOptions,
-): TargetDeclaration | undefined => {
+const findTargetDeclaration = (options: {
+  ts: typeof TypeScript;
+  sourceFile: TypeScript.SourceFile;
+  typeName: string;
+}): TargetDeclaration | undefined => {
   const { ts, sourceFile, typeName } = options;
 
   for (const statement of sourceFile.statements) {
@@ -357,7 +275,11 @@ const findTargetDeclaration = (
   return undefined;
 };
 
-const getDeclarationType = (options: GetDeclarationTypeOptions): TypeScript.Type | undefined => {
+const getDeclarationType = (options: {
+  ts: typeof TypeScript;
+  checker: TypeScript.TypeChecker;
+  declaration: TargetDeclaration;
+}): TypeScript.Type | undefined => {
   const { ts, checker, declaration } = options;
 
   if (ts.isTypeAliasDeclaration(declaration)) {

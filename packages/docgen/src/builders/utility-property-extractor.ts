@@ -1,266 +1,62 @@
 import type { TSLiteral, TSType } from "oxc-parser";
 
-import type { DocgenConfig } from "../public/config";
-import type { GenericDocPolicy } from "../resolver/generic-doc-policy";
-import type { ParsedSource } from "../resolver/parser";
-import type { TypeResolver } from "../resolver/resolver";
 import type { DocProperty } from "../schema/doc-schema";
-import type { StaticExtractionState } from "./property-extraction-diagnostics";
+import type { ExtractionContext } from "./property-extractor";
 
 import { offsetToLocation } from "../utils/source-location";
-import { recordBoundedExtractionDiagnostic } from "./property-extraction-diagnostics";
-import { isUnsupportedKnownUtilityType, MAX_EXTENDS_DEPTH } from "./property-extraction-policy";
-import { hasUnresolvedExtraction } from "./property-extraction-result";
-import { buildUnresolvedExtractionProperty } from "./static-property-builder";
+import { isUnsupportedKnownUtilityType, MAX_EXTRACTION_DEPTH } from "./property-extraction-policy";
+import {
+  buildUnresolvedExtractionProperty,
+  createStaticExtractionState,
+  hasUnresolvedExtraction,
+  stopExtraction,
+} from "./property-extraction-result";
+import { extractPropertiesFromType } from "./property-extractor";
 import { buildDocType, resolveTypeName } from "./type-builder";
 
-export type RecursivePropertyExtractorOptions = {
-  /**
-   * Type node to extract object-like properties from.
-   */
-  tsType: TSType;
-  /**
-   * Parsed source containing the type node.
-   */
-  parsed: ParsedSource;
-  /**
-   * Source file containing the type node.
-   */
-  filePath: string;
-  /**
-   * Resolved docgen configuration.
-   */
-  config: DocgenConfig;
-  /**
-   * Resolver used for referenced object-like declarations.
-   */
-  resolver?: TypeResolver;
-  /**
-   * Current recursive extraction depth.
-   */
-  depth?: number;
-  /**
-   * Mutable static extraction state for fallback and diagnostics.
-   */
-  state?: StaticExtractionState;
-  /**
-   * Generic substitutions available in the current extraction context.
-   */
-  genericPolicy?: GenericDocPolicy;
-};
-
-export type RecursivePropertyExtractor = (
-  options: RecursivePropertyExtractorOptions,
-) => DocProperty[];
-
-export type ExtractPropertiesFromUtilityTypeOptions = {
-  /**
-   * Utility type name.
-   */
-  name: string;
-  /**
-   * Utility type arguments.
-   */
-  args: TSType[];
-  /**
-   * Source type reference being evaluated.
-   */
-  sourceType: TSType;
-  /**
-   * Parsed source containing the utility reference.
-   */
-  parsed: ParsedSource;
-  /**
-   * Source file containing the utility reference.
-   */
-  filePath: string;
-  /**
-   * Resolved docgen configuration.
-   */
-  config: DocgenConfig;
-  /**
-   * Resolver used for referenced object-like declarations.
-   */
-  resolver: TypeResolver;
-  /**
-   * Current recursive extraction depth.
-   */
-  depth: number;
-  /**
-   * Mutable static extraction state for fallback and diagnostics.
-   */
-  state?: StaticExtractionState;
-  /**
-   * Generic substitutions available in the current extraction context.
-   */
-  genericPolicy?: GenericDocPolicy;
-  /**
-   * Recursive extractor for utility base types.
-   */
-  extractProperties: RecursivePropertyExtractor;
-};
-
-type BuildUnresolvedSourceTypePropertyOptions = {
-  /**
-   * Source type that could not be statically extracted.
-   */
-  sourceType: TSType;
-  /**
-   * Parsed source containing the source type.
-   */
-  parsed: ParsedSource;
-  /**
-   * Source file containing the source type.
-   */
-  filePath: string;
-};
-
-type ExtractStringKeysOptions = {
-  /**
-   * Type node expected to produce string keys.
-   */
-  tsType: TSType;
-  /**
-   * Parsed source containing the key type.
-   */
-  parsed: ParsedSource;
-  /**
-   * Source file containing the key type.
-   */
-  filePath: string;
-  /**
-   * Resolved docgen configuration.
-   */
-  config: DocgenConfig;
-  /**
-   * Resolver used for referenced key aliases.
-   */
-  resolver: TypeResolver;
-  /**
-   * Current recursive key extraction depth.
-   */
-  depth: number;
-  /**
-   * Recursive extractor used by `keyof` evaluation.
-   */
-  extractProperties: RecursivePropertyExtractor;
-};
-
+/**
+ * Evaluates a supported object utility type, or returns `undefined` when `name` is not one.
+ */
 export const extractPropertiesFromUtilityType = (
-  options: ExtractPropertiesFromUtilityTypeOptions,
+  name: string,
+  args: TSType[],
+  sourceType: TSType,
+  context: ExtractionContext,
 ): DocProperty[] | undefined => {
-  const {
-    name,
-    args,
-    sourceType,
-    parsed,
-    filePath,
-    config,
-    resolver,
-    depth,
-    state,
-    genericPolicy,
-    extractProperties,
-  } = options;
-  const unresolvedSourceType = () =>
-    buildUnresolvedSourceTypeProperty({ sourceType, parsed, filePath });
-
-  if (depth >= MAX_EXTENDS_DEPTH || depth > config.maxDepth) {
-    recordBoundedExtractionDiagnostic({
-      state,
-      parsed,
-      filePath,
-      start: sourceType.start,
-      text: "<max depth>",
-      reason: "maxDepth",
-    });
-    return [
-      buildUnresolvedExtractionProperty({
-        text: "<max depth>",
-        parsed,
-        filePath,
-        start: sourceType.start,
-      }),
-    ];
-  }
+  const { parsed, filePath, config, depth } = context;
+  const site = { parsed, filePath, start: sourceType.start };
+  const sourceText = parsed.source.slice(sourceType.start, sourceType.end);
+  const unresolved = () => [buildUnresolvedExtractionProperty(sourceText, site)];
+  const nested: ExtractionContext = { ...context, depth: depth + 1 };
 
   if (isUnsupportedKnownUtilityType(name)) {
-    recordBoundedExtractionDiagnostic({
-      state,
-      parsed,
-      filePath,
-      start: sourceType.start,
-      text: parsed.source.slice(sourceType.start, sourceType.end),
-      reason: "unsupportedUtility",
-    });
-    return [unresolvedSourceType()];
+    return stopExtraction(context.state, site, sourceText, "unsupportedUtility");
   }
 
   if (name === "NonNullable") {
-    if (args.length < 1) {
-      return [unresolvedSourceType()];
-    }
-    return extractProperties({
-      tsType: args[0],
-      parsed,
-      filePath,
-      config,
-      resolver,
-      depth: depth + 1,
-      state,
-      genericPolicy,
-    });
+    return args.length < 1 ? unresolved() : extractPropertiesFromType(args[0], nested);
   }
 
   if (name === "Pick" || name === "Omit") {
     if (args.length < 2) {
-      return [unresolvedSourceType()];
+      return unresolved();
     }
-    const baseProps = extractProperties({
-      tsType: args[0],
-      parsed,
-      filePath,
-      config,
-      resolver,
-      depth: depth + 1,
-      state,
-      genericPolicy,
-    });
+    const baseProps = extractPropertiesFromType(args[0], nested);
     if (hasUnresolvedExtraction(baseProps)) {
-      return [unresolvedSourceType()];
+      return unresolved();
     }
-    const keys = extractStringKeys({
-      tsType: args[1],
-      parsed,
-      filePath,
-      config,
-      resolver,
-      depth: depth + 1,
-      extractProperties,
-    });
+    const keys = extractStringKeys(args[1], nested);
     if (!keys) {
-      return [unresolvedSourceType()];
+      return unresolved();
     }
-    if (name === "Pick") {
-      return baseProps.filter((prop) => keys.has(prop.name));
-    }
-    return baseProps.filter((prop) => !keys.has(prop.name));
+    return baseProps.filter((prop) => keys.has(prop.name) === (name === "Pick"));
   }
 
   if (name === "Partial" || name === "Required" || name === "Readonly") {
     if (args.length < 1) {
-      return [unresolvedSourceType()];
+      return unresolved();
     }
-    const baseProps = extractProperties({
-      tsType: args[0],
-      parsed,
-      filePath,
-      config,
-      resolver,
-      depth: depth + 1,
-      state,
-      genericPolicy,
-    });
+    const baseProps = extractPropertiesFromType(args[0], nested);
     if (hasUnresolvedExtraction(baseProps)) {
       return baseProps;
     }
@@ -273,71 +69,38 @@ export const extractPropertiesFromUtilityType = (
 
   if (name === "Record") {
     if (args.length < 2) {
-      return [unresolvedSourceType()];
+      return unresolved();
     }
-    const keys = extractStringKeys({
-      tsType: args[0],
-      parsed,
-      filePath,
-      config,
-      resolver,
-      depth: depth + 1,
-      extractProperties,
-    });
-    const valueType = buildDocType({
+    const keys = extractStringKeys(args[0], nested);
+    const type = buildDocType({
       tsType: args[1],
       parsed,
       filePath,
       config,
-      genericPolicy,
+      genericPolicy: context.genericPolicy,
     });
     const source = offsetToLocation({ parsed, offset: sourceType.start, filePath });
-    if (keys) {
-      return [...keys].sort().map((key) => ({
-        name: key,
-        type: valueType,
-        optional: false,
-        readonly: false,
-        description: "",
-        tags: {},
-        defaultValue: undefined,
-        source,
-      }));
-    }
-    return [
-      {
-        name: "[key: string]",
-        type: valueType,
-        optional: false,
-        readonly: false,
-        description: "",
-        tags: {},
-        defaultValue: undefined,
-        source,
-      },
-    ];
+    return (keys ? [...keys].sort() : ["[key: string]"]).map((key) => ({
+      name: key,
+      type,
+      optional: false,
+      readonly: false,
+      description: "",
+      tags: {},
+      defaultValue: undefined,
+      source,
+    }));
   }
 
   return undefined;
 };
 
-const buildUnresolvedSourceTypeProperty = (
-  options: BuildUnresolvedSourceTypePropertyOptions,
-): DocProperty => {
-  const { sourceType, parsed, filePath } = options;
-  return buildUnresolvedExtractionProperty({
-    text: parsed.source.slice(sourceType.start, sourceType.end),
-    parsed,
-    filePath,
-    start: sourceType.start,
-  });
-};
-
-const extractStringKeys = (options: ExtractStringKeysOptions): Set<string> | undefined => {
-  const { tsType, parsed, filePath, config, resolver, depth, extractProperties } = options;
-  if (depth >= MAX_EXTENDS_DEPTH) {
+const extractStringKeys = (tsType: TSType, context: ExtractionContext): Set<string> | undefined => {
+  const { parsed, filePath, resolver, depth } = context;
+  if (depth >= MAX_EXTRACTION_DEPTH) {
     return undefined;
   }
+  const nested: ExtractionContext = { ...context, depth: depth + 1 };
 
   if (tsType.type === "TSLiteralType") {
     const key = extractLiteralKey(tsType.literal);
@@ -347,15 +110,7 @@ const extractStringKeys = (options: ExtractStringKeysOptions): Set<string> | und
   if (tsType.type === "TSUnionType") {
     const keys = new Set<string>();
     for (const member of tsType.types) {
-      const memberKeys = extractStringKeys({
-        tsType: member,
-        parsed,
-        filePath,
-        config,
-        resolver,
-        depth: depth + 1,
-        extractProperties,
-      });
+      const memberKeys = extractStringKeys(member, nested);
       if (!memberKeys) {
         return undefined;
       }
@@ -367,51 +122,33 @@ const extractStringKeys = (options: ExtractStringKeysOptions): Set<string> | und
   }
 
   if (tsType.type === "TSParenthesizedType") {
-    return extractStringKeys({
-      tsType: tsType.typeAnnotation,
-      parsed,
-      filePath,
-      config,
-      resolver,
-      depth,
-      extractProperties,
-    });
+    return extractStringKeys(tsType.typeAnnotation, context);
   }
 
   if (tsType.type === "TSTypeReference") {
-    const name = resolveTypeName(tsType.typeName);
     const resolved = resolver.resolveType({
-      typeName: name,
+      typeName: resolveTypeName(tsType.typeName),
       fromFile: filePath,
       fromParsed: parsed,
     });
     if (!resolved || resolved.decl.type !== "TSTypeAliasDeclaration") {
       return undefined;
     }
-    return extractStringKeys({
-      tsType: resolved.decl.typeAnnotation,
+    return extractStringKeys(resolved.decl.typeAnnotation, {
+      ...nested,
       parsed: resolved.parsed,
       filePath: resolved.filePath,
-      config,
-      resolver,
-      depth: depth + 1,
-      extractProperties,
     });
   }
 
   if (tsType.type === "TSTypeOperator" && tsType.operator === "keyof") {
-    const props = extractProperties({
-      tsType: tsType.typeAnnotation,
-      parsed,
-      filePath,
-      config,
-      resolver,
-      depth: depth + 1,
+    // Key evaluation must not flag fallback or report diagnostics for the documented entry.
+    const props = extractPropertiesFromType(tsType.typeAnnotation, {
+      ...nested,
+      state: createStaticExtractionState(),
+      genericPolicy: undefined,
     });
-    if (hasUnresolvedExtraction(props)) {
-      return undefined;
-    }
-    return new Set(props.map((prop) => prop.name));
+    return hasUnresolvedExtraction(props) ? undefined : new Set(props.map((prop) => prop.name));
   }
 
   return undefined;
@@ -422,8 +159,5 @@ const extractLiteralKey = (literal: TSLiteral): string | undefined => {
     return undefined;
   }
   const value = literal.value;
-  if (typeof value === "string" || typeof value === "number") {
-    return String(value);
-  }
-  return undefined;
+  return typeof value === "string" || typeof value === "number" ? String(value) : undefined;
 };

@@ -9,6 +9,7 @@ import type { DocgenProjectBuildResult } from "./project-schema-cache";
 import type { ProjectIndexBuildMode, ProjectTypeIndexEntry } from "./project-type-index";
 
 import { createConfigHash } from "../public/config";
+import { isProjectSourceFile } from "../resolver/project-file-scanner";
 import { TypeResolver } from "../resolver/resolver";
 import { dedupeDiagnostics } from "../utils/diagnostics";
 import { normalizePath } from "../utils/path-utils";
@@ -129,7 +130,6 @@ export type DocgenProjectResolveImportPathOptions = {
  */
 export class DocgenProject {
   private readonly config: DocgenConfig;
-  private readonly buildMode: DocgenProjectBuildMode;
   private readonly configHash: string;
   private readonly resolver: TypeResolver;
   private readonly projectIndex: ProjectTypeIndex;
@@ -141,11 +141,15 @@ export class DocgenProject {
     const { config, buildMode = "eagerAll", configHash = createConfigHash(config) } = options;
 
     this.config = config;
-    this.buildMode = buildMode;
     this.configHash = configHash;
     this.resolver = new TypeResolver(config);
-    this.projectIndex = this.createProjectIndex();
-    this.schemaCache = this.createSchemaCache();
+    this.projectIndex = new ProjectTypeIndex({
+      config,
+      resolver: this.resolver,
+      configHash,
+      buildMode,
+    });
+    this.schemaCache = new ProjectSchemaCache({ config, resolver: this.resolver });
     this.registerConfiguredTsconfig();
   }
 
@@ -157,11 +161,12 @@ export class DocgenProject {
     return this.configHash;
   }
 
+  /**
+   * Current resolver, source, and TypeScript project diagnostics. Diagnostics of an individual
+   * schema build are returned with that build's result.
+   */
   getDiagnostics(): DocgenProjectDiagnostic[] {
-    return dedupeDiagnostics([
-      ...this.resolver.getDiagnostics(),
-      ...this.schemaCache.getDiagnostics(),
-    ]);
+    return dedupeDiagnostics(this.resolver.getDiagnostics());
   }
 
   initialize(rootDir: string): DocgenProjectBuildResult[] {
@@ -247,38 +252,24 @@ export class DocgenProject {
     this.resolver.dispose();
   }
 
-  private createProjectIndex(): ProjectTypeIndex {
-    return new ProjectTypeIndex({
-      config: this.config,
-      resolver: this.resolver,
-      configHash: this.configHash,
-      buildMode: this.buildMode,
-    });
-  }
-
-  private createSchemaCache(): ProjectSchemaCache {
-    return new ProjectSchemaCache({
-      config: this.config,
-      resolver: this.resolver,
-    });
-  }
-
   private registerIndexedEntries(entries: ProjectTypeIndexEntry[]): DocgenProjectBuildResult[] {
     return entries.flatMap((entry) => {
       const result = this.schemaCache.register(entry);
-      return result ? [this.trackRequiredBuildResult(result)] : [];
+      return result ? [this.trackBuildResult(result)] : [];
     });
   }
 
   private refreshSourceFile(filePath: string): DocgenProjectRefreshResult {
     const previousKeys = new Set(this.projectIndex.getFileKeys(filePath) ?? []);
     const affectedBefore = new Set(this.dependencyIndex.collectAffected(filePath, previousKeys));
-    const builtBefore = new Set(this.schemaCache.getBuiltKeys());
+    const builtBefore = new Set(this.schemaCache.getBuiltTargets().map(({ key }) => key));
 
     this.resolver.invalidateFile(filePath);
-    const processedBuilds = shouldIndexProjectFile(filePath, this.projectIndex.hasFile(filePath))
-      ? this.processFile(filePath)
-      : [];
+    const processedBuilds =
+      this.projectIndex.hasFile(filePath) ||
+      (this.rootDir !== undefined && isProjectSourceFile(filePath, this.rootDir, this.config))
+        ? this.processFile(filePath)
+        : [];
     const currentKeys = new Set(this.projectIndex.getFileKeys(filePath) ?? []);
     const removedKeys = [...previousKeys].filter((key) => !currentKeys.has(key));
     const affected = new Set([
@@ -357,17 +348,11 @@ export class DocgenProject {
     };
   }
 
-  private trackBuildResult(
-    result: DocgenProjectBuildResult | undefined,
-  ): DocgenProjectBuildResult | undefined {
-    if (!result) {
-      return undefined;
-    }
-    return this.trackRequiredBuildResult(result);
-  }
-
-  private trackRequiredBuildResult(result: DocgenProjectBuildResult): DocgenProjectBuildResult {
-    if (!result.rebuilt) {
+  /**
+   * Indexes the dependencies of a freshly built result; cached results are already indexed.
+   */
+  private trackBuildResult<T extends DocgenProjectBuildResult | undefined>(result: T): T {
+    if (!result?.rebuilt) {
       return result;
     }
 
@@ -385,10 +370,3 @@ export class DocgenProject {
     }
   }
 }
-
-const shouldIndexProjectFile = (filePath: string, indexed: boolean): boolean => {
-  if (indexed) {
-    return true;
-  }
-  return !filePath.endsWith(".d.ts") && (filePath.endsWith(".ts") || filePath.endsWith(".tsx"));
-};

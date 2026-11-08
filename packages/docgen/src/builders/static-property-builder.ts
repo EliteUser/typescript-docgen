@@ -14,7 +14,6 @@ import type { DocProperty, DocType } from "../schema/doc-schema";
 import { extractJSDocForNode } from "../utils/jsdoc";
 import { offsetToLocation } from "../utils/source-location";
 import { buildStaticFnParams } from "./static-function-params";
-export const UNRESOLVED_PROPERTY_NAME = "__unresolved";
 type StaticPropertyBuilderContext = {
   parsed: ParsedSource;
   filePath: string;
@@ -42,13 +41,14 @@ const buildStaticPropertyFromSignature = (
     return buildPropertySignature(signature, context);
   }
   if (signature.type === "TSMethodSignature") {
-    return buildMethodSignature(signature, context);
+    const name = extractPropertyName(signature.key);
+    return name ? buildFunctionSignature(signature, name, signature.optional, context) : undefined;
   }
   if (signature.type === "TSIndexSignature") {
     return buildIndexSignature(signature, context);
   }
   if (signature.type === "TSCallSignatureDeclaration") {
-    return buildCallSignature(signature, context);
+    return buildFunctionSignature(signature, "__call", false, context);
   }
   return undefined;
 };
@@ -74,14 +74,12 @@ const buildPropertySignature = (
     },
   });
 };
-const buildMethodSignature = (
-  signature: TSMethodSignature,
+const buildFunctionSignature = (
+  signature: TSMethodSignature | TSCallSignatureDeclaration,
+  name: string,
+  optional: boolean,
   context: StaticPropertyBuilderContext,
-): DocProperty | undefined => {
-  const name = extractPropertyName(signature.key);
-  if (!name) {
-    return undefined;
-  }
+): DocProperty => {
   const returnType = signature.returnType
     ? context.buildType(signature.returnType.typeAnnotation)
     : ({ kind: "intrinsic", name: "void" } as const);
@@ -95,7 +93,7 @@ const buildMethodSignature = (
         parameters: buildStaticFnParams(signature.params, context),
         returnType,
       },
-      optional: signature.optional,
+      optional,
       readonly: false,
     },
   });
@@ -126,28 +124,6 @@ const buildIndexSignature = (
     },
   });
 };
-const buildCallSignature = (
-  signature: TSCallSignatureDeclaration,
-  context: StaticPropertyBuilderContext,
-): DocProperty | undefined => {
-  const returnType = signature.returnType
-    ? context.buildType(signature.returnType.typeAnnotation)
-    : ({ kind: "intrinsic", name: "void" } as const);
-  return buildDocumentedStaticProperty({
-    context,
-    nodeStart: signature.start,
-    property: {
-      name: "__call",
-      type: {
-        kind: "function",
-        parameters: buildStaticFnParams(signature.params, context),
-        returnType,
-      },
-      optional: false,
-      readonly: false,
-    },
-  });
-};
 const buildDocumentedStaticProperty = (input: {
   context: StaticPropertyBuilderContext;
   nodeStart: number;
@@ -171,7 +147,7 @@ const buildDocumentedStaticProperty = (input: {
     }),
   };
 };
-export const extractPropertyName = (
+const extractPropertyName = (
   key: TSPropertySignature["key"] | TSMethodSignature["key"],
 ): string | undefined => {
   if (key.type === "Identifier") {
@@ -182,26 +158,4 @@ export const extractPropertyName = (
     return value != null ? String(value) : undefined;
   }
   return undefined;
-};
-type BuildUnresolvedExtractionPropertyOptions = {
-  text: string;
-  parsed: ParsedSource;
-  filePath: string;
-  start: number;
-};
-
-export const buildUnresolvedExtractionProperty = (
-  options: BuildUnresolvedExtractionPropertyOptions,
-): DocProperty => {
-  const { text, parsed, filePath, start } = options;
-  return {
-    name: UNRESOLVED_PROPERTY_NAME,
-    type: { kind: "unresolved", text },
-    optional: false,
-    readonly: false,
-    description: "",
-    tags: {},
-    defaultValue: undefined,
-    source: offsetToLocation({ parsed, offset: start, filePath }),
-  };
 };

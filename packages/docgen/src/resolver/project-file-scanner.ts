@@ -1,11 +1,11 @@
 import fastGlob from "fast-glob";
 import { statSync } from "node:fs";
-import { extname, resolve } from "node:path";
+import { extname, relative, resolve } from "node:path";
 
 import type { DocgenConfig } from "../public/config";
 
 import { errorMessage } from "../utils/errors";
-import { normalizePath } from "../utils/path-utils";
+import { matchesGlob, normalizePath } from "../utils/path-utils";
 
 const FALLBACK_INCLUDE_PATTERNS = ["**/*.ts", "**/*.tsx"];
 const INTERNAL_EXCLUDE_PATTERNS = ["**/.git/**", "**/node_modules/**"];
@@ -40,6 +40,37 @@ export const scanProjectFiles = (rootDir: string, config: DocgenConfig): string[
       },
     );
   }
+};
+
+/**
+ * Applies configured include/exclude globs to a path relative to the scan root. An empty include
+ * list matches every path.
+ */
+export const matchesProjectGlobs = (relativePath: string, config: DocgenConfig): boolean => {
+  const normalized = normalizePath(relativePath);
+  return (
+    (config.include.length === 0 ||
+      config.include.some((pattern) => matchesGlob(normalized, pattern))) &&
+    !config.exclude.some((pattern) => matchesGlob(normalized, pattern))
+  );
+};
+
+/**
+ * Whether a file under `rootDir` belongs to the project scan, using the same rules as
+ * {@link scanProjectFiles}.
+ */
+export const isProjectSourceFile = (
+  filePath: string,
+  rootDir: string,
+  config: DocgenConfig,
+): boolean => {
+  const relativePath = normalizePath(relative(rootDir, filePath));
+  return (
+    isTypeScriptSourceFile(normalizePath(filePath)) &&
+    !relativePath.startsWith("../") &&
+    !INTERNAL_EXCLUDE_PATTERNS.some((pattern) => matchesGlob(relativePath, pattern)) &&
+    matchesProjectGlobs(relativePath, config)
+  );
 };
 
 const isTypeScriptSourceFile = (filePath: string): boolean => {

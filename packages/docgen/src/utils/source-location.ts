@@ -2,12 +2,11 @@ import type { ParsedSource } from "../resolver/parser";
 import type { DocSourceLocation } from "../schema/doc-schema";
 
 import { normalizePath } from "./path-utils";
-export type OffsetToLocationOptions = {
+export const offsetToLocation = (options: {
   parsed: ParsedSource;
   offset: number;
   filePath: string;
-};
-export const offsetToLocation = (options: OffsetToLocationOptions): DocSourceLocation => {
+}): DocSourceLocation => {
   const { parsed, offset, filePath } = options;
   const lineStarts = parsed.index.lineStarts;
   let low = 0;

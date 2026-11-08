@@ -8,41 +8,21 @@ import type {
 
 import { DocgenProject } from "@synthfall/oxc-ts-docgen";
 
+import type { TypeSourceImportResolver } from "./type-source-resolver";
+
 import { ConsumerGraph } from "../graph/consumer-graph";
 import { normalizePath } from "../utils/path-utils";
-export type TypeRegistryOptions = {
-  /**
-   * Startup indexing and eager schema build policy.
-   */
-  buildMode?: DocgenProjectBuildMode;
-};
-export type RegisterConsumerOptions = {
-  /**
-   * Consumer module file that contains a compile-time `getDocs()` call.
-   */
-  consumerModule: string;
-  /**
-   * Requested type name consumed by the module.
-   */
-  typeName: string;
-  /**
-   * Source file where the requested type is declared.
-   */
-  sourceFile: string;
-};
+
 /**
- * Vite-only: pre-built index of project types for fast `getDocs()` transforms, incremental
- * rebuilds, and HMR. Standalone `generateDocs` / CLI do not use this.
+ * Vite-only: one `DocgenProject` plus the Vite modules that consume its types and files. Standalone
+ * `generateDocs` / CLI do not use this.
  */
 export class TypeRegistry {
-  private consumers = new ConsumerGraph();
-  private project: DocgenProject;
-  private readonly config: DocgenConfig;
-  private readonly buildMode: DocgenProjectBuildMode;
-  constructor(config: DocgenConfig, options: TypeRegistryOptions = {}) {
-    this.config = config;
-    this.buildMode = options.buildMode ?? "eagerAll";
-    this.project = this.createProject();
+  private readonly consumers = new ConsumerGraph();
+  private readonly project: DocgenProject;
+
+  constructor(config: DocgenConfig, options: { buildMode?: DocgenProjectBuildMode } = {}) {
+    this.project = new DocgenProject({ config, buildMode: options.buildMode });
   }
   getConfigHash(): string {
     return this.project.getConfigHash();
@@ -54,24 +34,21 @@ export class TypeRegistry {
     this.project.dispose();
   }
   initialize(rootDir: string): void {
-    this.reset();
     this.project.initialize(rootDir);
   }
+  /**
+   * Refreshes `filePath` in core and returns every consumer module id affected by the change.
+   */
   invalidateFile(filePath: string): string[] {
-    const nPath = normalizePath(filePath);
-    const refresh = this.project.refreshFile(nPath);
-    const consumers = new Set<string>();
-    if (refresh.kind === "config") {
-      for (const consumer of this.consumers.getConsumerModules()) {
+    const normalizedFile = normalizePath(filePath);
+    const refresh = this.project.refreshFile(normalizedFile);
+    const consumers = new Set(refresh.kind === "config" ? this.consumers.getConsumerModules() : []);
+    for (const consumer of this.consumers.getFileConsumers(normalizedFile)) {
+      consumers.add(consumer);
+    }
+    for (const key of refresh.affectedKeys) {
+      for (const consumer of this.consumers.getTypeConsumers(key)) {
         consumers.add(consumer);
-      }
-    }
-    for (const c of this.consumers.getFileConsumers(nPath)) {
-      consumers.add(c);
-    }
-    for (const k of refresh.affectedKeys) {
-      for (const c of this.consumers.getTypeConsumers(k)) {
-        consumers.add(c);
       }
     }
     return [...consumers];
@@ -82,30 +59,19 @@ export class TypeRegistry {
   getSchemaBuildResult(typeName: string, sourceFile: string): DocgenProjectBuildResult | undefined {
     return this.project.getSchemaBuildResult({ sourceFile, typeName });
   }
-  resolveImportedTypeSource(
-    options: Parameters<DocgenProject["resolveImportedTypeSource"]>[0],
-  ): ReturnType<DocgenProject["resolveImportedTypeSource"]> {
-    return this.project.resolveImportedTypeSource(options);
+  get importResolver(): TypeSourceImportResolver {
+    return this.project;
   }
-  resolveImportedTypeDependencies(
-    options: Parameters<DocgenProject["resolveImportedTypeDependencies"]>[0],
-  ): ReturnType<DocgenProject["resolveImportedTypeDependencies"]> {
-    return this.project.resolveImportedTypeDependencies(options);
-  }
-  resolveMissingImportCandidates(
-    options: Parameters<DocgenProject["resolveMissingImportCandidates"]>[0],
-  ): ReturnType<DocgenProject["resolveMissingImportCandidates"]> {
-    return this.project.resolveMissingImportCandidates(options);
-  }
-  resolveImportPath(
-    options: Parameters<DocgenProject["resolveImportPath"]>[0],
-  ): ReturnType<DocgenProject["resolveImportPath"]> {
-    return this.project.resolveImportPath(options);
-  }
-  registerConsumer(options: RegisterConsumerOptions): void {
+  registerConsumer(options: {
+    consumerModule: string;
+    typeName: string;
+    sourceFile: string;
+  }): void {
     const { consumerModule, typeName, sourceFile } = options;
-    const k = this.project.getTypeKey({ filePath: sourceFile, typeName });
-    this.consumers.registerTypeConsumer(consumerModule, k);
+    this.consumers.registerTypeConsumer(
+      consumerModule,
+      this.project.getTypeKey({ filePath: sourceFile, typeName }),
+    );
   }
   registerConsumerModule(consumerModule: string): void {
     this.consumers.registerConsumer(consumerModule);
@@ -115,16 +81,5 @@ export class TypeRegistry {
   }
   clearConsumer(consumerModule: string): void {
     this.consumers.clearConsumer(consumerModule);
-  }
-  private reset(): void {
-    this.project.dispose();
-    this.consumers.clear();
-    this.project = this.createProject();
-  }
-  private createProject(): DocgenProject {
-    return new DocgenProject({
-      config: this.config,
-      buildMode: this.buildMode,
-    });
   }
 }

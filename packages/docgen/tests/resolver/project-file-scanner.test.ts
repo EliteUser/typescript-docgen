@@ -1,23 +1,15 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { resolveConfig } from "../../src/public/config";
 import { scanProjectFiles } from "../../src/resolver/project-file-scanner";
 import { normalizePath } from "../../src/utils/path-utils";
-
-const roots: string[] = [];
-
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { force: true, recursive: true });
-  }
-});
+import { writeFiles, writeProject } from "../support/project";
 
 describe("scanProjectFiles", () => {
   it("applies include and exclude patterns with exclusion precedence", () => {
-    const root = createRoot();
+    const root = writeProject();
     writeSource(root, "src/button.ts");
     writeSource(root, "src/link.tsx");
     writeSource(root, "src/generated/internal.ts");
@@ -39,7 +31,7 @@ describe("scanProjectFiles", () => {
   });
 
   it("supports character classes and extglobs", () => {
-    const root = createRoot();
+    const root = writeProject();
     writeSource(root, "src/apple.ts");
     writeSource(root, "src/button.tsx");
     writeSource(root, "src/card.ts");
@@ -60,7 +52,7 @@ describe("scanProjectFiles", () => {
   });
 
   it("treats an empty include list as all TypeScript sources and returns sorted paths", () => {
-    const root = createRoot();
+    const root = writeProject();
     writeSource(root, "zeta.ts");
     writeSource(root, ".hidden/alpha.tsx");
     writeSource(root, "src/types.d.ts");
@@ -82,16 +74,8 @@ describe("scanProjectFiles", () => {
   });
 });
 
-const createRoot = (): string => {
-  const root = mkdtempSync(join(tmpdir(), "oxc-docgen-scan-"));
-  roots.push(root);
-  return root;
-};
-
 const writeSource = (root: string, relativePath: string): void => {
-  const filePath = join(root, relativePath);
-  mkdirSync(join(filePath, ".."), { recursive: true });
-  writeFileSync(filePath, "export interface Props {}\n");
+  writeFiles(root, { [relativePath]: "export interface Props {}\n" });
 };
 
 const relativeFiles = (root: string, files: string[]): string[] => {

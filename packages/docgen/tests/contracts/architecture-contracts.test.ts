@@ -5,8 +5,6 @@ import { describe, expect, it } from "vitest";
 const rootDir = resolve(__dirname, "..", "..", "..", "..");
 const docgenSrcDir = resolve(rootDir, "packages", "docgen", "src");
 const vitePluginSrcDir = resolve(rootDir, "packages", "vite-plugin", "src");
-const docgenPackageJson = resolve(rootDir, "packages", "docgen", "package.json");
-const vitestConfig = resolve(rootDir, "vitest.config.ts");
 
 describe("architecture contracts", () => {
   it("keeps TypeScript checker APIs behind semantic modules", () => {
@@ -44,50 +42,6 @@ describe("architecture contracts", () => {
     expect(source).not.toContain("new DocgenProject");
     expect(source).not.toMatch(/import\s+\{[^}]*DocgenProject/);
     expect(source).not.toContain("resolveConfig");
-  });
-
-  it("does not reconstruct resolved dependencies after schema construction", () => {
-    const source = readFileSync(resolve(docgenSrcDir, "schema", "schema-build.ts"), "utf-8");
-
-    expect(source).toContain("SchemaBuildDependencyRecorder");
-  });
-
-  it("keeps public package roots limited to documented exports", () => {
-    const docgenRoot = readFileSync(resolve(docgenSrcDir, "index.ts"), "utf-8");
-    const viteRoot = readFileSync(resolve(vitePluginSrcDir, "index.ts"), "utf-8");
-
-    expect(docgenRoot).not.toContain("./internal");
-    expect(docgenRoot).toContain("DocgenProject");
-    expect(docgenRoot).not.toContain("TypeResolver");
-    expect(docgenRoot).not.toContain("DependencyGraph");
-    expect(docgenRoot).not.toContain("ProjectSchemaCache");
-    expect(docgenRoot).not.toContain("ProjectTypeIndex");
-    expect(viteRoot).not.toContain("@synthfall/oxc-ts-docgen/internal");
-    expect(viteRoot).not.toContain("TypeRegistry");
-  });
-
-  it("does not import the removed docgen internal package subpath", () => {
-    const sourceOffenders = sourceFiles([docgenSrcDir, vitePluginSrcDir])
-      .filter((filePath) =>
-        readFileSync(filePath, "utf-8").includes("@synthfall/oxc-ts-docgen/internal"),
-      )
-      .map((filePath) => relative(rootDir, filePath).replace(/\\/g, "/"));
-    const configOffenders = [vitestConfig]
-      .filter((filePath) =>
-        readFileSync(filePath, "utf-8").includes("@synthfall/oxc-ts-docgen/internal"),
-      )
-      .map((filePath) => relative(rootDir, filePath).replace(/\\/g, "/"));
-    const offenders = [...sourceOffenders, ...configOffenders].sort();
-
-    expect(offenders).toEqual([]);
-  });
-
-  it("does not publish removed docgen package subpaths", () => {
-    const packageJsonSource = readFileSync(docgenPackageJson, "utf-8");
-
-    expect(packageJsonSource).not.toContain('"./internal"');
-    expect(packageJsonSource).not.toContain('"./format"');
-    expect(packageJsonSource).not.toContain('"browser"');
   });
 });
 

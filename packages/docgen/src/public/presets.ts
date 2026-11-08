@@ -1,6 +1,6 @@
 export type DocgenPresetName = "typescript" | "react" | "dom";
 
-export type DocgenPreset = {
+type DocgenPreset = {
   name: DocgenPresetName;
   ignoreTypes: readonly string[];
   displayAliases: readonly DocgenDisplayAlias[];
@@ -8,7 +8,7 @@ export type DocgenPreset = {
   transparentTypes: readonly string[];
 };
 
-export type DocgenDisplayAlias = {
+type DocgenDisplayAlias = {
   name: string;
   displayName: string;
 };
@@ -19,7 +19,7 @@ export const DEFAULT_PRESETS: readonly DocgenPresetName[] = ["typescript", "reac
  * TypeScript built-in utility types. Always safe to ignore — these are global compiler intrinsics
  * that cannot be resolved by reading source files.
  */
-export const TYPESCRIPT_IGNORE_TYPES: readonly string[] = [
+const TYPESCRIPT_IGNORE_TYPES: readonly string[] = [
   "Omit",
   "Pick",
   "Partial",
@@ -55,7 +55,7 @@ const TYPESCRIPT_TRANSPARENT_TYPES: readonly string[] = [];
  * React types that either expand into huge internal structures or are opaque runtime types. Keeps
  * the output focused on user-authored props.
  */
-export const REACT_IGNORE_TYPES: readonly string[] = [
+const REACT_IGNORE_TYPES: readonly string[] = [
   // Nodes & elements
   "ReactNode",
   "ReactElement",
@@ -174,7 +174,7 @@ const REACT_DISPLAY_ALIASES: readonly DocgenDisplayAlias[] = [
  * HTML / DOM attribute interfaces from `@types/react`. Each of these expands into 50-200+ inherited
  * DOM properties that bury the component's own API.
  */
-export const DOM_IGNORE_TYPES: readonly string[] = [
+const DOM_IGNORE_TYPES: readonly string[] = [
   // Generic
   "HTMLAttributes",
   "AllHTMLAttributes",
@@ -256,7 +256,7 @@ const DOM_DISPLAY_ALIASES: readonly DocgenDisplayAlias[] =
   createReactQualifiedDisplayAliases(DOM_IGNORE_TYPES);
 const DOM_TRANSPARENT_TYPES: readonly string[] = [];
 
-export const TYPESCRIPT_PRESET: DocgenPreset = {
+const TYPESCRIPT_PRESET: DocgenPreset = {
   name: "typescript",
   ignoreTypes: TYPESCRIPT_IGNORE_TYPES,
   displayAliases: TYPESCRIPT_DISPLAY_ALIASES,
@@ -264,7 +264,7 @@ export const TYPESCRIPT_PRESET: DocgenPreset = {
   transparentTypes: TYPESCRIPT_TRANSPARENT_TYPES,
 };
 
-export const REACT_PRESET: DocgenPreset = {
+const REACT_PRESET: DocgenPreset = {
   name: "react",
   ignoreTypes: expandReactQualifiedNames(REACT_IGNORE_TYPES),
   displayAliases: REACT_DISPLAY_ALIASES,
@@ -272,7 +272,7 @@ export const REACT_PRESET: DocgenPreset = {
   transparentTypes: expandReactQualifiedNames(REACT_TRANSPARENT_TYPES),
 };
 
-export const DOM_PRESET: DocgenPreset = {
+const DOM_PRESET: DocgenPreset = {
   name: "dom",
   ignoreTypes: expandReactQualifiedNames(DOM_IGNORE_TYPES),
   displayAliases: DOM_DISPLAY_ALIASES,
@@ -280,14 +280,21 @@ export const DOM_PRESET: DocgenPreset = {
   transparentTypes: DOM_TRANSPARENT_TYPES,
 };
 
-export const BUILTIN_PRESETS: Record<DocgenPresetName, DocgenPreset> = {
+const BUILTIN_PRESETS: Record<DocgenPresetName, DocgenPreset> = {
   typescript: TYPESCRIPT_PRESET,
   react: REACT_PRESET,
   dom: DOM_PRESET,
 };
 
-export const resolvePresetIgnoreTypes = (presets: readonly DocgenPresetName[]): string[] => {
-  return uniquePresetValues(presets.flatMap((preset) => BUILTIN_PRESETS[preset].ignoreTypes));
+export const isPresetIgnoredTypeName = (
+  presets: readonly DocgenPresetName[],
+  typeName: string,
+): boolean => {
+  const shortName = typeName.split(".").at(-1) ?? typeName;
+  return presets.some((preset) => {
+    const names = BUILTIN_PRESETS[preset].ignoreTypes;
+    return names.includes(typeName) || names.includes(shortName);
+  });
 };
 
 export const resolvePresetDisplayAlias = (
@@ -316,7 +323,7 @@ export const isPresetSemanticFallbackType = (
   return resolvePresetSemanticFallbackTypes(presets).includes(typeName);
 };
 
-export const resolvePresetTransparentTypes = (presets: readonly DocgenPresetName[]): string[] => {
+const resolvePresetTransparentTypes = (presets: readonly DocgenPresetName[]): string[] => {
   return uniquePresetValues(presets.flatMap((preset) => BUILTIN_PRESETS[preset].transparentTypes));
 };
 

@@ -1,73 +1,57 @@
-import type {
-  DocSchema,
-  DocgenProjectBuildResult,
-  DocgenProjectDiagnostic,
-} from "@synthfall/oxc-ts-docgen";
+import type { DocSchema, DocgenProjectDiagnostic } from "@synthfall/oxc-ts-docgen";
 import type { SourceMap } from "magic-string";
 
 import { formatDocgenDiagnostic } from "@synthfall/oxc-ts-docgen";
 import MagicString from "magic-string";
 import { parseSync } from "oxc-parser";
 
-import type { TypeSourceImportResolver } from "../registry/type-source-resolver";
-import type {
-  GetDocsCall,
-  GetDocsStaticTarget,
-  GetDocsTypeImport,
-} from "../scanner/get-docs-call-scanner";
-import type { VirtualModuleRequest } from "./transform-writer";
+import type { TypeRegistry } from "../registry/type-registry";
+import type { GetDocsCall, GetDocsStaticTarget } from "../scanner/get-docs-call-scanner";
 
-import {
-  extractExactTypeName,
-  resolveExportedTarget,
-  resolveTypeSource,
-} from "../registry/type-source-resolver";
+import { resolveExportedTarget } from "../registry/type-source-resolver";
 import {
   findGetDocsOnlyImportRanges,
   findVirtualImportInsertionOffset,
   scanGetDocsModule,
 } from "../scanner/get-docs-call-scanner";
-import { createInlineSchemaReplacement, createVirtualSchemaReplacement } from "./transform-writer";
-export type { VirtualModuleRequest } from "./transform-writer";
-export type TransformOutputMode = "inline" | "virtual";
+import { normalizePath } from "../utils/path-utils";
+import {
+  createInlineSchemaReplacement,
+  createVirtualBindingAllocator,
+  createVirtualSchemaReplacement,
+} from "./transform-writer";
+
+export type ScriptLang = "ts" | "tsx" | "js" | "jsx";
 export type TransformResult = {
   code: string;
   map: SourceMap;
   deps: string[];
-  virtualModules: string[];
 };
-export type TransformEdit = {
+type TransformEdit = {
   start: number;
   end: number;
   content: string;
 };
-export type TransformPlan = {
+type TransformPlan = {
   edits: TransformEdit[];
   deps: string[];
-  virtualModules: string[];
 };
-export type TransformCompiler = TypeSourceImportResolver & {
-  getDiagnostics: () => DocgenProjectDiagnostic[];
-  getSchemaBuildResult: (
-    typeName: string,
-    sourceFile: string,
-  ) => DocgenProjectBuildResult | undefined;
-  registerConsumer: (options: {
-    consumerModule: string;
-    typeName: string;
-    sourceFile: string;
-  }) => void;
-  registerConsumerModule: (consumerModule: string) => void;
-  registerFileDependency: (consumerModule: string, sourceFile: string) => void;
-};
+export type TransformCompiler = Pick<
+  TypeRegistry,
+  | "importResolver"
+  | "getConfigHash"
+  | "getDiagnostics"
+  | "getSchemaBuildResult"
+  | "registerConsumer"
+  | "registerConsumerModule"
+  | "registerFileDependency"
+>;
 export type TransformOptions = {
   compiler: TransformCompiler;
   failOnUnresolved?: boolean;
   onUnresolved?: (messages: string[]) => void;
-  outputMode?: TransformOutputMode;
-  createVirtualModuleId?: (request: VirtualModuleRequest) => string;
+  outputMode?: "inline" | "virtual";
   allocateVirtualBinding?: () => string;
-  allocateVirtualModuleIndex?: () => number;
 };
 export type TransformGetDocsOptions = {
   /**
@@ -79,122 +63,21 @@ export type TransformGetDocsOptions = {
    */
   id: string;
   /**
-   * Explicit parser language for virtual source slices such as Vue SFC script blocks.
+   * Explicit parser language for source slices such as Vue SFC script blocks; otherwise the parser
+   * infers it from `id`.
    */
-  lang?: "ts" | "tsx" | "js" | "jsx";
-  /**
-   * Internal transform services and behavior flags.
-   */
+  lang?: ScriptLang;
   options: TransformOptions;
 };
-type SchemaRequest = {
-  /**
-   * Type name requested by the getDocs call.
-   */
-  requestedTypeName: string;
-  /**
-   * Source file where the resolved type should be read.
-   */
-  sourceFile: string;
-  /**
-   * Resolved declaration name used for schema generation.
-   */
-  resolvedTypeName: string;
-  /**
-   * Direct resolution dependencies for this request.
-   */
-  deps: string[];
-  /**
-   * User-facing getDocs call label for diagnostics.
-   */
-  label: string;
-  /**
-   * Whether unchanged output should still be returned if schema generation fails.
-   */
-  watchOnUnchanged?: boolean;
-};
-type BuildResultFileDependenciesOptions = {
-  /**
-   * Schema build result containing dependency records.
-   */
-  result: DocgenProjectBuildResult;
-  /**
-   * Source file requested by the getDocs call.
-   */
-  sourceFile: string;
-};
-type UnresolvedTarget = {
-  /**
-   * User-facing reason why the target could not produce a schema.
-   */
-  message: string;
-  /**
-   * Dependency files that should still be tracked for recovery.
-   */
-  deps: string[];
-  /**
-   * Whether unchanged output should still be returned so Vite can watch deps.
-   */
-  watchOnUnchanged?: boolean;
-};
-type TargetResolution =
-  | {
-      /**
-       * Target is valid and can be compiled into a schema.
-       */
-      kind: "schema";
-      /**
-       * Schema generation request for the resolved target.
-       */
-      request: SchemaRequest;
-    }
-  | {
-      /**
-       * Target is invalid but may still carry recovery dependencies.
-       */
-      kind: "unresolved";
-      /**
-       * Unresolved target diagnostics and recovery metadata.
-       */
-      target: UnresolvedTarget;
-    };
-type RecordUnresolvedTargetOptions = {
-  /**
-   * Unresolved target to record.
-   */
-  target: UnresolvedTarget;
-  compiler: TransformCompiler;
-  /**
-   * Module that owns the getDocs call.
-   */
-  consumerModule: string;
-  /**
-   * Transform dependency accumulator.
-   */
-  deps: string[];
-  /**
-   * Transform unresolved-message accumulator.
-   */
-  unresolved: string[];
-};
-type ResolveStaticTargetOptions = {
-  target: GetDocsStaticTarget;
-  currentFile: string;
-  resolver: TypeSourceImportResolver;
-};
-type CompileSchemaOptions = {
-  request: SchemaRequest;
-  compiler: TransformCompiler;
-  consumerModule: string;
-  deps: string[];
-  unresolved: string[];
-};
-type BatchSchema = {
-  target: GetDocsStaticTarget;
-  schema: DocSchema;
-  sourceFile: string;
-  resolvedTypeName: string;
-};
+/**
+ * A getDocs target resolved to a schema request, or the reason it cannot produce one together with
+ * the files that can make it resolvable.
+ */
+type Target =
+  | { sourceFile: string; typeName: string; deps: string[]; label: string; unresolved?: never }
+  | { unresolved: string; deps: string[] };
+type CompiledTarget = { schema: DocSchema; sourceFile: string; typeName: string };
+
 export const transformGetDocs = (input: TransformGetDocsOptions): TransformResult | null => {
   const plan = planGetDocsTransform(input);
   return plan ? applyTransformPlan({ code: input.code, id: input.id, plan }) : null;
@@ -205,173 +88,129 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
   if (!code.includes("getDocs")) {
     return null;
   }
-  const result = parseSync(id, code, {
-    lang: lang ?? inferLang(id),
-    sourceType: "module",
-    preserveParens: false,
-  });
-  const program = result.program;
+  // Parser errors are not fatal here: oxc also reports recoverable type-level errors (for example
+  // TS1354) for modules Vite compiles, and the recovered AST still drives correct edits.
+  const { program } = parseSync(id, code, { lang, sourceType: "module", preserveParens: false });
   const scan = scanGetDocsModule(program, code);
-  const calls = scan.calls;
-  if (calls.length === 0) {
+  if (scan.calls.length === 0) {
     return null;
   }
-  options.compiler.registerConsumerModule(id);
+  const { compiler } = options;
+  compiler.registerConsumerModule(id);
   const deps: string[] = [];
-  const virtualModules: string[] = [];
   const virtualImports: string[] = [];
   const unresolved: string[] = [];
+  const diagnostics: string[] = [];
   const edits: TransformEdit[] = [];
   const transformedCallStarts = new Set<number>();
-  let hasUnchangedWatchDeps = false;
-  const compiler = options.compiler;
+  let watchUnchanged = false;
   const allocateVirtualBinding =
     options.allocateVirtualBinding ?? createVirtualBindingAllocator(code);
-  const allocateVirtualModuleIndex =
-    options.allocateVirtualModuleIndex ?? createVirtualModuleIndexAllocator();
-  const initialDiagnosticCount = compiler.getDiagnostics().length;
-  const compileTarget = (
-    resolution: TargetResolution,
-  ): { schema: DocSchema; request: SchemaRequest } | undefined => {
-    if (resolution.kind === "unresolved") {
-      if (
-        recordUnresolvedTarget({
-          target: resolution.target,
-          compiler,
-          consumerModule: id,
-          deps,
-          unresolved,
-        })
-      ) {
-        hasUnchangedWatchDeps = true;
-      }
-      return undefined;
+
+  const compile = (target: Target): CompiledTarget | undefined => {
+    deps.push(...target.deps);
+    for (const file of target.deps) {
+      compiler.registerFileDependency(id, file);
     }
-    const { request } = resolution;
-    const schema = compileSchema({ request, compiler, consumerModule: id, deps, unresolved });
-    if (!schema) {
-      if (request.watchOnUnchanged) {
-        hasUnchangedWatchDeps = true;
-      }
+    const fail = (message: string): undefined => {
+      unresolved.push(message);
+      watchUnchanged ||= target.deps.length > 0;
       return undefined;
+    };
+    if (target.unresolved !== undefined) {
+      diagnostics.push(
+        ...findTargetDiagnostics(compiler.getDiagnostics(), [id, ...target.deps]).map(
+          formatDocgenDiagnostic,
+        ),
+      );
+      return fail(target.unresolved);
     }
-    return { schema, request };
+    const { sourceFile, typeName, label } = target;
+    const result = compiler.getSchemaBuildResult(typeName, sourceFile);
+    compiler.registerConsumer({ consumerModule: id, typeName, sourceFile });
+    diagnostics.push(...(result?.diagnostics ?? []).map(formatDocgenDiagnostic));
+    if (!result?.schema) {
+      return fail(`${label} could not be resolved from ${sourceFile}`);
+    }
+    deps.push(
+      ...new Set([...result.dependencyRecords.map((record) => record.filePath), sourceFile]),
+    );
+    if (result.fallbackReason === "semanticFallbackUnavailable") {
+      return fail(
+        `${label} requires semantic fallback, but semantic fallback was unavailable for ${sourceFile}`,
+      );
+    }
+    return { schema: result.schema, sourceFile, typeName };
   };
-  const createReplacement = (
-    schema: DocSchema,
-    sourceFile: string,
-    resolvedTypeName: string,
-    requestedTypeName: string,
-  ): string => {
+
+  const schemaExpression = ({ schema, sourceFile, typeName }: CompiledTarget): string => {
     if (options.outputMode !== "virtual") {
       return createInlineSchemaReplacement(schema);
     }
     const virtual = createVirtualSchemaReplacement(
-      {
-        consumerFile: id,
-        sourceFile,
-        typeName: resolvedTypeName,
-        localTypeName: requestedTypeName,
-        index: allocateVirtualModuleIndex(),
-        bindingName: allocateVirtualBinding(),
-      },
-      options.createVirtualModuleId,
+      { sourceFile, typeName, configHash: compiler.getConfigHash() },
+      allocateVirtualBinding(),
     );
     virtualImports.push(virtual.importStatement);
-    virtualModules.push(virtual.moduleId);
     return virtual.replacement;
   };
-  for (let i = calls.length - 1; i >= 0; i--) {
-    const call = calls[i];
-    if (call.kind === "batch") {
-      if (!call.targets) {
-        unresolved.push(formatUnsupportedOptionsMessage(call.unsupportedReason, call.start));
-        continue;
-      }
-      const batchSchemas: BatchSchema[] = [];
-      for (const target of call.targets) {
-        const compiled = compileTarget(
-          resolveStaticTarget({ target, currentFile: id, resolver: compiler }),
-        );
-        if (!compiled) {
-          continue;
-        }
-        batchSchemas.push({
-          target,
-          schema: compiled.schema,
-          sourceFile: compiled.request.sourceFile,
-          resolvedTypeName: compiled.request.resolvedTypeName,
-        });
-      }
-      if (batchSchemas.length !== call.targets.length) {
-        continue;
-      }
-      const replacement =
-        options.outputMode === "virtual"
-          ? `[${batchSchemas
-              .map(
-                (item) =>
-                  `{...${createInlineSchemaReplacement(item.target.metadata)},"docs":${createReplacement(
-                    item.schema,
-                    item.sourceFile,
-                    item.resolvedTypeName,
-                    item.target.symbol,
-                  )}}`,
-              )
-              .join(",")}]`
-          : createInlineSchemaReplacement(
-              batchSchemas.map((item) => ({ ...item.target.metadata, docs: item.schema })),
-            );
-      edits.push({ start: call.start, end: call.end, content: replacement });
-      transformedCallStarts.add(call.start);
-      continue;
-    }
 
-    const targetResolution =
-      call.kind === "generic"
-        ? resolveGenericCall({
-            call,
-            typeImports: scan.typeImports,
-            currentFile: id,
-            resolver: compiler,
-            unresolved,
-          })
-        : resolveObjectCall({
-            call,
-            currentFile: id,
-            resolver: compiler,
-            unresolved,
-          });
-    if (!targetResolution) {
-      continue;
+  const replacementFor = (call: GetDocsCall): string | undefined => {
+    if (call.kind === "generic") {
+      const target = resolveGenericTarget(call, id, compiler);
+      if (typeof target === "string") {
+        unresolved.push(target);
+        return undefined;
+      }
+      const compiled = compile(target);
+      return compiled && schemaExpression(compiled);
     }
-    const compiled = compileTarget(targetResolution);
-    if (!compiled) {
-      continue;
+    if (!call.targets) {
+      unresolved.push(`getDocs options at ${call.start} ${call.unsupportedReason}.`);
+      return undefined;
     }
-    const replacement = createReplacement(
-      compiled.schema,
-      compiled.request.sourceFile,
-      compiled.request.resolvedTypeName,
-      compiled.request.requestedTypeName,
+    const compiled = call.targets.map((target) =>
+      compile(resolveStaticTarget(target, id, compiler)),
     );
-    edits.push({ start: call.start, end: call.end, content: replacement });
-    transformedCallStarts.add(call.start);
-  }
-  const diagnosticMessages = formatDiagnostics(compiler.getDiagnostics(), initialDiagnosticCount);
-  if (options?.failOnUnresolved && (unresolved.length > 0 || diagnosticMessages.length > 0)) {
-    const messages = uniqueMessages([...unresolved, ...diagnosticMessages]);
-    throw new Error(
-      [
-        `@synthfall/oxc-ts-docgen-vite could not compile all getDocs() calls in ${id}.`,
-        ...messages.map((message) => `- ${message}`),
-      ].join("\n"),
+    if (!compiled.every((item) => item !== undefined)) {
+      return undefined;
+    }
+    if (!call.batch) {
+      return schemaExpression(compiled[0]);
+    }
+    if (options.outputMode !== "virtual") {
+      return createInlineSchemaReplacement(
+        call.targets.map((target, index) => ({ ...target.metadata, docs: compiled[index].schema })),
+      );
+    }
+    const items = call.targets.map(
+      (target, index) =>
+        `{...${createInlineSchemaReplacement(target.metadata)},"docs":${schemaExpression(compiled[index])}}`,
     );
+    return `[${items.join(",")}]`;
+  };
+
+  for (const call of [...scan.calls].reverse()) {
+    const content = replacementFor(call);
+    if (content !== undefined) {
+      edits.push({ start: call.start, end: call.end, content });
+      transformedCallStarts.add(call.start);
+    }
   }
-  if (unresolved.length > 0 || diagnosticMessages.length > 0) {
-    options?.onUnresolved?.(uniqueMessages([...unresolved, ...diagnosticMessages]));
+
+  const messages = [...new Set([...unresolved, ...diagnostics])];
+  if (messages.length > 0) {
+    if (options.failOnUnresolved) {
+      throw new Error(
+        [
+          `@synthfall/oxc-ts-docgen-vite could not compile all getDocs() calls in ${id}.`,
+          ...messages.map((message) => `- ${message}`),
+        ].join("\n"),
+      );
+    }
+    options.onUnresolved?.(messages);
   }
-  if (edits.length === 0 && !hasUnchangedWatchDeps) {
+  if (edits.length === 0 && !watchUnchanged) {
     return null;
   }
   if (unresolved.length === 0) {
@@ -380,11 +219,10 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
   }
   if (virtualImports.length > 0) {
     const offset = findVirtualImportInsertionOffset(program, code);
-    const imports = virtualImports.join("\n");
     const separator = code[offset] === "\n" || code[offset] === "\r" ? "" : "\n";
-    edits.push({ start: offset, end: offset, content: `${imports}${separator}` });
+    edits.push({ start: offset, end: offset, content: `${virtualImports.join("\n")}${separator}` });
   }
-  return { edits, deps, virtualModules };
+  return { edits, deps };
 };
 
 export const applyTransformPlan = (options: {
@@ -393,9 +231,7 @@ export const applyTransformPlan = (options: {
   plan: TransformPlan;
 }): TransformResult => {
   const { code, id, plan } = options;
-
   const transformed = new MagicString(code);
-
   for (const edit of plan.edits) {
     if (edit.start === edit.end) {
       transformed.appendLeft(edit.start, edit.content);
@@ -403,244 +239,91 @@ export const applyTransformPlan = (options: {
       transformed.overwrite(edit.start, edit.end, edit.content);
     }
   }
-
   return {
     code: transformed.toString(),
-    map: transformed.generateMap({
-      source: id,
-      includeContent: true,
-      hires: "boundary",
-    }),
+    map: transformed.generateMap({ source: id, includeContent: true, hires: "boundary" }),
     deps: plan.deps,
-    virtualModules: plan.virtualModules,
   };
 };
-const resolveGenericCall = (options: {
-  call: Extract<GetDocsCall, { kind: "generic" }>;
-  typeImports: Map<string, GetDocsTypeImport>;
-  currentFile: string;
-  resolver: TypeSourceImportResolver;
-  unresolved: string[];
-}): TargetResolution | undefined => {
-  const { call, typeImports, currentFile, resolver, unresolved } = options;
-  const typeArgSource = call.typeArgText;
-  if (!typeArgSource) {
-    unresolved.push(`getDocs call at ${call.start} is missing a type argument`);
-    return undefined;
+
+/**
+ * Returns the target of a generic call, or a message when the call itself is unsupported.
+ */
+const resolveGenericTarget = (
+  call: Extract<GetDocsCall, { kind: "generic" }>,
+  currentFile: string,
+  compiler: TransformCompiler,
+): Target | string => {
+  if (!call.typeArgText) {
+    return `getDocs call at ${call.start} is missing a type argument`;
   }
-  const typeName =
-    call.typeArg && call.typeArgCount === 1 ? extractExactTypeName(call.typeArg) : undefined;
-  if (!typeName) {
-    unresolved.push(formatUnsupportedTypeArgumentMessage(typeArgSource, call.start));
-    return undefined;
+  if (!call.typeName) {
+    return [
+      `getDocs<${call.typeArgText}> at ${call.start} must use a plain named type reference.`,
+      "Name the type first, then call getDocs<Name>().",
+    ].join(" ");
   }
+  const label = `getDocs<${call.typeName}>`;
   if (call.hasNestedTypeBinding) {
-    unresolved.push(`getDocs<${typeName}> at ${call.start} refers to a nested type declaration`);
-    return undefined;
+    return `${label} at ${call.start} refers to a nested type declaration`;
   }
-  const resolvedSource = resolveTypeSource({
-    typeName,
-    typeImports,
-    currentFile,
-    resolver,
+  if (!call.typeImport) {
+    return { sourceFile: currentFile, typeName: call.typeName, deps: [], label };
+  }
+  const { importSource, importedName } = call.typeImport;
+  return resolveExported(compiler, importSource, importedName, currentFile, label, (status) =>
+    [
+      `${label} imports ${importedName} from ${JSON.stringify(importSource)}, but the target module`,
+      status === "moduleUnresolved" ? "could not be resolved" : "does not export that type",
+    ].join(" "),
+  );
+};
+
+const resolveStaticTarget = (
+  target: GetDocsStaticTarget,
+  currentFile: string,
+  compiler: TransformCompiler,
+): Target => {
+  const label = `getDocs({ path: ${JSON.stringify(target.path)}, symbol: ${JSON.stringify(target.symbol)} })`;
+  return resolveExported(compiler, target.path, target.symbol, currentFile, label, (status) =>
+    status === "moduleUnresolved"
+      ? `${label} could not resolve the target module`
+      : `${label} resolved ${JSON.stringify(target.path)}, but ${target.symbol} is not exported by the target module`,
+  );
+};
+
+const resolveExported = (
+  compiler: TransformCompiler,
+  specifier: string,
+  importedName: string,
+  fromFile: string,
+  label: string,
+  message: (status: "moduleUnresolved" | "symbolUnexported") => string,
+): Target => {
+  const resolved = resolveExportedTarget(compiler.importResolver, {
+    specifier,
+    importedName,
+    fromFile,
   });
-  if (!resolvedSource) {
-    return {
-      kind: "schema",
-      request: {
-        requestedTypeName: typeName,
-        sourceFile: currentFile,
-        resolvedTypeName: typeName,
-        deps: [],
-        label: `getDocs<${typeName}>`,
-      },
-    };
-  }
-  const label = `getDocs<${typeName}>`;
-  const { target } = resolvedSource;
-  if (target.status === "resolved") {
-    return {
-      kind: "schema",
-      request: {
-        requestedTypeName: typeName,
-        sourceFile: target.filePath,
-        resolvedTypeName: target.typeName,
-        deps: target.deps,
-        label,
-      },
-    };
-  }
-  return {
-    kind: "unresolved",
-    target: {
-      deps: target.deps,
-      message:
-        target.status === "moduleUnresolved"
-          ? `${label} imports ${resolvedSource.importedName} from ${JSON.stringify(
-              resolvedSource.importSource,
-            )}, but the target module could not be resolved`
-          : `${label} imports ${resolvedSource.importedName} from ${JSON.stringify(
-              resolvedSource.importSource,
-            )}, but the target module does not export that type`,
-      watchOnUnchanged: target.deps.length > 0,
-    },
-  };
+  return resolved.status === "resolved"
+    ? { sourceFile: resolved.filePath, typeName: resolved.typeName, deps: resolved.deps, label }
+    : { unresolved: message(resolved.status), deps: resolved.deps };
 };
-const resolveObjectCall = (options: {
-  call: Extract<GetDocsCall, { kind: "object" }>;
-  currentFile: string;
-  resolver: TypeSourceImportResolver;
-  unresolved: string[];
-}): TargetResolution | undefined => {
-  const { call, currentFile, resolver, unresolved } = options;
-  if (!call.target) {
-    unresolved.push(formatUnsupportedOptionsMessage(call.unsupportedReason, call.start));
-    return undefined;
-  }
-  return resolveStaticTarget({ target: call.target, currentFile, resolver });
-};
-const resolveStaticTarget = (options: ResolveStaticTargetOptions): TargetResolution => {
-  const { target, currentFile, resolver } = options;
-  const label = formatStaticTargetLabel(target);
-  const resolved = resolveExportedTarget({
-    specifier: target.path,
-    importedName: target.symbol,
-    fromFile: currentFile,
-    resolver,
-  });
-  if (resolved.status === "resolved") {
-    return {
-      kind: "schema",
-      request: {
-        requestedTypeName: target.symbol,
-        sourceFile: resolved.filePath,
-        resolvedTypeName: resolved.typeName,
-        deps: resolved.deps,
-        label,
-        watchOnUnchanged: true,
-      },
-    };
-  }
-  return {
-    kind: "unresolved",
-    target: {
-      deps: resolved.deps,
-      message:
-        resolved.status === "moduleUnresolved"
-          ? `${label} could not resolve the target module`
-          : `${label} resolved ${JSON.stringify(target.path)}, but ${
-              target.symbol
-            } is not exported by the target module`,
-      watchOnUnchanged: resolved.deps.length > 0,
-    },
-  };
-};
-const recordUnresolvedTarget = (options: RecordUnresolvedTargetOptions): boolean => {
-  const { target, compiler, consumerModule, deps, unresolved } = options;
-  registerFileDependencies({ files: target.deps, compiler, consumerModule, deps });
-  unresolved.push(target.message);
-  return target.watchOnUnchanged === true && target.deps.length > 0;
-};
-const compileSchema = (options: CompileSchemaOptions): DocSchema | undefined => {
-  const { request, compiler, consumerModule, deps, unresolved } = options;
-  registerFileDependencies({ files: request.deps, compiler, consumerModule, deps });
-  const result = compiler.getSchemaBuildResult(request.resolvedTypeName, request.sourceFile);
-  compiler.registerConsumer({
-    consumerModule,
-    typeName: request.resolvedTypeName,
-    sourceFile: request.sourceFile,
-  });
-  if (!result?.schema) {
-    unresolved.push(`${request.label} could not be resolved from ${request.sourceFile}`);
-    return undefined;
-  }
-  deps.push(...getBuildResultFileDependencies({ result, sourceFile: request.sourceFile }));
-  if (result.fallbackReason === "semanticFallbackUnavailable") {
-    unresolved.push(
-      `${request.label} requires semantic fallback, but semantic fallback was unavailable for ${request.sourceFile}`,
-    );
-    return undefined;
-  }
-  return result.schema;
-};
-const registerFileDependencies = (options: {
-  files: string[];
-  compiler: TransformCompiler;
-  consumerModule: string;
-  deps: string[];
-}): void => {
-  const { files, compiler, consumerModule, deps } = options;
-  deps.push(...files);
-  for (const file of files) {
-    compiler.registerFileDependency(consumerModule, file);
-  }
-};
-const getBuildResultFileDependencies = (options: BuildResultFileDependenciesOptions): string[] => {
-  const { result, sourceFile } = options;
-  const files = result.dependencyRecords.map((record) => record.filePath);
-  files.push(sourceFile);
-  return [...new Set(files)];
-};
-const inferLang = (fileName: string): "ts" | "tsx" | "js" | "jsx" => {
-  if (fileName.endsWith(".tsx")) {
-    return "tsx";
-  }
 
-  if (fileName.endsWith(".jsx")) {
-    return "jsx";
-  }
-
-  if (fileName.endsWith(".js") || fileName.endsWith(".mjs")) {
-    return "js";
-  }
-
-  return "ts";
-};
-export const createVirtualBindingAllocator = (source: string): (() => string) => {
-  const identifiers = new Set(source.match(/[A-Za-z_$][\w$]*/g) ?? []);
-  let index = 0;
-
-  return () => {
-    let candidate = `__oxcTsDocgenSchema${index++}`;
-    while (identifiers.has(candidate)) {
-      candidate = `__oxcTsDocgenSchema${index++}`;
-    }
-    identifiers.add(candidate);
-    return candidate;
-  };
-};
-export const createVirtualModuleIndexAllocator = (): (() => number) => {
-  let index = 0;
-  return () => index++;
-};
-const formatDiagnostics = (
+/**
+ * An unresolved target has no build result, so report the project setup diagnostics and those
+ * concerning the files the failed target resolution touched.
+ */
+const findTargetDiagnostics = (
   diagnostics: DocgenProjectDiagnostic[],
-  initialDiagnosticCount: number,
-): string[] => {
-  return diagnostics
-    .filter(
-      (diagnostic, index) =>
-        diagnostic.code !== "module-resolution-failed" || index >= initialDiagnosticCount,
-    )
-    .map(formatDocgenDiagnostic);
-};
-const uniqueMessages = (messages: string[]): string[] => {
-  return [...new Set(messages)];
-};
-const formatUnsupportedOptionsMessage = (
-  unsupportedReason: string | undefined,
-  start: number,
-): string => {
-  return `getDocs options at ${start} ${unsupportedReason ?? "must be static"}.`;
-};
-const formatStaticTargetLabel = (target: GetDocsStaticTarget): string => {
-  return `getDocs({ path: ${JSON.stringify(target.path)}, symbol: ${JSON.stringify(
-    target.symbol,
-  )} })`;
-};
-const formatUnsupportedTypeArgumentMessage = (typeArgSource: string, start: number): string => {
-  return [
-    `getDocs<${typeArgSource}> at ${start} must use a plain named type reference.`,
-    "Name the type first, then call getDocs<Name>().",
-  ].join(" ");
+  files: string[],
+): DocgenProjectDiagnostic[] => {
+  const targetFiles = new Set(files.map(normalizePath));
+  return diagnostics.filter(
+    (diagnostic) =>
+      diagnostic.code.startsWith("tsconfig-") ||
+      diagnostic.code === "resolver-setup-failed" ||
+      (diagnostic.filePath !== undefined && targetFiles.has(normalizePath(diagnostic.filePath))) ||
+      (diagnostic.importer !== undefined && targetFiles.has(normalizePath(diagnostic.importer))),
+  );
 };

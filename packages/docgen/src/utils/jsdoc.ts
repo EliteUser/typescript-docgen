@@ -19,54 +19,13 @@ export type JSDocData = {
    */
   defaultValue: string | undefined;
 };
-const EMPTY_JSDOC: JSDocData = {
-  description: "",
-  tags: {},
-  defaultValue: undefined,
-};
-export type ExtractJSDocForNodeOptions = {
-  /**
-   * Parsed source that owns the target node.
-   */
+// A fresh object each time: callers own the returned tags record.
+const emptyJSDoc = (): JSDocData => ({ description: "", tags: {}, defaultValue: undefined });
+export const extractJSDocForNode = (options: {
   parsed: ParsedSource;
-  /**
-   * Start offset of the target AST node.
-   */
   nodeStart: number;
-  /**
-   * Optional custom parsers keyed by tag name.
-   */
   tagParsers?: Record<string, DocTagParser>;
-};
-type FindPrecedingJSDocOptions = {
-  /**
-   * Sorted JSDoc comments from the parsed source index.
-   */
-  comments: Comment[];
-  /**
-   * Start offset of the target AST node.
-   */
-  nodeStart: number;
-  /**
-   * Full source text used to verify whitespace gaps.
-   */
-  source: string;
-};
-type ParseSingleTagValueOptions = {
-  /**
-   * Raw tag string passed to the configured parser.
-   */
-  parserValue: string;
-  /**
-   * Value to keep if the configured parser throws.
-   */
-  fallback: DocTagValue;
-  /**
-   * Configured parser for the tag.
-   */
-  parser: DocTagParser;
-};
-export const extractJSDocForNode = (options: ExtractJSDocForNodeOptions): JSDocData => {
+}): JSDocData => {
   const { parsed, nodeStart, tagParsers = {} } = options;
   const comment = findPrecedingJSDoc({
     comments: parsed.index.jsdocComments,
@@ -74,13 +33,17 @@ export const extractJSDocForNode = (options: ExtractJSDocForNodeOptions): JSDocD
     source: parsed.source,
   });
   if (!comment) {
-    return { ...EMPTY_JSDOC };
+    return emptyJSDoc();
   }
 
   return applyJSDocTagParsers(parseCachedJSDocComment(comment), tagParsers);
 };
 const parsedCommentCache = new WeakMap<Comment, JSDocData>();
-const findPrecedingJSDoc = (options: FindPrecedingJSDocOptions): Comment | undefined => {
+const findPrecedingJSDoc = (options: {
+  comments: Comment[];
+  nodeStart: number;
+  source: string;
+}): Comment | undefined => {
   const { comments, nodeStart, source } = options;
   let low = 0;
   let high = comments.length - 1;
@@ -116,11 +79,11 @@ const parseCachedJSDocComment = (comment: Comment): JSDocData => {
   parsedCommentCache.set(comment, parsed);
   return parsed;
 };
-export const parseJSDocComment = (rawValue: string): JSDocData => {
+const parseJSDocComment = (rawValue: string): JSDocData => {
   const commentText = `/*${rawValue}*/`;
   const parsed = parseJSDoc(commentText);
   if (parsed.length === 0) {
-    return { ...EMPTY_JSDOC };
+    return emptyJSDoc();
   }
   const block = parsed[0];
   return collectJSDocData(
@@ -206,7 +169,11 @@ const parseTagValue = (value: DocTagValue, parser: DocTagParser): DocTagValue =>
   }
   return cloneTagValue(value);
 };
-const parseSingleTagValue = (options: ParseSingleTagValueOptions): DocTagValue => {
+const parseSingleTagValue = (options: {
+  parserValue: string;
+  fallback: DocTagValue;
+  parser: DocTagParser;
+}): DocTagValue => {
   const { parserValue, fallback, parser } = options;
   try {
     return parser(parserValue);

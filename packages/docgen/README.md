@@ -78,6 +78,13 @@ The CLI prints `DocSchema` JSON and supports serializable config options such as
 `include`, `exclude`, `ignoreTypes`, `maxDepth`, `externalTypes`, and
 `tsconfig`.
 
+Options may appear before or after the two positional arguments and accept
+either `--name value` or `--name=value`. Run `oxc-ts-docgen --help` for the full
+list. Unknown options, missing values, and invalid `--max-depth` or
+`--external-types` values fail with `[invalid-arguments]`; unreadable or invalid
+config files fail with `[invalid-configuration]`. Both exit with code 1; excluded
+files, unresolved types, and `--fail-on-diagnostics` failures exit with code 2.
+
 `include` and `exclude` are positive standard glob patterns supporting braces,
 character classes, extglobs, `?`, `*`, and `**`; use `exclude` instead of a
 leading negation. Scans include hidden sources, skip `.git`, `node_modules`,

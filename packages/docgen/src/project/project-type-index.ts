@@ -26,7 +26,7 @@ export type ProjectTypeIndexEntry = {
   startup: boolean;
 };
 
-export type ProcessProjectFileResult = {
+type ProcessProjectFileResult = {
   /**
    * Type keys previously indexed for the processed file.
    */
@@ -37,48 +37,6 @@ export type ProcessProjectFileResult = {
   entries: ProjectTypeIndexEntry[];
 };
 
-export type ProjectTypeIndexOptions = {
-  /**
-   * Resolved docgen configuration used for scanning and parsing policy.
-   */
-  config: DocgenConfig;
-  /**
-   * Resolver whose parse cache should back the project index.
-   */
-  resolver: TypeResolver;
-  /**
-   * Stable configuration hash included in type cache keys.
-   */
-  configHash: string;
-  /**
-   * Startup indexing and eager build policy.
-   */
-  buildMode?: ProjectIndexBuildMode;
-};
-
-export type ProjectTypeKeyOptions = {
-  /**
-   * Source file that owns the type declaration.
-   */
-  filePath: string;
-  /**
-   * Type declaration name.
-   */
-  typeName: string;
-};
-
-type CreateProjectTypeKeyOptions = ProjectTypeKeyOptions & {
-  /**
-   * Stable configuration hash included in type cache keys.
-   */
-  configHash: string;
-};
-
-const createProjectTypeKey = (options: CreateProjectTypeKeyOptions): string => {
-  const { filePath, typeName, configHash } = options;
-  return `${configHash}:${normalizePath(filePath)}:${typeName}`;
-};
-
 export class ProjectTypeIndex {
   private readonly config: DocgenConfig;
   private readonly resolver: TypeResolver;
@@ -86,7 +44,12 @@ export class ProjectTypeIndex {
   private readonly buildMode: ProjectIndexBuildMode;
   private readonly fileToKeys = new Map<string, Set<string>>();
 
-  constructor(options: ProjectTypeIndexOptions) {
+  constructor(options: {
+    config: DocgenConfig;
+    resolver: TypeResolver;
+    configHash: string;
+    buildMode?: ProjectIndexBuildMode;
+  }) {
     const { config, resolver, configHash, buildMode = "eagerAll" } = options;
 
     this.config = config;
@@ -160,9 +123,9 @@ export class ProjectTypeIndex {
     return this.fileToKeys.has(normalizePath(filePath));
   }
 
-  getTypeKey(options: ProjectTypeKeyOptions): string {
+  getTypeKey(options: { filePath: string; typeName: string }): string {
     const { filePath, typeName } = options;
-    return createProjectTypeKey({ filePath, typeName, configHash: this.configHash });
+    return `${this.configHash}:${normalizePath(filePath)}:${typeName}`;
   }
 
   clear(): void {

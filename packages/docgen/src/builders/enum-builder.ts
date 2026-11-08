@@ -7,14 +7,12 @@ import type { DocProperty, DocType } from "../schema/doc-schema";
 import { extractJSDocForNode } from "../utils/jsdoc";
 import { offsetToLocation } from "../utils/source-location";
 
-type BuildEnumMembersOptions = {
+export const buildEnumMembers = (options: {
   decl: TSEnumDeclaration;
   parsed: ParsedSource;
   filePath: string;
   config: DocgenConfig;
-};
-
-export const buildEnumMembers = (options: BuildEnumMembersOptions): DocProperty[] => {
+}): DocProperty[] => {
   const { decl, parsed, filePath, config } = options;
   const members = decl.body.members;
   let nextAutoValue: number | undefined = 0;
@@ -52,16 +50,13 @@ const enumMemberName = (member: TSEnumMember): string => {
   }
   return member.id.type === "Literal" && member.id.value != null ? String(member.id.value) : "";
 };
-type EvaluateEnumMemberTypeOptions = {
+
+const evaluateEnumMemberType = (options: {
   member: TSEnumMember;
   parsed: ParsedSource;
   nextAutoValue: number | undefined;
   fallbackName: string;
-};
-
-const evaluateEnumMemberType = (
-  options: EvaluateEnumMemberTypeOptions,
-): {
+}): {
   type: DocType;
   nextAutoValue: number | undefined;
 } => {
@@ -138,15 +133,12 @@ const numericEnumExpressionValue = (initializer: Expression): number | undefined
   }
   return undefined;
 };
-type EvaluateNumericBinaryExpressionOptions = {
+
+const evaluateNumericBinaryExpression = (options: {
   left: number;
   operator: string | undefined;
   right: number;
-};
-
-const evaluateNumericBinaryExpression = (
-  options: EvaluateNumericBinaryExpressionOptions,
-): number | undefined => {
+}): number | undefined => {
   const { left, operator, right } = options;
   switch (operator) {
     case "+":

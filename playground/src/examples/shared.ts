@@ -1,9 +1,7 @@
 import type {
   ComponentPropsWithoutRef,
-  ComponentPropsWithRef,
   CSSProperties,
   ElementType,
-  JSX,
   ReactElement,
   ReactNode,
   Ref,
@@ -80,8 +78,6 @@ export type ComponentFieldBaseProps = ComponentDOMProps &
     hint?: ReactNode;
   };
 
-export type ComponentTag = keyof JSX.IntrinsicElements;
-
 export type ComponentPolymorphicProps<
   BaseProps extends object,
   T extends ElementType = ElementType,
@@ -91,25 +87,6 @@ export type ComponentPolymorphicProps<
    */
   as?: T;
 } & Omit<ComponentPropsWithoutRef<T>, keyof BaseProps | "as">;
-
-export type ComponentPolymorphicRender<
-  BaseProps extends object,
-  Type extends ElementType = ElementType,
-  DefaultType extends Type = Type,
-> = {
-  <T extends Type = DefaultType>(
-    props: ComponentPolymorphicProps<BaseProps, T> & {
-      /**
-       * Ref forwarded to the rendered element.
-       */
-      ref?: ComponentPropsWithRef<T>["ref"];
-    },
-  ): ReactNode;
-  /**
-   * Debug display name used by React DevTools.
-   */
-  displayName?: string;
-};
 
 export type ComponentRange<T> = {
   /**

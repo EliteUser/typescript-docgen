@@ -1,13 +1,18 @@
 import type { DocProperty, DocTagValue } from "@synthfall/oxc-ts-docgen";
 
-import { formatDocType } from "../doc-type/doc-type-format";
+import type { RelatedIndex } from "../doc-type/related-index";
+
+import { DocTypeView } from "../doc-type/doc-type-view";
 import styles from "./arg-table.module.css";
+
+const HEADINGS = ["Name", "Type", "Required", "Default", "Description"];
 
 type ArgTableProps = {
   properties: DocProperty[];
+  related: RelatedIndex;
 };
 
-export const ArgTable = ({ properties }: ArgTableProps) => {
+export const ArgTable = ({ properties, related }: ArgTableProps) => {
   const rows = [...properties].sort((left, right) => left.name.localeCompare(right.name));
 
   return (
@@ -15,21 +20,11 @@ export const ArgTable = ({ properties }: ArgTableProps) => {
       <table className={styles.table}>
         <thead>
           <tr>
-            <th className={styles.heading} scope="col">
-              Name
-            </th>
-            <th className={styles.heading} scope="col">
-              Type
-            </th>
-            <th className={styles.heading} scope="col">
-              Required
-            </th>
-            <th className={styles.heading} scope="col">
-              Default
-            </th>
-            <th className={styles.heading} scope="col">
-              Description
-            </th>
+            {HEADINGS.map((heading) => (
+              <th key={heading} className={styles.heading} scope="col">
+                {heading}
+              </th>
+            ))}
           </tr>
         </thead>
         <tbody>
@@ -37,7 +32,9 @@ export const ArgTable = ({ properties }: ArgTableProps) => {
             <tr key={row.name} className={styles.row}>
               <td className={`${styles.cell} ${styles.nameCell}`}>{row.name}</td>
               <td className={`${styles.cell} ${styles.typeCell}`}>
-                <code>{formatDocType(row.type)}</code>
+                <code>
+                  <DocTypeView type={row.type} related={related} />
+                </code>
               </td>
               <td
                 className={`${styles.cell} ${row.optional ? styles.optionalCell : styles.requiredCell}`}
@@ -57,25 +54,16 @@ export const ArgTable = ({ properties }: ArgTableProps) => {
 };
 
 const DescriptionCell = ({ property }: { property: DocProperty }) => {
-  const deprecated = property.tags.deprecated;
-  const deprecatedLabel = deprecated === undefined ? undefined : formatTagValue(deprecated);
-  if (!property.description && deprecated === undefined) {
-    return null;
-  }
-
+  const { deprecated } = property.tags;
   return (
     <div className={styles.descriptionStack}>
-      {property.description ? (
-        <p className={styles.descriptionText}>{property.description}</p>
-      ) : null}
-      {deprecated !== undefined ? (
+      {property.description && <p className={styles.descriptionText}>{property.description}</p>}
+      {deprecated !== undefined && (
         <div className={styles.descriptionTag}>
           <span className={styles.descriptionTagLabel}>Deprecated</span>
-          {deprecatedLabel ? (
-            <span className={styles.descriptionTagBody}>{deprecatedLabel}</span>
-          ) : null}
+          <span className={styles.descriptionTagBody}>{formatTagValue(deprecated)}</span>
         </div>
-      ) : null}
+      )}
     </div>
   );
 };

@@ -1,94 +1,58 @@
 import type { SchemaBuildDependencyRecorder } from "../graph/schema-build-dependency-recorder";
 import type { DocgenConfig } from "../public/config";
-import type { DocEntry } from "../schema/doc-schema";
+import type { DocEntry, DocSchema } from "../schema/doc-schema";
 import type { ParsedSource } from "./parser";
 import type { ReferenceAnnotationContext } from "./reference-annotation";
 import type { TypeResolver } from "./resolver";
-import type { ReferencedTypeRecord } from "./source-reference-collector";
 
-import { normalizePath, uniqueFiles } from "../utils/path-utils";
-import { isIgnoredTypeName } from "./ignored-types";
+import { normalizePath } from "../utils/path-utils";
 import {
   annotateEntryReferences,
-  createReferenceAnnotationContext,
-  getParsedForFile,
-  getSourceTextForFile,
+  findInSourceFiles,
+  isIgnoredReferenceName,
 } from "./reference-annotation";
 import { resolveDocEntry } from "./resolution-controller";
 import { collectReferencedTypeRecords } from "./source-reference-collector";
 
-const typeKey = (filePath: string, typeName: string): string => {
-  return `${normalizePath(filePath)}:${typeName}`;
-};
+const typeKey = (filePath: string, typeName: string): string =>
+  `${normalizePath(filePath)}:${typeName}`;
 
-export type BuildRelatedDocEntriesOptions = {
-  primary: DocEntry;
-  filePath: string;
-  resolver: TypeResolver;
-  config: DocgenConfig;
-  parsedOverride?: ParsedSource;
-  /**
-   * In-memory source text for the root file when no on-disk file exists.
-   */
-  sourceTextOverride?: string;
-  dependencyRecorder?: SchemaBuildDependencyRecorder;
-};
-
-export const buildRelatedDocEntries = (options: BuildRelatedDocEntriesOptions): DocEntry[] => {
-  const {
-    primary,
-    filePath,
-    resolver,
-    config,
-    parsedOverride,
-    sourceTextOverride,
-    dependencyRecorder,
-  } = options;
-  const parsed = parsedOverride ?? resolver.parseFileCached(filePath);
-
-  if (!parsed) {
-    return [];
-  }
-
+const buildRelatedDocEntries = (
+  primary: DocEntry,
+  context: ReferenceAnnotationContext,
+): DocEntry[] => {
+  const { rootFile, resolver, config } = context;
   const result: DocEntry[] = [];
-  const seenEntries = new Set<string>([typeKey(primary.source.filePath || filePath, primary.name)]);
+  const seenEntries = new Set([typeKey(primary.source.filePath || rootFile, primary.name)]);
   const processedRefs = new Set<string>();
-  const context = createReferenceAnnotationContext({
-    rootFile: filePath,
-    resolver,
-    config,
-    parsedOverride: parsed,
-    sourceTextOverride,
-    dependencyRecorder,
-  });
-  const queue = collectReferencedTypeRecords({ entry: primary, fallbackFilePath: filePath });
+  const queue = collectReferencedTypeRecords({ entry: primary, fallbackFilePath: rootFile });
 
   for (let index = 0; index < queue.length; index++) {
     const candidate = queue[index];
     const refKey = `${candidate.name}:${candidate.sourceFiles.join("|")}`;
-
     if (processedRefs.has(refKey)) {
       continue;
     }
-
     processedRefs.add(refKey);
 
-    if (isIgnoredTypeName({ config, name: candidate.name })) {
+    if (isIgnoredReferenceName(candidate.name, candidate.sourceFiles, context)) {
       continue;
     }
-
-    const resolved = resolveRelatedCandidate({
-      candidate,
-      context,
-    });
-
+    const resolved = findInSourceFiles(candidate.sourceFiles, context, (fromFile, fromParsed) =>
+      resolver.resolveType({ typeName: candidate.name, fromFile, fromParsed }),
+    );
     if (!resolved) {
       continue;
     }
+    context.dependencyRecorder.recordResolvedType({
+      resolved,
+      ownerFile: rootFile,
+      entryName: candidate.name,
+      referencedName: candidate.name,
+    });
 
     const declName = resolved.decl.id.name;
     const entryKey = typeKey(resolved.filePath, declName);
-
     if (seenEntries.has(entryKey)) {
       continue;
     }
@@ -98,146 +62,60 @@ export const buildRelatedDocEntries = (options: BuildRelatedDocEntriesOptions): 
         parsed: resolved.parsed,
         typeName: declName,
         filePath: resolved.filePath,
-        sourceText: getSourceTextForFile(resolved.filePath, context),
+        sourceText:
+          normalizePath(resolved.filePath) === rootFile ? context.rootSourceText : undefined,
       },
       config,
       resolver,
     }).entry;
-
     if (!entry) {
       continue;
     }
 
     seenEntries.add(entryKey);
     result.push(entry);
-
-    for (const nested of collectReferencedTypeRecords({
-      entry,
-      fallbackFilePath: resolved.filePath,
-    })) {
-      if (isIgnoredTypeName({ config, name: nested.name })) {
-        continue;
-      }
-
-      queue.push(nested);
-    }
+    queue.push(...collectReferencedTypeRecords({ entry, fallbackFilePath: resolved.filePath }));
   }
 
   return result;
 };
 
-type ResolveRelatedCandidateOptions = {
-  /**
-   * Reference candidate with its local source resolution contexts.
-   */
-  candidate: ReferencedTypeRecord;
-  /**
-   * Shared resolver, config, and parsed-source cache.
-   */
-  context: ReferenceAnnotationContext;
-};
-
-const resolveRelatedCandidate = (options: ResolveRelatedCandidateOptions) => {
-  const { candidate, context } = options;
-
-  for (const filePath of uniqueFiles(candidate.sourceFiles)) {
-    const parsed = getParsedForFile(filePath, context);
-    if (!parsed) {
-      continue;
-    }
-
-    const resolved = context.resolver.resolveType({
-      typeName: candidate.name,
-      fromFile: filePath,
-      fromParsed: parsed,
-    });
-
-    if (resolved) {
-      context.dependencyRecorder?.recordResolvedType({
-        resolved,
-        ownerFile: context.rootFile,
-        entryName: candidate.name,
-        referencedName: candidate.name,
-      });
-      return resolved;
-    }
-  }
-
-  return undefined;
-};
-
-export type AttachRelatedToSchemaOptions = {
-  schema: {
-    version: 1;
-    entries: DocEntry[];
-    related?: DocEntry[];
-  };
+/**
+ * Builds the related entries of `entry`, annotates every reference with its target, and records the
+ * resulting schema dependencies.
+ */
+export const attachRelatedToSchema = (options: {
+  entry: DocEntry;
   filePath: string;
-  resolver: TypeResolver;
-  config: DocgenConfig;
-  parsedOverride?: ParsedSource;
+  parsed: ParsedSource;
   /**
    * In-memory source text for the root file when no on-disk file exists.
    */
-  sourceTextOverride?: string;
-  dependencyRecorder?: SchemaBuildDependencyRecorder;
-};
-
-export const attachRelatedToSchema = (
-  options: AttachRelatedToSchemaOptions,
-): {
-  version: 1;
-  entries: DocEntry[];
-  related: DocEntry[];
-} => {
-  const {
-    schema,
-    filePath,
+  sourceText: string | undefined;
+  resolver: TypeResolver;
+  config: DocgenConfig;
+  dependencyRecorder: SchemaBuildDependencyRecorder;
+}): DocSchema => {
+  const { entry, filePath, parsed, sourceText, resolver, config, dependencyRecorder } = options;
+  const context: ReferenceAnnotationContext = {
+    rootFile: normalizePath(filePath),
+    rootParsed: parsed,
+    rootSourceText: sourceText,
     resolver,
     config,
-    parsedOverride,
-    sourceTextOverride,
     dependencyRecorder,
-  } = options;
-  const main = schema.entries[0];
-
-  if (!main) {
-    return { version: 1, entries: schema.entries, related: [] };
-  }
-
-  const related = buildRelatedDocEntries({
-    primary: main,
-    filePath,
-    resolver,
-    config,
-    parsedOverride,
-    sourceTextOverride,
-    dependencyRecorder,
-  });
-  const context = createReferenceAnnotationContext({
-    rootFile: filePath,
-    resolver,
-    config,
-    parsedOverride,
-    sourceTextOverride,
-    dependencyRecorder,
-  });
-
-  const annotatedEntries = schema.entries.map((entry) =>
-    annotateEntryReferences(entry, context, true),
-  );
-  const annotatedRelated = related.map((entry) => annotateEntryReferences(entry, context, true));
-
-  for (const entry of annotatedEntries) {
-    dependencyRecorder?.recordEntry(entry, false);
-  }
-  for (const entry of annotatedRelated) {
-    dependencyRecorder?.recordEntry(entry, true);
-  }
-
-  return {
-    version: 1,
-    entries: annotatedEntries,
-    related: annotatedRelated,
+    parsedCache: new Map(),
   };
+  const related = buildRelatedDocEntries(entry, context);
+  const annotatedEntry = annotateEntryReferences(entry, context);
+  const annotatedRelated = related.map((relatedEntry) =>
+    annotateEntryReferences(relatedEntry, context),
+  );
+
+  dependencyRecorder.recordEntry(annotatedEntry, false);
+  for (const relatedEntry of annotatedRelated) {
+    dependencyRecorder.recordEntry(relatedEntry, true);
+  }
+
+  return { version: 1, entries: [annotatedEntry], related: annotatedRelated };
 };

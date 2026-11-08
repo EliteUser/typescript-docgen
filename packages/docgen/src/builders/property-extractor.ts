@@ -1,148 +1,89 @@
-import type { TSSignature, TSType } from "oxc-parser";
+import type { TSSignature, TSType, TSTypeReference } from "oxc-parser";
 
 import type { DocgenConfig } from "../public/config";
-import type { GenericDocPolicy } from "../resolver/generic-doc-policy";
+import type { GenericDocPolicy } from "../resolver/generic-substitution";
 import type { ParsedSource } from "../resolver/parser";
 import type { TypeResolver } from "../resolver/resolver";
 import type { DocProperty } from "../schema/doc-schema";
-import type { StaticExtractionState } from "./property-extraction-diagnostics";
+import type { StaticExtractionState } from "./property-extraction-result";
 
-import { mergeUnionDocProperty } from "../model/property-merge";
+import { mergeUnionProperties } from "../model/doc-type-utils";
 import { isPresetSemanticFallbackType, isPresetTransparentType } from "../public/presets";
-import { createGenericDocPolicy } from "../resolver/generic-doc-policy";
-import {
-  applyTypeSubstitutionsToProperties,
-  buildTypeSubstitutions,
-} from "../resolver/generic-substitution";
-import { isIgnoredTypeName } from "../resolver/ignored-types";
-import { resolveExtends } from "./heritage-builder";
-import { recordBoundedExtractionDiagnostic } from "./property-extraction-diagnostics";
+import { isIgnoredSourceTypeName } from "../resolver/ignored-types";
+import { expandDeclaration } from "./heritage-builder";
 import {
   isKnownUtilityType,
   isObjectLikeUnionType,
   isSemanticObjectBoundary,
-  MAX_EXTENDS_DEPTH,
+  MAX_EXTRACTION_DEPTH,
 } from "./property-extraction-policy";
-import { hasUnresolvedExtraction } from "./property-extraction-result";
 import {
-  buildStaticPropertiesFromSignatures,
   buildUnresolvedExtractionProperty,
-  UNRESOLVED_PROPERTY_NAME,
-} from "./static-property-builder";
-import { buildDocType, buildTypeParams, resolveTypeName } from "./type-builder";
+  isUnresolvedExtractionProperty,
+  stopExtraction,
+} from "./property-extraction-result";
+import { buildStaticPropertiesFromSignatures } from "./static-property-builder";
+import { buildDocType, resolveTypeName } from "./type-builder";
 import { extractPropertiesFromUtilityType } from "./utility-property-extractor";
 
-export type { StaticExtractionState } from "./property-extraction-diagnostics";
-export {
-  shouldExtractAliasProperties,
-  shouldRequireAliasSemanticFallback,
-} from "./property-extraction-policy";
-export {
-  filterUnresolvedExtractionProperties,
-  hasUnresolvedExtraction,
-} from "./property-extraction-result";
-
-export type BuildPropertiesFromSignaturesOptions = {
-  signatures: TSSignature[];
-  parsed: ParsedSource;
-  filePath: string;
-  config: DocgenConfig;
-  genericPolicy?: GenericDocPolicy;
-};
-export type ExtractPropertiesFromTypeOptions = {
-  tsType: TSType;
-  parsed: ParsedSource;
-  filePath: string;
-  config: DocgenConfig;
-  resolver?: TypeResolver;
-  depth?: number;
-  state?: StaticExtractionState;
-  genericPolicy?: GenericDocPolicy;
-};
-export type ExtractPropertiesFromTypeForHeritageOptions = {
-  tsType: TSType;
+/**
+ * Inputs shared by static property extraction inside one declaration's source.
+ */
+export type ExtractionContext = {
   parsed: ParsedSource;
   filePath: string;
   config: DocgenConfig;
   resolver: TypeResolver;
   depth: number;
+  state: StaticExtractionState;
   /**
-   * Mutable static extraction state for fallback and diagnostics.
+   * Generic policy of the declaration being extracted.
    */
-  state?: StaticExtractionState;
   genericPolicy?: GenericDocPolicy;
 };
+
 export const buildPropertiesFromSignatures = (
-  options: BuildPropertiesFromSignaturesOptions,
+  signatures: TSSignature[],
+  context: Pick<ExtractionContext, "parsed" | "filePath" | "config" | "genericPolicy">,
 ): DocProperty[] => {
-  const { signatures, parsed, filePath, config, genericPolicy } = options;
+  const { parsed, filePath, config, genericPolicy } = context;
   return buildStaticPropertiesFromSignatures(signatures, {
     parsed,
     filePath,
     config,
-    buildType: (type) => buildDocType({ tsType: type, parsed, filePath, config, genericPolicy }),
+    buildType: (tsType) => buildDocType({ tsType, parsed, filePath, config, genericPolicy }),
   });
 };
+
 export const extractPropertiesFromType = (
-  options: ExtractPropertiesFromTypeOptions,
+  tsType: TSType,
+  context: ExtractionContext,
 ): DocProperty[] => {
-  const { tsType, parsed, filePath, config, resolver, state, genericPolicy } = options;
-  const depth = options.depth ?? 0;
-  if (depth >= MAX_EXTENDS_DEPTH || depth > config.maxDepth) {
-    recordBoundedExtractionDiagnostic({
+  const { parsed, filePath, config, depth, state } = context;
+  if (depth >= MAX_EXTRACTION_DEPTH || depth > config.maxDepth) {
+    return stopExtraction(
       state,
-      parsed,
-      filePath,
-      start: tsType.start,
-      text: "<max depth>",
-      reason: "maxDepth",
-    });
-    return [
-      buildUnresolvedExtractionProperty({
-        text: "<max depth>",
-        parsed,
-        filePath,
-        start: tsType.start,
-      }),
-    ];
+      { parsed, filePath, start: tsType.start },
+      "<max depth>",
+      "maxDepth",
+    );
   }
   if (tsType.type === "TSTypeLiteral") {
-    return buildPropertiesFromSignatures({
-      signatures: tsType.members,
-      parsed,
-      filePath,
-      config,
-      genericPolicy,
-    });
+    return buildPropertiesFromSignatures(tsType.members, context);
   }
   if (tsType.type === "TSParenthesizedType") {
-    return extractPropertiesFromType({
-      tsType: tsType.typeAnnotation,
-      parsed,
-      filePath,
-      config,
-      resolver,
-      depth,
-      state,
-      genericPolicy,
-    });
+    return extractPropertiesFromType(tsType.typeAnnotation, context);
   }
   if (tsType.type === "TSIntersectionType") {
     const merged: DocProperty[] = [];
     for (const member of tsType.types) {
-      mergeProperties(
-        merged,
-        extractPropertiesFromType({
-          tsType: member,
-          parsed,
-          filePath,
-          config,
-          resolver,
-          depth,
-          state,
-          genericPolicy,
-        }),
-      );
+      for (const property of extractPropertiesFromType(member, context)) {
+        const existing = merged.findIndex((candidate) => candidate.name === property.name);
+        if (existing !== -1) {
+          merged.splice(existing, 1);
+        }
+        merged.push(property);
+      }
     }
     return merged;
   }
@@ -151,201 +92,57 @@ export const extractPropertiesFromType = (
     for (const member of tsType.types) {
       mergeUnionProperties(
         merged,
-        extractPropertiesFromType({
-          tsType: member,
-          parsed,
-          filePath,
-          config,
-          resolver,
-          depth,
-          state,
-          genericPolicy,
-        }),
+        extractPropertiesFromType(member, context).filter(
+          (property) => !isUnresolvedExtractionProperty(property),
+        ),
       );
     }
-    if (state && config.analysis !== "static") {
+    if (config.analysis !== "static") {
       state.semanticFallbackRequired = true;
     }
     return merged;
   }
-  if (tsType.type === "TSTypeReference" && resolver) {
-    const name = resolveTypeName(tsType.typeName);
-    const args = tsType.typeArguments?.params ?? [];
-    const utilityProps = extractPropertiesFromUtilityType({
-      name,
-      args,
-      sourceType: tsType,
-      parsed,
-      filePath,
-      config,
-      resolver,
-      depth,
-      state,
-      genericPolicy,
-      extractProperties: extractPropertiesFromType,
-    });
-    if (utilityProps) {
-      return utilityProps;
-    }
-    if (isPresetTransparentType(config.presets, name)) {
-      const transparentType = args[0];
-      if (!transparentType) {
-        return [];
-      }
-
-      return extractPropertiesFromType({
-        tsType: transparentType,
-        parsed,
-        filePath,
-        config,
-        resolver,
-        depth: depth + 1,
-        state,
-        genericPolicy,
-      });
-    }
-    if (isKnownUtilityType(name)) {
-      return [
-        buildUnresolvedExtractionProperty({
-          text: parsed.source.slice(tsType.start, tsType.end),
-          parsed,
-          filePath,
-          start: tsType.start,
-        }),
-      ];
-    }
-    if (config.analysis !== "static" && isPresetSemanticFallbackType(config.presets, name)) {
-      if (state) {
-        state.semanticFallbackRequired = true;
-      }
-      return [];
-    }
-    if (isIgnoredTypeName({ config, name })) {
-      return [];
-    }
-    const resolved = resolver.resolveType({
-      typeName: name,
-      fromFile: filePath,
-      fromParsed: parsed,
-    });
-    if (!resolved) {
-      return [];
-    }
-    if (resolved.decl.type === "TSInterfaceDeclaration") {
-      const substitutions = buildTypeSubstitutions({
-        decl: resolved.decl,
-        args,
-        usageParsed: parsed,
-        usageFilePath: filePath,
-        declarationParsed: resolved.parsed,
-        declarationFilePath: resolved.filePath,
-        config,
-        genericPolicy,
-      });
-      let properties = buildPropertiesFromSignatures({
-        signatures: resolved.decl.body.body,
-        parsed: resolved.parsed,
-        filePath: resolved.filePath,
-        config,
-        genericPolicy:
-          args.length === 0
-            ? createGenericDocPolicy(buildTypeParams(resolved.decl.typeParameters))
-            : undefined,
-      });
-      if (resolved.decl.extends && resolved.decl.extends.length > 0) {
-        const inherited = resolveExtends({
-          heritage: resolved.decl.extends,
-          parsed: resolved.parsed,
-          filePath: resolved.filePath,
-          config,
-          resolver,
-          depth: depth + 1,
-          state,
-          options: {
-            buildPropertiesFromSignatures,
-            extractPropertiesFromType: extractPropertiesFromTypeForHeritage,
-          },
-        });
-        const ownNames = new Set(properties.map((p) => p.name));
-        properties = [...inherited.properties.filter((p) => !ownNames.has(p.name)), ...properties];
-      }
-      return applyTypeSubstitutionsToProperties({ properties, substitutions });
-    }
-    if (resolved.decl.type === "TSTypeAliasDeclaration") {
-      const substitutions = buildTypeSubstitutions({
-        decl: resolved.decl,
-        args,
-        usageParsed: parsed,
-        usageFilePath: filePath,
-        declarationParsed: resolved.parsed,
-        declarationFilePath: resolved.filePath,
-        config,
-        genericPolicy,
-      });
-      const properties = extractPropertiesFromType({
-        tsType: resolved.decl.typeAnnotation,
-        parsed: resolved.parsed,
-        filePath: resolved.filePath,
-        config,
-        resolver,
-        depth: depth + 1,
-        state,
-        genericPolicy:
-          args.length === 0
-            ? createGenericDocPolicy(buildTypeParams(resolved.decl.typeParameters))
-            : undefined,
-      });
-      return applyTypeSubstitutionsToProperties({ properties, substitutions });
-    }
+  if (tsType.type === "TSTypeReference") {
+    return extractReferenceProperties(tsType, context);
   }
   if (isSemanticObjectBoundary(tsType)) {
-    if (state) {
-      state.semanticFallbackRequired = true;
-    }
+    state.semanticFallbackRequired = true;
   }
   return [];
 };
-const mergeProperties = (target: DocProperty[], additions: DocProperty[]): void => {
-  for (const prop of additions) {
-    const existing = target.findIndex((p) => p.name === prop.name);
-    if (existing !== -1) {
-      target.splice(existing, 1);
-    }
-    target.push(prop);
-  }
-};
-const mergeUnionProperties = (target: DocProperty[], additions: DocProperty[]): void => {
-  for (const prop of additions) {
-    if (prop.name === UNRESOLVED_PROPERTY_NAME && prop.type.kind === "unresolved") {
-      continue;
-    }
 
-    const existingIndex = target.findIndex((candidate) => candidate.name === prop.name);
-    if (existingIndex === -1) {
-      target.push(prop);
-      continue;
-    }
-
-    target[existingIndex] = mergeUnionDocProperty(target[existingIndex], prop);
-  }
-};
-export const extractPropertiesFromTypeForHeritage = (
-  options: ExtractPropertiesFromTypeForHeritageOptions,
+const extractReferenceProperties = (
+  tsType: TSTypeReference,
+  context: ExtractionContext,
 ): DocProperty[] => {
-  const { tsType, parsed, filePath, config, resolver, depth, state, genericPolicy } = options;
-  const properties = extractPropertiesFromType({
-    tsType,
-    parsed,
-    filePath,
-    config,
-    resolver,
-    depth,
-    state,
-    genericPolicy,
-  });
-  if (state && hasUnresolvedExtraction(properties)) {
-    state.semanticFallbackRequired = true;
+  const { parsed, filePath, config, resolver, depth, state } = context;
+  const name = resolveTypeName(tsType.typeName);
+  const args = tsType.typeArguments?.params ?? [];
+  const utilityProps = extractPropertiesFromUtilityType(name, args, tsType, context);
+  if (utilityProps) {
+    return utilityProps;
   }
-
-  return properties;
+  if (isPresetTransparentType(config.presets, name)) {
+    return args[0] ? extractPropertiesFromType(args[0], { ...context, depth: depth + 1 }) : [];
+  }
+  if (isKnownUtilityType(name)) {
+    return [
+      buildUnresolvedExtractionProperty(parsed.source.slice(tsType.start, tsType.end), {
+        parsed,
+        filePath,
+        start: tsType.start,
+      }),
+    ];
+  }
+  if (config.analysis !== "static" && isPresetSemanticFallbackType(config.presets, name)) {
+    state.semanticFallbackRequired = true;
+    return [];
+  }
+  if (isIgnoredSourceTypeName({ config, name, resolver, filePath, parsed })) {
+    return [];
+  }
+  const resolved = resolver.resolveType({ typeName: name, fromFile: filePath, fromParsed: parsed });
+  return resolved
+    ? expandDeclaration(resolved, args, { ...context, depth: depth + 1 }).properties
+    : [];
 };

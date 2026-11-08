@@ -1,18 +1,18 @@
-import { StrictMode, useState } from "react";
+import { StrictMode, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 
 import { ArgTable } from "./components/arg-table/ArgTable";
-import { RelatedEntries } from "./components/related-entries/RelatedEntries";
-import { componentCaseExamples } from "./docs";
+import { buildRelatedIndex } from "./components/doc-type/related-index";
+import { examples } from "./docs";
 import styles from "./styles.module.css";
 
 function App() {
-  const [selectedId, setSelectedId] = useState(componentCaseExamples[0]?.id ?? "");
-
+  const [selectedTitle, setSelectedTitle] = useState<string>(examples[0].title);
   const selectedExample =
-    componentCaseExamples.find((example) => example.id === selectedId) ?? componentCaseExamples[0];
+    examples.find((example) => example.title === selectedTitle) ?? examples[0];
   const docs = selectedExample.docs;
   const entry = docs.entries[0];
+  const related = useMemo(() => buildRelatedIndex(docs.related), [docs]);
 
   return (
     <div className={styles.shell}>
@@ -26,18 +26,17 @@ function App() {
             Examples
           </div>
           <nav className={styles.nav} aria-label="Doc examples">
-            {componentCaseExamples.map((example) => {
-              const selected = example.id === selectedExample.id;
-
+            {examples.map(({ title }) => {
+              const selected = title === selectedExample.title;
               return (
                 <button
-                  key={example.id}
+                  key={title}
                   type="button"
-                  onClick={() => setSelectedId(example.id)}
+                  onClick={() => setSelectedTitle(title)}
                   aria-current={selected ? "page" : undefined}
                   className={`${styles.navItem} ${selected ? styles.navItemSelected : ""}`}
                 >
-                  <span className={styles.navItemType}>{example.typeName}</span>
+                  {title}
                 </button>
               );
             })}
@@ -59,10 +58,8 @@ function App() {
               </div>
 
               <div className={styles.card}>
-                <ArgTable properties={entry.properties} />
+                <ArgTable properties={entry.properties} related={related} />
               </div>
-
-              <RelatedEntries entries={docs.related} />
 
               <details className={styles.json}>
                 <summary className={styles.jsonSummary}>Raw JSON</summary>
@@ -70,7 +67,7 @@ function App() {
               </details>
             </>
           ) : (
-            <p>No entry was generated for {selectedExample.typeName}.</p>
+            <p>No entry was generated for {selectedExample.title}.</p>
           )}
         </section>
       </main>

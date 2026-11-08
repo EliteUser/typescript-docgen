@@ -2,30 +2,30 @@ import type { DocgenConfig } from "../public/config";
 import type { ResolverDiagnostic } from "../resolver/module-resolver";
 import type { ParsedSource } from "../resolver/parser";
 import type { TypeResolver } from "../resolver/resolver";
-import type { DocEntry, DocHeritageReference, DocType } from "../schema/doc-schema";
+import type { DocEntry, DocType } from "../schema/doc-schema";
 
-import { visitDocType } from "../model/doc-type-traversal";
-import { createGenericDocPolicy } from "../resolver/generic-doc-policy";
+import { someDocType } from "../model/doc-type-traversal";
+import { createGenericDocPolicy } from "../resolver/generic-substitution";
 import { findTypeDeclaration } from "../resolver/parser";
 import { extractJSDocForNode } from "../utils/jsdoc";
 import { filterEntryProperties } from "../utils/prop-filter";
 import { offsetToLocation } from "../utils/source-location";
 import { buildEnumMembers } from "./enum-builder";
-import { resolveExtends } from "./heritage-builder";
-import { createStaticExtractionState } from "./property-extraction-diagnostics";
+import { expandDeclaration } from "./heritage-builder";
 import {
-  buildPropertiesFromSignatures,
-  extractPropertiesFromType,
-  extractPropertiesFromTypeForHeritage,
-  filterUnresolvedExtractionProperties,
-  hasUnresolvedExtraction,
   shouldExtractAliasProperties,
   shouldRequireAliasSemanticFallback,
+} from "./property-extraction-policy";
+import {
+  createStaticExtractionState,
+  filterUnresolvedExtractionProperties,
+  hasUnresolvedExtraction,
   type StaticExtractionState,
-} from "./property-extractor";
+} from "./property-extraction-result";
+import { extractPropertiesFromType } from "./property-extractor";
 import { buildDocType, buildTypeParams } from "./type-builder";
 export type StaticResolutionStatus = "resolved" | "partial" | "semanticFallbackRequired" | "opaque";
-export type StaticDocEntryResult = {
+type StaticDocEntryResult = {
   status: StaticResolutionStatus;
   entry: DocEntry | undefined;
   diagnostics: ResolverDiagnostic[];
@@ -35,24 +35,21 @@ type BuildDocEntryOptions = {
   typeName: string;
   filePath: string;
   config: DocgenConfig;
-  resolver?: TypeResolver;
+  resolver: TypeResolver;
 };
 
 export const buildStaticDocEntry = (options: BuildDocEntryOptions): StaticDocEntryResult => {
   const { parsed, typeName, filePath, config, resolver } = options;
-  const state: StaticExtractionState = createStaticExtractionState();
+  const state = createStaticExtractionState();
   const entry = buildDocEntryInternal({ parsed, typeName, filePath, config, resolver, state });
   if (!entry) {
     return { status: "opaque", entry: undefined, diagnostics: state.diagnostics };
   }
   return { status: classifyStaticEntry(entry, state), entry, diagnostics: state.diagnostics };
 };
-type BuildDocEntryInternalOptions = BuildDocEntryOptions & {
-  resolver: TypeResolver | undefined;
-  state: StaticExtractionState;
-};
-
-const buildDocEntryInternal = (options: BuildDocEntryInternalOptions): DocEntry | undefined => {
+const buildDocEntryInternal = (
+  options: BuildDocEntryOptions & { state: StaticExtractionState },
+): DocEntry | undefined => {
   const { parsed, typeName, filePath, config, resolver, state } = options;
   const found = findTypeDeclaration(parsed, typeName);
   if (!found) {
@@ -66,38 +63,11 @@ const buildDocEntryInternal = (options: BuildDocEntryInternalOptions): DocEntry 
   });
   const source = offsetToLocation({ parsed, offset: decl.start, filePath });
   if (decl.type === "TSInterfaceDeclaration") {
-    const typeParams = buildTypeParams(decl.typeParameters);
-    const genericPolicy = createGenericDocPolicy(typeParams);
-    let properties = buildPropertiesFromSignatures({
-      signatures: decl.body.body,
-      parsed,
-      filePath,
-      config,
-      genericPolicy,
-    });
-    const ownNames = new Set(properties.map((p) => p.name));
-    const inheritedNames = new Set<string>();
-    let heritage: DocHeritageReference[] | undefined;
-    if (decl.extends && decl.extends.length > 0 && resolver) {
-      const inherited = resolveExtends({
-        heritage: decl.extends,
-        parsed,
-        filePath,
-        config,
-        resolver,
-        depth: 0,
-        state,
-        options: {
-          buildPropertiesFromSignatures,
-          extractPropertiesFromType: extractPropertiesFromTypeForHeritage,
-          genericPolicy,
-        },
-      });
-      const merged = inherited.properties.filter((p) => !ownNames.has(p.name));
-      for (const prop of merged) inheritedNames.add(prop.name);
-      properties = [...merged, ...properties];
-      heritage = inherited.references.length > 0 ? inherited.references : undefined;
-    }
+    const { properties, inheritedNames, references } = expandDeclaration(
+      { decl, declarations: found.declarations, parsed, filePath },
+      [],
+      { parsed, filePath, config, resolver, depth: 0, state },
+    );
     const type: DocType = { kind: "object", properties };
     return filterEntryProperties({
       entry: {
@@ -105,11 +75,11 @@ const buildDocEntryInternal = (options: BuildDocEntryInternalOptions): DocEntry 
         kind: "interface",
         description: jsdoc.description,
         tags: jsdoc.tags,
-        typeParameters: typeParams,
+        typeParameters: buildTypeParams(decl.typeParameters),
         properties,
         type,
         source,
-        ...(heritage ? { heritage } : {}),
+        ...(references.length > 0 ? { heritage: references } : {}),
       },
       config,
       rootFile: filePath,
@@ -130,8 +100,7 @@ const buildDocEntryInternal = (options: BuildDocEntryInternalOptions): DocEntry 
     const shouldExtractProperties =
       type.kind !== "object" && shouldExtractAliasProperties(decl.typeAnnotation, config);
     if (shouldExtractProperties) {
-      properties = extractPropertiesFromType({
-        tsType: decl.typeAnnotation,
+      properties = extractPropertiesFromType(decl.typeAnnotation, {
         parsed,
         filePath,
         config,
@@ -206,17 +175,11 @@ const classifyStaticEntry = (
     return "opaque";
   }
   if (
-    containsUnresolvedDocType(entry.type) ||
-    entry.properties.some((property) => containsUnresolvedDocType(property.type))
+    [entry.type, ...entry.properties.map((property) => property.type)].some((type) =>
+      someDocType(type, (candidate) => candidate.kind === "unresolved"),
+    )
   ) {
     return "partial";
   }
   return "resolved";
-};
-const containsUnresolvedDocType = (type: DocType): boolean => {
-  let containsUnresolved = false;
-  visitDocType(type, (candidate) => {
-    containsUnresolved ||= candidate.kind === "unresolved";
-  });
-  return containsUnresolved;
 };

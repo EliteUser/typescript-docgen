@@ -3,12 +3,6 @@ import type { DocSchemaDependencyRecord } from "../graph/dependency-record-types
 import { DependencyGraph } from "../graph/dependency-graph";
 import { normalizePath } from "../utils/path-utils";
 
-type TrackProjectBuildOptions = {
-  key: string;
-  dependencyRecords: DocSchemaDependencyRecord[];
-  createTypeKey: (filePath: string, typeName: string) => string;
-};
-
 export class ProjectDependencyIndex {
   private readonly fileDependencies = new DependencyGraph();
   private readonly typeDependencies = new DependencyGraph();
@@ -17,7 +11,11 @@ export class ProjectDependencyIndex {
   private readonly fileRecoveryDependencies = new DependencyGraph();
   private readonly configuredFiles = new Set<string>();
 
-  trackBuild(options: TrackProjectBuildOptions): void {
+  trackBuild(options: {
+    key: string;
+    dependencyRecords: DocSchemaDependencyRecord[];
+    createTypeKey: (filePath: string, typeName: string) => string;
+  }): void {
     const { key, dependencyRecords, createTypeKey } = options;
     const files = new Set<string>();
     const types = new Set<string>();

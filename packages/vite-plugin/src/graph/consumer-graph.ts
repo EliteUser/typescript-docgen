@@ -1,11 +1,47 @@
 import { normalizePath } from "../utils/path-utils";
 
+/**
+ * Two-way consumer-to-target links.
+ */
+class Relation {
+  private readonly targetsByConsumer = new Map<string, Set<string>>();
+  private readonly consumersByTarget = new Map<string, Set<string>>();
+
+  add(consumer: string, target: string): void {
+    addLink(this.targetsByConsumer, consumer, target);
+    addLink(this.consumersByTarget, target, consumer);
+  }
+
+  consumersOf(target: string): Set<string> {
+    return new Set(this.consumersByTarget.get(target) ?? []);
+  }
+
+  remove(consumer: string): void {
+    for (const target of this.targetsByConsumer.get(consumer) ?? []) {
+      const consumers = this.consumersByTarget.get(target);
+      consumers?.delete(consumer);
+      if (consumers?.size === 0) {
+        this.consumersByTarget.delete(target);
+      }
+    }
+    this.targetsByConsumer.delete(consumer);
+  }
+}
+
+const addLink = (map: Map<string, Set<string>>, key: string, value: string): void => {
+  const values = map.get(key) ?? new Set<string>();
+  values.add(value);
+  map.set(key, values);
+};
+
+/**
+ * Vite module ids that consume project types and files. Resolved virtual schema ids are type
+ * consumers too, registered when Vite loads them.
+ */
 export class ConsumerGraph {
-  private consumers = new Set<string>();
-  private consumerToTypes = new Map<string, Set<string>>();
-  private typeToConsumers = new Map<string, Set<string>>();
-  private consumerToFiles = new Map<string, Set<string>>();
-  private fileToConsumers = new Map<string, Set<string>>();
+  private readonly consumers = new Set<string>();
+  private readonly types = new Relation();
+  private readonly files = new Relation();
 
   getConsumerModules(): string[] {
     return [...this.consumers];
@@ -18,96 +54,27 @@ export class ConsumerGraph {
   registerTypeConsumer(consumerModule: string, typeKey: string): void {
     const consumer = normalizePath(consumerModule);
     this.consumers.add(consumer);
-    addMapSetValue({ map: this.consumerToTypes, key: consumer, value: typeKey });
-    addMapSetValue({ map: this.typeToConsumers, key: typeKey, value: consumer });
+    this.types.add(consumer, typeKey);
   }
 
   registerFileConsumer(consumerModule: string, sourceFile: string): void {
     const consumer = normalizePath(consumerModule);
-    const source = normalizePath(sourceFile);
     this.consumers.add(consumer);
-
-    addMapSetValue({ map: this.consumerToFiles, key: consumer, value: source });
-    addMapSetValue({ map: this.fileToConsumers, key: source, value: consumer });
+    this.files.add(consumer, normalizePath(sourceFile));
   }
 
   getTypeConsumers(typeKey: string): Set<string> {
-    return new Set(this.typeToConsumers.get(typeKey) ?? []);
+    return this.types.consumersOf(typeKey);
   }
 
   getFileConsumers(sourceFile: string): Set<string> {
-    return new Set(this.fileToConsumers.get(normalizePath(sourceFile)) ?? []);
+    return this.files.consumersOf(normalizePath(sourceFile));
   }
 
   clearConsumer(consumerModule: string): void {
     const consumer = normalizePath(consumerModule);
     this.consumers.delete(consumer);
-
-    removeConsumerLinks({
-      consumer,
-      consumerToSources: this.consumerToTypes,
-      sourceToConsumers: this.typeToConsumers,
-    });
-
-    removeConsumerLinks({
-      consumer,
-      consumerToSources: this.consumerToFiles,
-      sourceToConsumers: this.fileToConsumers,
-    });
-  }
-
-  clear(): void {
-    this.consumers.clear();
-    this.consumerToTypes.clear();
-    this.typeToConsumers.clear();
-    this.consumerToFiles.clear();
-    this.fileToConsumers.clear();
+    this.types.remove(consumer);
+    this.files.remove(consumer);
   }
 }
-
-type AddMapSetValueOptions = {
-  map: Map<string, Set<string>>;
-  key: string;
-  value: string;
-};
-
-const addMapSetValue = (options: AddMapSetValueOptions): void => {
-  const { map, key, value } = options;
-  let values = map.get(key);
-  if (!values) {
-    values = new Set();
-    map.set(key, values);
-  }
-  values.add(value);
-};
-
-type RemoveConsumerLinksOptions = {
-  consumer: string;
-  consumerToSources: Map<string, Set<string>>;
-  sourceToConsumers: Map<string, Set<string>>;
-};
-
-const removeConsumerLinks = (options: RemoveConsumerLinksOptions): void => {
-  const { consumer, consumerToSources, sourceToConsumers } = options;
-  const sources = consumerToSources.get(consumer);
-
-  if (!sources) {
-    return;
-  }
-
-  for (const source of sources) {
-    const consumers = sourceToConsumers.get(source);
-
-    if (!consumers) {
-      continue;
-    }
-
-    consumers.delete(consumer);
-
-    if (consumers.size === 0) {
-      sourceToConsumers.delete(source);
-    }
-  }
-
-  consumerToSources.delete(consumer);
-};

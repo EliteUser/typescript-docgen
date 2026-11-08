@@ -1,4 +1,6 @@
-import type { DocType } from "../schema/doc-schema";
+import type { DocProperty, DocType } from "../schema/doc-schema";
+
+import { createUnionDocType } from "./doc-type-factory";
 export const flattenUnion = (type: DocType): DocType[] => {
   return type.kind === "union" ? type.members : [type];
 };
@@ -26,15 +28,12 @@ export const normalizeBooleanLiteralUnion = (type: DocType): DocType => {
 
   return type;
 };
-type RemoveIntrinsicUnionMembersOptions = {
+
+export const removeIntrinsicUnionMembers = (options: {
   type: DocType;
   names: readonly string[];
   emptyFallback: DocType;
-};
-
-export const removeIntrinsicUnionMembers = (
-  options: RemoveIntrinsicUnionMembersOptions,
-): DocType => {
+}): DocType => {
   const { type, names, emptyFallback } = options;
   const blocked = new Set(names);
   const members = flattenUnion(type).filter(
@@ -47,4 +46,31 @@ export const removeIntrinsicUnionMembers = (
 };
 export const docTypesEqual = (left: DocType, right: DocType): boolean => {
   return JSON.stringify(left) === JSON.stringify(right);
+};
+const mergeUnionDocProperty = (left: DocProperty, right: DocProperty): DocProperty => ({
+  ...left,
+  type: createUnionDocType([left.type, right.type]),
+  optional: left.optional || right.optional,
+  readonly: left.readonly && right.readonly,
+  description: left.description || right.description,
+  tags: { ...right.tags, ...left.tags },
+  defaultValue: left.defaultValue ?? right.defaultValue,
+});
+/**
+ * Merges properties of object union members by name; repeated names become union-typed properties.
+ * Static and semantic builders share this rule.
+ */
+export const mergeUnionProperties = (
+  target: DocProperty[],
+  additions: DocProperty[],
+  normalize: (property: DocProperty) => DocProperty = (property) => property,
+): void => {
+  for (const property of additions) {
+    const existingIndex = target.findIndex((candidate) => candidate.name === property.name);
+    if (existingIndex === -1) {
+      target.push(property);
+    } else {
+      target[existingIndex] = normalize(mergeUnionDocProperty(target[existingIndex], property));
+    }
+  }
 };

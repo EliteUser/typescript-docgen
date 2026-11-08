@@ -8,38 +8,11 @@ import type { DocSchema } from "./doc-schema";
 
 import { SchemaBuildDependencyRecorder } from "../graph/schema-build-dependency-recorder";
 import { collectStaticTypeReferenceNames } from "../model/static-type-references";
-import { isIgnoredTypeName } from "../resolver/ignored-types";
+import { isIgnoredSourceTypeName } from "../resolver/ignored-types";
 import { findTypeDeclaration } from "../resolver/parser";
 import { attachRelatedToSchema } from "../resolver/related-entry-builder";
 import { resolveDocEntry } from "../resolver/resolution-controller";
 import { dedupeDiagnostics } from "../utils/diagnostics";
-
-export type DocSchemaBuildOptions = {
-  /**
-   * Parsed source that owns the requested type.
-   */
-  parsed: ParsedSource;
-  /**
-   * Type name to generate schema for.
-   */
-  typeName: string;
-  /**
-   * Source file path that owns the requested type.
-   */
-  filePath: string;
-  /**
-   * Resolved docgen configuration for this build.
-   */
-  config: DocgenConfig;
-  /**
-   * Resolver reused for static resolution, semantic services, and dependencies.
-   */
-  resolver: TypeResolver;
-  /**
-   * In-memory source text for the root file when no on-disk file exists.
-   */
-  sourceText?: string;
-};
 
 export type DocSchemaBuildResult = {
   /**
@@ -52,48 +25,62 @@ export type DocSchemaBuildResult = {
    */
   dependencyRecords: DocSchemaDependencyRecord[];
   /**
-   * Resolver and semantic setup diagnostics collected at generation time.
+   * Setup diagnostics plus diagnostics produced by the files this build used.
    */
   diagnostics: ResolverDiagnostic[];
 };
 
-export const buildDocSchema = (options: DocSchemaBuildOptions): DocSchemaBuildResult => {
+export const buildDocSchema = (options: {
+  parsed: ParsedSource;
+  typeName: string;
+  filePath: string;
+  config: DocgenConfig;
+  resolver: TypeResolver;
+  sourceText?: string;
+}): DocSchemaBuildResult => {
   const { parsed, typeName, filePath, config, resolver, sourceText } = options;
   const dependencyRecorder = new SchemaBuildDependencyRecorder();
   dependencyRecorder.recordSchemaOwner(filePath);
-  const resolution = resolveDocEntry({
-    config,
-    resolver,
-    request: { parsed, typeName, filePath, sourceText },
+  const scoped = resolver.collect(() => {
+    const resolution = resolveDocEntry({
+      config,
+      resolver,
+      request: { parsed, typeName, filePath, sourceText },
+    });
+    recordStaticReferenceDependencies({
+      recorder: dependencyRecorder,
+      parsed,
+      resolver,
+      config,
+      ownerFile: filePath,
+      entryName: resolution.entry?.name,
+    });
+    const schema: DocSchema = resolution.entry
+      ? attachRelatedToSchema({
+          entry: resolution.entry,
+          filePath,
+          parsed,
+          sourceText,
+          resolver,
+          config,
+          dependencyRecorder,
+        })
+      : { version: 1, entries: [], related: [] };
+    return { resolution, schema };
   });
-  recordStaticReferenceDependencies({
-    recorder: dependencyRecorder,
-    parsed,
-    resolver,
-    config,
-    ownerFile: filePath,
-    entryName: resolution.entry?.name,
-  });
-  const entries = resolution.entry ? [resolution.entry] : [];
-  const schema: DocSchema = resolution.entry
-    ? attachRelatedToSchema({
-        schema: { version: 1, entries },
-        filePath,
-        resolver,
-        config,
-        parsedOverride: parsed,
-        sourceTextOverride: sourceText,
-        dependencyRecorder,
-      })
-    : { version: 1, entries, related: [] };
+  const { resolution, schema } = scoped.value;
+  dependencyRecorder.recordResolverTraces(scoped.files);
   dependencyRecorder.recordProjectConfigs(resolver.getProjectConfigDependencies(filePath));
-  const dependencyRecords = dependencyRecorder.finish();
 
   return {
     schema,
     fallbackReason: resolution.fallbackReason,
-    dependencyRecords,
-    diagnostics: dedupeDiagnostics([...resolution.diagnostics, ...resolver.getDiagnostics()]),
+    dependencyRecords: dependencyRecorder.finish(),
+    diagnostics: dedupeDiagnostics([
+      ...resolver.getSetupDiagnostics(),
+      ...scoped.diagnostics,
+      ...resolution.diagnostics,
+    ]),
   };
 };
 
@@ -115,7 +102,15 @@ const recordStaticReferenceDependencies = (options: {
   }
 
   for (const referencedName of collectStaticTypeReferenceNames(found.decl)) {
-    if (isIgnoredTypeName({ config, name: referencedName })) {
+    if (
+      isIgnoredSourceTypeName({
+        config,
+        name: referencedName,
+        resolver,
+        filePath: ownerFile,
+        parsed,
+      })
+    ) {
       continue;
     }
     const resolved = resolver.resolveTypeReference({

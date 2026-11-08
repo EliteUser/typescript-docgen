@@ -1,372 +1,212 @@
-import type { TSInterfaceHeritage, TSSignature, TSType, TSTypeName } from "oxc-parser";
+import type { TSInterfaceHeritage, TSType, TSTypeName } from "oxc-parser";
 
 import type { DocgenConfig } from "../public/config";
-import type { GenericDocPolicy } from "../resolver/generic-doc-policy";
 import type { ParsedSource } from "../resolver/parser";
-import type { TypeResolver } from "../resolver/resolver";
+import type { ResolvedType } from "../resolver/resolver";
 import type {
   DocHeritageReference,
   DocProperty,
   DocTypeReferenceTarget,
 } from "../schema/doc-schema";
-import type { StaticExtractionState } from "./property-extraction-diagnostics";
+import type { ExtractionContext } from "./property-extractor";
 
-import { createGenericDocPolicy } from "../resolver/generic-doc-policy";
 import {
   applyTypeSubstitutionsToProperties,
   buildTypeSubstitutions,
+  createGenericDocPolicy,
 } from "../resolver/generic-substitution";
-import { isIgnoredTypeName } from "../resolver/ignored-types";
-import { normalizePath } from "../utils/path-utils";
+import { isIgnoredSourceTypeName } from "../resolver/ignored-types";
+import { isExternalPath, normalizePath } from "../utils/path-utils";
 import { offsetToLocation } from "../utils/source-location";
-import { isKnownUtilityType } from "./property-extraction-policy";
+import { isKnownUtilityType, MAX_EXTRACTION_DEPTH } from "./property-extraction-policy";
+import { hasUnresolvedExtraction } from "./property-extraction-result";
+import { buildPropertiesFromSignatures, extractPropertiesFromType } from "./property-extractor";
 import { buildTypeParams } from "./type-builder";
-const MAX_HERITAGE_DEPTH = 10;
-export type BuildPropertiesFromSignaturesOptions = {
-  signatures: TSSignature[];
-  parsed: ParsedSource;
-  filePath: string;
-  config: DocgenConfig;
-  genericPolicy?: GenericDocPolicy;
-};
-export type BuildPropertiesFromSignaturesFn = (
-  options: BuildPropertiesFromSignaturesOptions,
-) => DocProperty[];
-export type ExtractHeritagePropertiesFromTypeOptions = {
-  tsType: TSType;
-  parsed: ParsedSource;
-  filePath: string;
-  config: DocgenConfig;
-  resolver: TypeResolver;
-  depth: number;
+
+export type ExpandedDeclaration = {
   /**
-   * Mutable static extraction state for fallback and diagnostics.
-   */
-  state?: StaticExtractionState;
-  genericPolicy?: GenericDocPolicy;
-};
-export type ExtractHeritagePropertiesFromTypeFn = (
-  options: ExtractHeritagePropertiesFromTypeOptions,
-) => DocProperty[];
-export type ResolveExtendsOptions = {
-  buildPropertiesFromSignatures: BuildPropertiesFromSignaturesFn;
-  extractPropertiesFromType: ExtractHeritagePropertiesFromTypeFn;
-  genericPolicy?: GenericDocPolicy;
-};
-export type ResolveExtendsInput = {
-  heritage: TSInterfaceHeritage[];
-  parsed: ParsedSource;
-  filePath: string;
-  config: DocgenConfig;
-  resolver: TypeResolver;
-  depth: number;
-  /**
-   * Mutable static extraction state shared by the current entry build.
-   */
-  state?: StaticExtractionState;
-  options: ResolveExtendsOptions;
-};
-export type ResolveExtendsResult = {
-  /**
-   * Properties expanded from resolvable heritage clauses.
+   * Inherited properties first, then own properties, after generic substitution.
    */
   properties: DocProperty[];
   /**
    * Heritage clauses preserved instead of expanded.
    */
   references: DocHeritageReference[];
+  /**
+   * Names of properties that came from heritage clauses.
+   */
+  inheritedNames: Set<string>;
 };
-export const resolveExtends = (input: ResolveExtendsInput): ResolveExtendsResult => {
-  const { heritage, parsed, filePath, config, resolver, depth, state, options } = input;
-  if (depth >= MAX_HERITAGE_DEPTH) {
-    return { properties: [], references: [] };
+
+/**
+ * Expands a resolved interface or alias into properties: inherited first, own declarations
+ * override, generic arguments substituted. `usage` describes the site that applies `args`.
+ */
+export const expandDeclaration = (
+  resolved: Pick<ResolvedType, "decl" | "declarations" | "parsed" | "filePath">,
+  args: TSType[],
+  usage: ExtractionContext,
+): ExpandedDeclaration => {
+  const { decl, parsed, filePath } = resolved;
+  if (decl.type === "TSEnumDeclaration") {
+    return { properties: [], references: [], inheritedNames: new Set() };
   }
-  const allProps: DocProperty[] = [];
-  const allReferences: DocHeritageReference[] = [];
+  const declaration: ExtractionContext = {
+    ...usage,
+    parsed,
+    filePath,
+    genericPolicy:
+      args.length === 0 ? createGenericDocPolicy(buildTypeParams(decl.typeParameters)) : undefined,
+  };
+  const substitutions = buildTypeSubstitutions({
+    decl,
+    args,
+    usageParsed: usage.parsed,
+    usageFilePath: usage.filePath,
+    declarationParsed: parsed,
+    declarationFilePath: filePath,
+    config: usage.config,
+    genericPolicy: usage.genericPolicy,
+  });
+  if (decl.type === "TSTypeAliasDeclaration") {
+    const properties = extractPropertiesFromType(decl.typeAnnotation, declaration);
+    if (hasUnresolvedExtraction(properties)) {
+      usage.state.semanticFallbackRequired = true;
+    }
+    return {
+      properties: applyTypeSubstitutionsToProperties({ properties, substitutions }),
+      references: [],
+      inheritedNames: new Set(),
+    };
+  }
+  const interfaces = resolved.declarations.filter(
+    (candidate) => candidate.type === "TSInterfaceDeclaration",
+  );
+  const ownProperties = buildPropertiesFromSignatures(
+    interfaces.flatMap((candidate) => candidate.body.body),
+    declaration,
+  );
+  const heritage = interfaces.flatMap((candidate) => candidate.extends ?? []);
+  const inherited =
+    heritage.length > 0
+      ? resolveExtends(heritage, declaration)
+      : { properties: [], references: [] };
+  const ownNames = new Set(ownProperties.map((property) => property.name));
+  const inheritedProperties = inherited.properties.filter(
+    (property) => !ownNames.has(property.name),
+  );
+  return {
+    properties: applyTypeSubstitutionsToProperties({
+      properties: [...inheritedProperties, ...ownProperties],
+      substitutions,
+    }),
+    references: inherited.references,
+    inheritedNames: new Set(inheritedProperties.map((property) => property.name)),
+  };
+};
+
+/**
+ * Expands heritage clauses in order; the first inherited declaration of a property name wins.
+ */
+const resolveExtends = (
+  heritage: TSInterfaceHeritage[],
+  context: ExtractionContext,
+): Pick<ExpandedDeclaration, "properties" | "references"> => {
+  const { parsed, filePath, config, resolver, depth, state } = context;
+  const properties: DocProperty[] = [];
+  const references: DocHeritageReference[] = [];
+  if (depth >= MAX_EXTRACTION_DEPTH) {
+    return { properties, references };
+  }
+  const seen = new Set<string>();
+  const addProperties = (additions: DocProperty[]): void => {
+    for (const property of additions) {
+      if (!seen.has(property.name)) {
+        seen.add(property.name);
+        properties.push(property);
+      }
+    }
+  };
+  const isIgnored = (name: string) =>
+    isIgnoredSourceTypeName({ config, name, resolver, filePath, parsed });
+  const referenceTarget = (typeName: string): DocTypeReferenceTarget | undefined => {
+    const resolved = resolver.resolveTypeReference({
+      typeName,
+      fromFile: filePath,
+      fromParsed: parsed,
+    });
+    return resolved && { name: resolved.decl.id.name, filePath: normalizePath(resolved.filePath) };
+  };
+  const nested: ExtractionContext = { ...context, depth: depth + 1 };
+
   for (const parent of heritage) {
-    const expr = parent.expression;
-    const parentName = resolveHeritageName({ parent, parsed });
-    if (expr.type !== "Identifier") {
-      allReferences.push(
-        createHeritageReference({
-          parent,
-          parsed,
-          filePath,
-          name: parentName,
-          reason: isIgnoredTypeName({ config, name: parentName }) ? "ignored" : "unsupported",
-        }),
-      );
+    const name = resolveHeritageName(parent, parsed);
+    const reference = (
+      reason: DocHeritageReference["reason"],
+      target?: DocTypeReferenceTarget,
+    ): DocHeritageReference => ({
+      name,
+      reason,
+      source: offsetToLocation({ parsed, offset: parent.expression.start, filePath }),
+      ...(target ? { target } : {}),
+    });
+
+    if (parent.expression.type !== "Identifier") {
+      references.push(reference(isIgnored(name) ? "ignored" : "unsupported"));
       continue;
     }
-    if (isKnownUtilityType(parentName)) {
-      const extracted = options.extractPropertiesFromType({
-        tsType: {
+    if (isKnownUtilityType(name)) {
+      const extracted = extractPropertiesFromType(
+        {
           type: "TSTypeReference",
           typeName: parent.expression as TSTypeName,
           typeArguments: parent.typeArguments,
           start: parent.start,
           end: parent.end,
         },
-        parsed,
-        filePath,
-        config,
-        resolver,
-        depth: depth + 1,
-        state,
-        genericPolicy: options.genericPolicy,
-      });
-      allProps.push(...extracted);
+        nested,
+      );
+      if (hasUnresolvedExtraction(extracted)) {
+        state.semanticFallbackRequired = true;
+      }
+      addProperties(extracted);
       continue;
     }
-    if (isIgnoredTypeName({ config, name: parentName })) {
-      allReferences.push(
-        createHeritageReference({
-          parent,
-          parsed,
-          filePath,
-          name: parentName,
-          reason: "ignored",
-          target: resolveHeritageReferenceTarget({
-            resolver,
-            typeName: parentName,
-            fromFile: filePath,
-            fromParsed: parsed,
-          }),
-        }),
-      );
+    if (isIgnored(name)) {
+      references.push(reference("ignored", referenceTarget(name)));
       continue;
     }
     const resolved = resolver.resolveType({
-      typeName: parentName,
+      typeName: name,
       fromFile: filePath,
       fromParsed: parsed,
     });
     if (!resolved) {
-      const target = resolveHeritageReferenceTarget({
-        resolver,
-        typeName: parentName,
-        fromFile: filePath,
-        fromParsed: parsed,
-      });
-      allReferences.push(
-        createHeritageReference({
-          parent,
-          parsed,
-          filePath,
-          name: parentName,
-          reason: getUnexpandedHeritageReason({ config, target }),
-          target,
-        }),
-      );
+      const target = referenceTarget(name);
+      references.push(reference(unexpandedHeritageReason(config, target), target));
       continue;
     }
-    if (resolved.decl.type === "TSInterfaceDeclaration") {
-      const args = extractHeritageTypeArguments(parent);
-      const parentGenericPolicy =
-        args.length === 0
-          ? createGenericDocPolicy(buildTypeParams(resolved.decl.typeParameters))
-          : undefined;
-      const parentProps = options.buildPropertiesFromSignatures({
-        signatures: resolved.decl.body.body,
-        parsed: resolved.parsed,
-        filePath: resolved.filePath,
-        config,
-        genericPolicy: parentGenericPolicy,
-      });
-      const substitutions = buildTypeSubstitutions({
-        decl: resolved.decl,
-        args,
-        usageParsed: parsed,
-        usageFilePath: filePath,
-        declarationParsed: resolved.parsed,
-        declarationFilePath: resolved.filePath,
-        config,
-        genericPolicy: options.genericPolicy,
-      });
-      const substitutedParentProps = applyTypeSubstitutionsToProperties({
-        properties: parentProps,
-        substitutions,
-      });
-      if (resolved.decl.extends && resolved.decl.extends.length > 0) {
-        const grandparent = resolveExtends({
-          heritage: resolved.decl.extends,
-          parsed: resolved.parsed,
-          filePath: resolved.filePath,
-          config,
-          resolver,
-          depth: depth + 1,
-          state,
-          options: { ...options, genericPolicy: undefined },
-        });
-        allReferences.push(...grandparent.references);
-        const substitutedGrandparentProps = applyTypeSubstitutionsToProperties({
-          properties: grandparent.properties,
-          substitutions,
-        });
-        const parentNames = new Set(substitutedParentProps.map((p) => p.name));
-        const merged = substitutedGrandparentProps.filter((p) => !parentNames.has(p.name));
-        allProps.push(...merged);
-      }
-      allProps.push(...substitutedParentProps);
-    } else if (resolved.decl.type === "TSTypeAliasDeclaration") {
-      const args = extractHeritageTypeArguments(parent);
-      const extracted = options.extractPropertiesFromType({
-        tsType: resolved.decl.typeAnnotation,
-        parsed: resolved.parsed,
-        filePath: resolved.filePath,
-        config,
-        resolver,
-        depth: depth + 1,
-        state,
-        genericPolicy:
-          args.length === 0
-            ? createGenericDocPolicy(buildTypeParams(resolved.decl.typeParameters))
-            : undefined,
-      });
-      const substitutions = buildTypeSubstitutions({
-        decl: resolved.decl,
-        args,
-        usageParsed: parsed,
-        usageFilePath: filePath,
-        declarationParsed: resolved.parsed,
-        declarationFilePath: resolved.filePath,
-        config,
-        genericPolicy: options.genericPolicy,
-      });
-      allProps.push(
-        ...applyTypeSubstitutionsToProperties({
-          properties: extracted,
-          substitutions,
-        }),
-      );
-    }
+    const expanded = expandDeclaration(resolved, parent.typeArguments?.params ?? [], nested);
+    references.push(...expanded.references);
+    addProperties(expanded.properties);
   }
-  return { properties: allProps, references: allReferences };
+  return { properties, references };
 };
-export const extractHeritageTypeArguments = (parent: TSInterfaceHeritage): TSType[] => {
-  return parent.typeArguments?.params ?? [];
-};
-type ResolveHeritageNameOptions = {
-  /**
-   * Heritage clause to name.
-   */
-  parent: TSInterfaceHeritage;
-  /**
-   * Parsed source used for fallback display text.
-   */
-  parsed: ParsedSource;
-};
-const resolveHeritageName = (options: ResolveHeritageNameOptions): string => {
-  const { parent, parsed } = options;
-  const expression = parent.expression as {
-    type: string;
-    name?: string;
-    start: number;
-    end: number;
-  };
 
-  if (expression.type === "Identifier" && expression.name) {
+const resolveHeritageName = (parent: TSInterfaceHeritage, parsed: ParsedSource): string => {
+  const expression = parent.expression;
+  if (expression.type === "Identifier") {
     return expression.name;
   }
-
   return parsed.source.slice(expression.start, expression.end).trim() || "<unknown>";
 };
-type ResolveHeritageReferenceTargetOptions = {
-  /**
-   * Resolver used for reference-only target lookup.
-   */
-  resolver: TypeResolver;
-  /**
-   * Referenced heritage type name.
-   */
-  typeName: string;
-  /**
-   * Source file containing the heritage clause.
-   */
-  fromFile: string;
-  /**
-   * Parsed source containing the heritage clause.
-   */
-  fromParsed: ParsedSource;
-};
-const resolveHeritageReferenceTarget = (
-  options: ResolveHeritageReferenceTargetOptions,
-): DocTypeReferenceTarget | undefined => {
-  const resolved = options.resolver.resolveTypeReference({
-    typeName: options.typeName,
-    fromFile: options.fromFile,
-    fromParsed: options.fromParsed,
-  });
 
-  if (!resolved) {
-    return undefined;
-  }
-
-  return {
-    name: resolved.decl.id.name,
-    filePath: normalizePath(resolved.filePath),
-  };
-};
-type GetUnexpandedHeritageReasonOptions = {
-  /**
-   * Resolved docgen configuration.
-   */
-  config: DocgenConfig;
-  /**
-   * Resolved reference target when one exists.
-   */
-  target: DocTypeReferenceTarget | undefined;
-};
-const getUnexpandedHeritageReason = (
-  options: GetUnexpandedHeritageReasonOptions,
+const unexpandedHeritageReason = (
+  config: DocgenConfig,
+  target: DocTypeReferenceTarget | undefined,
 ): DocHeritageReference["reason"] => {
-  const { config, target } = options;
-  if (!target) {
+  if (!target || !isExternalPath(target.filePath)) {
     return "unresolved";
   }
-
-  if (!normalizePath(target.filePath).includes("/node_modules/")) {
-    return "unresolved";
-  }
-
   return config.externalTypes === "ignore" ? "ignored" : "externalReference";
-};
-type CreateHeritageReferenceOptions = {
-  /**
-   * Heritage clause that produced the reference.
-   */
-  parent: TSInterfaceHeritage;
-  /**
-   * Parsed source containing the heritage clause.
-   */
-  parsed: ParsedSource;
-  /**
-   * Source file containing the heritage clause.
-   */
-  filePath: string;
-  /**
-   * Display name for the referenced heritage type.
-   */
-  name: string;
-  /**
-   * Why this heritage clause was not expanded into properties.
-   */
-  reason: DocHeritageReference["reason"];
-  /**
-   * Resolved target when known.
-   */
-  target?: DocTypeReferenceTarget;
-};
-const createHeritageReference = (options: CreateHeritageReferenceOptions): DocHeritageReference => {
-  const { parent, parsed, filePath, name, reason, target } = options;
-  return {
-    name,
-    reason,
-    source: offsetToLocation({
-      parsed,
-      offset: parent.expression.start,
-      filePath: normalizePath(filePath),
-    }),
-    ...(target ? { target } : {}),
-  };
 };

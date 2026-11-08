@@ -1,34 +1,36 @@
 import type * as TypeScript from "typescript";
 
+import type { DocgenConfig } from "../public/config";
 import type { DocFnParam, DocProperty, DocType } from "../schema/doc-schema";
 import type { SemanticResolverContext } from "./semantic-doc-type-builder";
 
 import { normalizeBooleanLiteralUnion, removeIntrinsicUnionMembers } from "../model/doc-type-utils";
+import { isExternalPath } from "../utils/path-utils";
 import { buildSemanticDocType } from "./semantic-doc-type-builder";
-import { getSemanticJSDoc } from "./semantic-jsdoc";
-import { shouldKeepSemanticProperty } from "./semantic-property-policy";
-import { hasReadonlyModifier, isRestParameter, semanticSourceLocation } from "./semantic-source";
+import {
+  getSemanticJSDoc,
+  hasReadonlyModifier,
+  isRestParameter,
+  semanticSourceLocation,
+} from "./semantic-source";
 import {
   buildIgnoredTypeAnnotation,
   buildPropertyTypeAnnotation,
 } from "./semantic-type-annotation";
 
-type BuildSemanticPropertyOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
-  context: SemanticResolverContext;
-  /**
-   * Property symbol to convert into doc schema property.
-   */
-  symbol: TypeScript.Symbol;
-  /**
-   * Current recursion depth for bounded type conversion.
-   */
-  depth?: number;
-};
+/**
+ * Package declarations stay out of semantic output unless external types resolve.
+ */
+export const shouldKeepSemanticProperty = (
+  prop: DocProperty,
+  config: Pick<DocgenConfig, "externalTypes">,
+): boolean => config.externalTypes === "resolve" || !isExternalPath(prop.source.filePath);
 
-export const buildSemanticProperty = (options: BuildSemanticPropertyOptions): DocProperty => {
+export const buildSemanticProperty = (options: {
+  context: SemanticResolverContext;
+  symbol: TypeScript.Symbol;
+  depth?: number;
+}): DocProperty => {
   const { context, symbol } = options;
   const depth = options.depth ?? 0;
   const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
@@ -71,24 +73,11 @@ const removeUndefinedFromDocType = (type: DocType): DocType => {
   );
 };
 
-export type BuildSemanticObjectPropertiesOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
+export const buildSemanticObjectProperties = (options: {
   context: SemanticResolverContext;
-  /**
-   * TypeScript object-like type whose properties should be converted.
-   */
   type: TypeScript.Type;
-  /**
-   * Current recursion depth for bounded type conversion.
-   */
   depth: number;
-};
-
-export const buildSemanticObjectProperties = (
-  options: BuildSemanticObjectPropertiesOptions,
-): DocProperty[] | undefined => {
+}): DocProperty[] | undefined => {
   const { context, type, depth } = options;
   const properties = context.checker
     .getPropertiesOfType(type)
@@ -99,27 +88,16 @@ export const buildSemanticObjectProperties = (
         depth,
       }),
     )
-    .filter((prop) => shouldKeepSemanticProperty({ prop, config: context.config }));
+    .filter((prop) => shouldKeepSemanticProperty(prop, context.config));
 
   return properties.length > 0 ? properties : undefined;
 };
 
-type BuildSemanticFnParamOptions = {
-  /**
-   * Shared semantic conversion context.
-   */
+export const buildSemanticFnParam = (options: {
   context: SemanticResolverContext;
-  /**
-   * Parameter symbol to convert into DocFnParam output.
-   */
   symbol: TypeScript.Symbol;
-  /**
-   * Current recursion depth for bounded type conversion.
-   */
   depth: number;
-};
-
-export const buildSemanticFnParam = (options: BuildSemanticFnParamOptions): DocFnParam => {
+}): DocFnParam => {
   const { context, symbol, depth } = options;
   const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
   const type = declaration

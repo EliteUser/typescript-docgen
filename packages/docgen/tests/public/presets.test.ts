@@ -1,42 +1,46 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { generateDocs, generateDocsFromSource, resolveConfig } from "../../src/index";
+import { writeProject } from "../support/project";
+
+const reactPackage = (types: string): Record<string, string> => ({
+  "node_modules/react/package.json": JSON.stringify({ name: "react", types: "index.d.ts" }),
+  "node_modules/react/index.d.ts": types,
+});
 
 describe("docgen presets", () => {
-  it("applies TypeScript, React, and DOM presets by default", () => {
-    const config = resolveConfig();
+  it("expands project types whose names match preset ignore lists", () => {
+    const schema = generateDocsFromSource({
+      source:
+        "export interface Node { label: string }\nexport interface TreeProps extends Node { root: Node; children: ReactNode }",
+      typeName: "TreeProps",
+    });
+    const entry = schema.entries[0];
 
-    expect(config.presets).toEqual(["typescript", "react", "dom"]);
-    expect(config.ignoreTypes).toContain("Promise");
-    expect(config.ignoreTypes).toContain("ReactNode");
-    expect(config.ignoreTypes).toContain("React.ReactNode");
-    expect(config.ignoreTypes).toContain("HTMLAttributes");
-    expect(config.ignoreTypes).toContain("React.HTMLAttributes");
+    expect(entry.properties.map((property) => property.name)).toEqual([
+      "label",
+      "root",
+      "children",
+    ]);
+    expect(entry.heritage).toBeUndefined();
+    expect(schema.related?.map((related) => related.name)).toEqual(["Node"]);
+    expect(entry.properties[2].type).toEqual({ kind: "reference", name: "ReactNode" });
   });
 
-  it("lets explicit presets override the default preset set while preserving user ignoreTypes", () => {
-    const config = resolveConfig({
-      presets: ["typescript"],
-      ignoreTypes: ["ProjectOpaque"],
-    });
+  it("applies TypeScript, React, and DOM presets by default without listing them as ignoreTypes", () => {
+    const config = resolveConfig({ ignoreTypes: ["ProjectOpaque", "ProjectOpaque"] });
 
-    expect(config.presets).toEqual(["typescript"]);
-    expect(config.ignoreTypes).toContain("Promise");
-    expect(config.ignoreTypes).toContain("ProjectOpaque");
-    expect(config.ignoreTypes).not.toContain("ReactNode");
-    expect(config.ignoreTypes).not.toContain("HTMLAttributes");
+    expect(config.presets).toEqual(["typescript", "react", "dom"]);
+    expect(config.ignoreTypes).toEqual(["ProjectOpaque"]);
   });
 
   it("canonicalizes selected preset order", () => {
-    const config = resolveConfig({ presets: ["dom", "typescript", "dom"] });
-
-    expect(config.presets).toEqual(["typescript", "dom"]);
-    expect(config.ignoreTypes.indexOf("Promise")).toBeLessThan(
-      config.ignoreTypes.indexOf("HTMLAttributes"),
-    );
+    expect(resolveConfig({ presets: ["dom", "typescript", "dom"] }).presets).toEqual([
+      "typescript",
+      "dom",
+    ]);
   });
 
   it("rejects unknown preset names with a focused config error", () => {
@@ -45,29 +49,49 @@ describe("docgen presets", () => {
     );
   });
 
-  it("uses the default React preset to keep local ReactNode-style aliases out of related output", () => {
+  it("keeps unresolved preset types opaque", () => {
     const result = generateDocsFromSource({
+      source: `
+        interface PublicProps {
+          children?: ReactNode
+          attributes?: React.HTMLAttributes<HTMLElement>
+          load?: Promise<string>
+        }
+      `,
+      typeName: "PublicProps",
+      fileName: "preset-unresolved.ts",
+    });
+
+    expect(result.entries[0].properties.map((prop) => prop.type)).toEqual([
+      { kind: "reference", name: "ReactNode" },
+      {
+        kind: "reference",
+        name: "HTMLAttributes",
+        typeArguments: [{ kind: "reference", name: "HTMLElement" }],
+      },
+      {
+        kind: "reference",
+        name: "Promise",
+        typeArguments: [{ kind: "primitive", name: "string" }],
+      },
+    ]);
+    expect(result.related).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: "static",
       source: `
         type ReactNode = string | number | null
 
         interface PublicProps {
           /** Rendered content. */
-          children?: ReactNode
+          content?: ReactNode
         }
       `,
-      typeName: "PublicProps",
-      fileName: "preset-react-node.ts",
-    });
-
-    expect(result.entries[0].properties[0].type).toEqual({
-      kind: "reference",
-      name: "ReactNode",
-    });
-    expect(result.related?.map((entry) => entry.name)).not.toContain("ReactNode");
-  });
-
-  it("keeps default preset ignored references opaque inside semantic fallback output", () => {
-    const result = generateDocsFromSource({
+    },
+    {
+      name: "semantic",
       source: `
         type ReactNode = string | number | null
 
@@ -80,46 +104,30 @@ describe("docgen presets", () => {
 
         type PublicProps = NativeProps<true>
       `,
+    },
+  ])("documents project types that share a preset name in $name output", ({ name, source }) => {
+    const fileName = `preset-project-${name}.ts`;
+    const documented = generateDocsFromSource({ source, typeName: "PublicProps", fileName });
+    const ignored = generateDocsFromSource({
+      source,
       typeName: "PublicProps",
-      fileName: "preset-semantic-react-node.ts",
+      fileName,
+      config: { ignoreTypes: ["ReactNode"] },
     });
 
-    expect(result.entries[0].properties[0].type).toEqual({
+    expect(documented.entries[0].properties[0].type).toEqual({
       kind: "reference",
       name: "ReactNode",
+      target: { filePath: fileName, name: "ReactNode" },
     });
-    expect(result.related?.map((entry) => entry.name)).not.toContain("ReactNode");
-  });
-
-  it("can opt out of React and DOM presets for project-owned aliases", () => {
-    const result = generateDocsFromSource({
-      source: `
-        type ReactNode = string | number | null
-
-        interface PublicProps {
-          /** Rendered content. */
-          children?: ReactNode
-        }
-      `,
-      typeName: "PublicProps",
-      fileName: "preset-react-node-opt-out.ts",
-      config: { presets: ["typescript"] },
-    });
-
-    expect(result.related?.map((entry) => entry.name)).toContain("ReactNode");
+    expect(documented.related?.map((entry) => entry.name)).toEqual(["ReactNode"]);
+    expect(ignored.entries[0].properties[0].type).toEqual({ kind: "reference", name: "ReactNode" });
+    expect(ignored.related).toEqual([]);
   });
 
   it("uses React preset fallback triggers for qualified external helper props", () => {
-    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-react-preset-"));
-    const reactRoot = join(root, "node_modules", "react");
-    mkdirSync(reactRoot, { recursive: true });
-    writeFileSync(
-      join(reactRoot, "package.json"),
-      JSON.stringify({ name: "react", types: "index.d.ts" }),
-    );
-    writeFileSync(
-      join(reactRoot, "index.d.ts"),
-      `
+    const root = writeProject(
+      reactPackage(`
         export interface AnchorProps {
           /** Link target URL. */
           href?: string
@@ -130,7 +138,7 @@ describe("docgen presets", () => {
         export type ComponentPropsWithoutRef<T extends 'a' | 'button'> = T extends 'a'
           ? AnchorProps
           : { disabled?: boolean }
-      `,
+      `),
     );
 
     const filePath = join(root, "link.ts");
@@ -160,16 +168,8 @@ describe("docgen presets", () => {
   });
 
   it("keeps authored display aliases when semantic fallback resolves polymorphic props", () => {
-    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-link-display-alias-"));
-    const reactRoot = join(root, "node_modules", "react");
-    mkdirSync(reactRoot, { recursive: true });
-    writeFileSync(
-      join(reactRoot, "package.json"),
-      JSON.stringify({ name: "react", types: "index.d.ts" }),
-    );
-    writeFileSync(
-      join(reactRoot, "index.d.ts"),
-      `
+    const root = writeProject(
+      reactPackage(`
         export interface ReactElement<P = unknown, T = unknown> {
           props: P
           type: T
@@ -202,7 +202,7 @@ describe("docgen presets", () => {
         }
         export type ElementType = keyof JSX.IntrinsicElements
         export type ComponentPropsWithoutRef<T extends ElementType> = JSX.IntrinsicElements[T]
-      `,
+      `),
     );
 
     const sharedFile = join(root, "shared.ts");
@@ -325,16 +325,8 @@ describe("docgen presets", () => {
   });
 
   it("keeps imported Omit heritage props when native attributes trigger semantic fallback", () => {
-    const root = mkdtempSync(join(tmpdir(), "oxc-docgen-native-heritage-"));
-    const reactRoot = join(root, "node_modules", "react");
-    mkdirSync(reactRoot, { recursive: true });
-    writeFileSync(
-      join(reactRoot, "package.json"),
-      JSON.stringify({ name: "react", types: "index.d.ts" }),
-    );
-    writeFileSync(
-      join(reactRoot, "index.d.ts"),
-      `
+    const root = writeProject(
+      reactPackage(`
         export type ReactNode = string | number | null
         export interface TextareaHTMLAttributes<T> {
           /** Native row count. */
@@ -342,7 +334,7 @@ describe("docgen presets", () => {
           value?: string
           onChange?: (event: T) => void
         }
-      `,
+      `),
     );
 
     const sharedFile = join(root, "shared.ts");

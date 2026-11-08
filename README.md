@@ -199,6 +199,13 @@ npx oxc-ts-docgen src/button.ts ButtonProps --config docgen.config.json
 
 The CLI prints `DocSchema` JSON.
 
+Options may appear before or after the two positional arguments and accept
+either `--name value` or `--name=value`. Run `oxc-ts-docgen --help` for the full
+list. Unknown options, missing values, and invalid `--max-depth` or
+`--external-types` values fail with `[invalid-arguments]`; unreadable or invalid
+config files fail with `[invalid-configuration]`. Both exit with code 1; excluded
+files, unresolved types, and `--fail-on-diagnostics` failures exit with code 2.
+
 ## Configuration
 
 ```ts
@@ -218,10 +225,14 @@ docgenPlugin({
 Common options:
 
 - `analysis`: `hybrid` or `static`. Hybrid is the default.
-- `presets`: built-in TypeScript, React, and DOM policies.
+- `presets`: built-in TypeScript, React, and DOM policies. Preset type names such as
+  `ReactNode`, `Node`, or `Promise` stay opaque references only when they are
+  unresolved or declared outside the project; a project type with the same name
+  is documented normally.
 - `include` / `exclude`: positive source-scan globs with braces, character classes,
   extglobs, `?`, `*`, and `**`. Use `exclude` rather than a leading `!` pattern.
-- `ignoreTypes`: type names to keep out of expanded output.
+- `ignoreTypes`: type names to keep out of expanded output, matched by name wherever
+  they are declared.
 - `maxDepth`: recursive resolution limit.
 - `tsconfig`: TypeScript project config for module and semantic resolution.
 - `externalTypes`: `ignore`, `reference`, or `resolve`.
@@ -231,7 +242,7 @@ Common options:
 - `propFilter`: final callback for including or excluding properties.
 - `skipPropsWithName`: property names to omit.
 - `skipPropsWithoutDoc`: omit properties without descriptions or tags.
-- `skipPropsFromExternalFiles`: omit properties declared outside the project.
+- `skipPropsFromExternalFiles`: omit properties declared in installed packages (`node_modules`).
 
 Property filtering is recursive: the built-in `skipProps*` rules and `propFilter`
 apply to every nested object property in arrays, tuples, functions, mappings,

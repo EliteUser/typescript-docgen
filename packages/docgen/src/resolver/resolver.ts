@@ -4,7 +4,7 @@ import { readFileSync, statSync } from "node:fs";
 
 import type { DocgenConfig } from "../public/config";
 import type { ResolverDiagnostic } from "./module-resolver";
-import type { ParsedSource } from "./parser";
+import type { FoundDeclaration, ParsedSource } from "./parser";
 
 import {
   getSemanticProjectSelection,
@@ -12,61 +12,73 @@ import {
   TypeScriptSemanticService,
 } from "../semantic/semantic-service";
 import { errorMessage } from "../utils/errors";
-import { normalizePath } from "../utils/path-utils";
+import { isExternalPath, normalizePath } from "../utils/path-utils";
 import { ModuleResolver } from "./module-resolver";
 import { parseSource, findTypeDeclaration } from "./parser";
 export type ResolvedType = {
   decl: TSInterfaceDeclaration | TSTypeAliasDeclaration | TSEnumDeclaration;
+  /**
+   * Every same-name declaration in source order; repeated interfaces merge.
+   */
+  declarations: FoundDeclaration["declarations"];
   parsed: ParsedSource;
   filePath: string;
-  statementStart: number;
   sourceFiles: string[];
 };
-export type ResolveImportedTypeResult = {
+const toResolvedType = (
+  found: FoundDeclaration,
+  parsed: ParsedSource,
+  filePath: string,
+): ResolvedType => ({
+  decl: found.decl,
+  declarations: found.declarations,
+  parsed,
+  filePath,
+  sourceFiles: [filePath],
+});
+type ResolveImportedTypeResult = {
   resolved: ResolvedType | undefined;
   sourceFiles: string[];
+};
+type ResolutionScope = {
+  diagnostics: Map<string, ResolverDiagnostic>;
+  files: Set<string>;
+};
+type ScopedResolution<T> = {
+  value: T;
+  /**
+   * Diagnostics produced or re-observed by resolver work inside the scope.
+   */
+  diagnostics: ResolverDiagnostic[];
+  /**
+   * Source files the scoped work attempted to read, including missing or unparsable files.
+   */
+  files: string[];
 };
 type CacheEntry = {
   parsed: ParsedSource;
   mtime: number;
 };
-export type ResolveTypeOptions = {
+type ResolveTypeOptions = {
   typeName: string;
   fromFile: string;
   fromParsed: ParsedSource;
 };
-type ResolveTypeInternalOptions = ResolveTypeOptions & {
-  /**
-   * Whether package declarations may be resolved as references without expansion.
-   */
-  allowExternal: boolean;
-};
-export type ResolveImportedTypeOptions = {
+type ResolveImportedTypeOptions = {
   specifier: string;
   importedName: string;
   fromFile: string;
 };
-type ResolveImportedTypeInternalOptions = ResolveImportedTypeOptions & {
+/**
+ * State shared by one export lookup through re-export chains.
+ */
+type ExportLookup = {
+  visited: Set<string>;
+  allowExternal: boolean;
   /**
-   * Whether package declarations may be resolved as references without expansion.
+   * Every module the lookup reached, including dead ends.
    */
-  allowExternal: boolean;
-};
-type ResolveExportedTypeOptions = {
-  exportName: string;
-  fromFile: string;
-  fromParsed: ParsedSource;
-  visited: Set<string>;
-  allowExternal: boolean;
-  sourceFiles?: Set<string>;
-};
-type ResolveExportFromSourceOptions = {
-  source: string;
-  exportName: string;
-  fromFile: string;
-  visited: Set<string>;
-  allowExternal: boolean;
-  sourceFiles?: Set<string>;
+  sourceFiles: Set<string>;
 };
 export class TypeResolver {
   private fileCache = new Map<string, CacheEntry>();
@@ -75,6 +87,7 @@ export class TypeResolver {
   private projectConfigDependencies = new Map<string, string[]>();
   private sourceDiagnostics = new Map<string, ResolverDiagnostic>();
   private moduleResolver: ModuleResolver;
+  private scope: ResolutionScope | undefined;
   readonly config: DocgenConfig;
   constructor(config: DocgenConfig) {
     this.config = config;
@@ -86,10 +99,24 @@ export class TypeResolver {
       allowExternal: this.config.externalTypes === "resolve",
     });
   }
+  /**
+   * Resolves a name only to declarations inside the project, without reading installed packages.
+   */
+  resolveProjectType(options: ResolveTypeOptions): ResolvedType | undefined {
+    const resolved = this.resolveTypeInternal({ ...options, allowExternal: false });
+    return resolved && !isExternalPath(resolved.filePath) ? resolved : undefined;
+  }
   resolveTypeReference(options: ResolveTypeOptions): ResolvedType | undefined {
     return this.resolveTypeInternal({ ...options, allowExternal: true });
   }
-  private resolveTypeInternal(options: ResolveTypeInternalOptions): ResolvedType | undefined {
+  private resolveTypeInternal(
+    options: ResolveTypeOptions & {
+      /**
+       * Whether package declarations may be resolved as references without expansion.
+       */
+      allowExternal: boolean;
+    },
+  ): ResolvedType | undefined {
     const { typeName, fromFile, fromParsed } = options;
     const stackKey = `${normalizePath(fromFile)}:${typeName}`;
     if (this.resolvingStack.has(stackKey)) {
@@ -99,101 +126,83 @@ export class TypeResolver {
     try {
       const localDecl = findTypeDeclaration(fromParsed, typeName);
       if (localDecl) {
-        return {
-          decl: localDecl.decl,
-          parsed: fromParsed,
-          filePath: fromFile,
-          statementStart: localDecl.statementStart,
-          sourceFiles: [fromFile],
-        };
+        return toResolvedType(localDecl, fromParsed, fromFile);
       }
-      const importInfo = this.findImportForName(fromParsed, typeName);
+      const importInfo = fromParsed.index.importsByLocalName.get(typeName);
       if (!importInfo) {
         return undefined;
       }
-      const originalName = importInfo.importedName ?? typeName;
-      return this.resolveImportedTypeInternal({
-        specifier: importInfo.source,
-        importedName: originalName,
-        fromFile,
-        allowExternal: options.allowExternal,
-      });
+      return this.resolveImportedTypeWithDependencies(
+        {
+          specifier: importInfo.source,
+          importedName: importInfo.importedName ?? typeName,
+          fromFile,
+        },
+        options.allowExternal,
+      ).resolved;
     } finally {
       this.resolvingStack.delete(stackKey);
     }
   }
   resolveImportedType(options: ResolveImportedTypeOptions): ResolvedType | undefined {
-    return this.resolveImportedTypeInternal({
-      ...options,
-      allowExternal: this.config.externalTypes === "resolve",
-    });
-  }
-  resolveImportedTypeReference(options: ResolveImportedTypeOptions): ResolvedType | undefined {
-    return this.resolveImportedTypeInternal({ ...options, allowExternal: true });
+    return this.resolveImportedTypeWithDependencies(
+      options,
+      this.config.externalTypes === "resolve",
+    ).resolved;
   }
   resolveImportedTypeDependencies(options: ResolveImportedTypeOptions): string[] {
-    return this.resolveImportedTypeWithDependencies({
-      ...options,
-      allowExternal: this.config.externalTypes === "resolve",
-    }).sourceFiles;
+    return this.resolveImportedTypeWithDependencies(
+      options,
+      this.config.externalTypes === "resolve",
+    ).sourceFiles;
   }
   resolveMissingImportCandidates(specifier: string, fromFile: string): string[] {
     return this.moduleResolver.getUnresolvedImportCandidates(specifier, fromFile);
   }
-  private resolveImportedTypeInternal(
-    options: ResolveImportedTypeInternalOptions,
-  ): ResolvedType | undefined {
-    return this.resolveImportedTypeWithDependencies(options).resolved;
-  }
   private resolveImportedTypeWithDependencies(
-    options: ResolveImportedTypeInternalOptions,
+    options: ResolveImportedTypeOptions,
+    allowExternal: boolean,
   ): ResolveImportedTypeResult {
-    const { specifier, importedName, fromFile } = options;
-    const resolvedPath = this.resolveImportPath(specifier, fromFile);
-    if (!resolvedPath) {
-      return { resolved: undefined, sourceFiles: [] };
+    const lookup: ExportLookup = { visited: new Set(), allowExternal, sourceFiles: new Set() };
+    const resolved = this.resolveExportFromSource(
+      options.specifier,
+      options.importedName,
+      options.fromFile,
+      lookup,
+    );
+    return { resolved, sourceFiles: resolved?.sourceFiles ?? [...lookup.sourceFiles] };
+  }
+  /**
+   * Runs resolver work while collecting the files and diagnostics it touches, so one schema build
+   * reports and depends on exactly what it used.
+   */
+  collect<T>(run: () => T): ScopedResolution<T> {
+    const outer = this.scope;
+    const scope: ResolutionScope = { diagnostics: new Map(), files: new Set() };
+    this.scope = scope;
+    try {
+      const value = run();
+      return { value, diagnostics: [...scope.diagnostics.values()], files: [...scope.files] };
+    } finally {
+      this.scope = outer;
+      if (outer) {
+        for (const file of scope.files) outer.files.add(file);
+        for (const [key, diagnostic] of scope.diagnostics) outer.diagnostics.set(key, diagnostic);
+      }
     }
-    if (this.isExternalFile(resolvedPath) && !options.allowExternal) {
-      return { resolved: undefined, sourceFiles: [] };
-    }
-    const sourceFiles = new Set([resolvedPath]);
-    const targetParsed = this.parseFileCached(resolvedPath);
-    if (!targetParsed) {
-      return { resolved: undefined, sourceFiles: [...sourceFiles] };
-    }
-    const found = findTypeDeclaration(targetParsed, importedName);
-    if (found?.exported) {
-      const resolved = {
-        decl: found.decl,
-        parsed: targetParsed,
-        filePath: resolvedPath,
-        statementStart: found.statementStart,
-        sourceFiles: [resolvedPath],
-      };
-      return { resolved, sourceFiles: resolved.sourceFiles };
-    }
-    const resolved = this.resolveExportedType({
-      exportName: importedName,
-      fromFile: resolvedPath,
-      fromParsed: targetParsed,
-      visited: new Set([`${normalizePath(resolvedPath)}:${importedName}`]),
-      allowExternal: options.allowExternal,
-      sourceFiles,
-    });
-    if (!resolved) {
-      return { resolved: undefined, sourceFiles: [...sourceFiles] };
-    }
-
-    const resolvedWithImport = {
-      ...resolved,
-      sourceFiles: [resolvedPath, ...resolved.sourceFiles],
-    };
-    return { resolved: resolvedWithImport, sourceFiles: resolvedWithImport.sourceFiles };
   }
   parseFileCached(filePath: string): ParsedSource | undefined {
     const key = normalizePath(filePath);
     this.sourceDiagnostics.delete(key);
-
+    this.scope?.files.add(key);
+    const parsed = this.readParsedSource(filePath, key);
+    const diagnostic = this.sourceDiagnostics.get(key);
+    if (diagnostic) {
+      this.scope?.diagnostics.set(`source:${key}`, diagnostic);
+    }
+    return parsed;
+  }
+  private readParsedSource(filePath: string, key: string): ParsedSource | undefined {
     let mtime: number;
     try {
       const stats = statSync(filePath);
@@ -271,7 +280,30 @@ export class TypeResolver {
     this.moduleResolver = new ModuleResolver(this.config);
   }
   resolveImportPath(specifier: string, fromFile: string): string | undefined {
-    return this.moduleResolver.resolveImport(specifier, fromFile);
+    const resolved = this.moduleResolver.resolveImport(specifier, fromFile);
+    if (!resolved && this.scope) {
+      const diagnostic = this.moduleResolver.getResolutionDiagnostic(specifier, fromFile);
+      if (diagnostic) {
+        this.scope.diagnostics.set(`module:${normalizePath(fromFile)}:${specifier}`, diagnostic);
+      }
+      // Creating any candidate file must rebuild the schema that failed to resolve it.
+      for (const candidate of this.moduleResolver.getUnresolvedImportCandidates(
+        specifier,
+        fromFile,
+      )) {
+        this.scope.files.add(normalizePath(candidate));
+      }
+    }
+    return resolved;
+  }
+  /**
+   * Diagnostics describing resolver and TypeScript project setup, which apply to every build.
+   */
+  getSetupDiagnostics(): ResolverDiagnostic[] {
+    return this.getDiagnostics().filter(
+      (diagnostic) =>
+        diagnostic.code.startsWith("tsconfig-") || diagnostic.code === "resolver-setup-failed",
+    );
   }
   dispose(): void {
     for (const service of this.semanticServices.values()) {
@@ -315,70 +347,39 @@ export class TypeResolver {
   updateSemanticFile(filePath: string, source: string): void {
     this.getSemanticService(filePath).updateFile(filePath, source);
   }
-  private isExternalFile(filePath: string): boolean {
-    return normalizePath(filePath).includes("/node_modules/");
-  }
-  private findImportForName(
-    parsed: ParsedSource,
-    name: string,
-  ):
-    | {
-        source: string;
-        importedName: string | undefined;
-      }
-    | undefined {
-    return parsed.index.importsByLocalName.get(name);
-  }
-  private resolveExportedType(options: ResolveExportedTypeOptions): ResolvedType | undefined {
-    const { exportName, fromFile, fromParsed, visited } = options;
+  private resolveExportedType(
+    exportName: string,
+    fromFile: string,
+    fromParsed: ParsedSource,
+    lookup: ExportLookup,
+  ): ResolvedType | undefined {
     if (exportName === "default" && fromParsed.index.defaultExportName) {
       const defaultDecl = findTypeDeclaration(fromParsed, fromParsed.index.defaultExportName);
       if (defaultDecl) {
-        return {
-          decl: defaultDecl.decl,
-          parsed: fromParsed,
-          filePath: fromFile,
-          statementStart: defaultDecl.statementStart,
-          sourceFiles: [fromFile],
-        };
+        return toResolvedType(defaultDecl, fromParsed, fromFile);
       }
     }
     const localName = fromParsed.index.localExportsByName.get(exportName);
     if (localName) {
       const local = findTypeDeclaration(fromParsed, localName);
       if (local) {
-        return {
-          decl: local.decl,
-          parsed: fromParsed,
-          filePath: fromFile,
-          statementStart: local.statementStart,
-          sourceFiles: [fromFile],
-        };
+        return toResolvedType(local, fromParsed, fromFile);
       }
     }
     const explicit = fromParsed.index.reExportsByName.get(exportName) ?? [];
     for (const reExport of explicit) {
-      const resolved = this.resolveExportFromSource({
-        source: reExport.source,
-        exportName: reExport.importedName,
+      const resolved = this.resolveExportFromSource(
+        reExport.source,
+        reExport.importedName,
         fromFile,
-        visited,
-        allowExternal: options.allowExternal,
-        sourceFiles: options.sourceFiles,
-      });
+        lookup,
+      );
       if (resolved) {
         return resolved;
       }
     }
     for (const source of exportName === "default" ? [] : fromParsed.index.exportAllSources) {
-      const resolved = this.resolveExportFromSource({
-        source,
-        exportName,
-        fromFile,
-        visited,
-        allowExternal: options.allowExternal,
-        sourceFiles: options.sourceFiles,
-      });
+      const resolved = this.resolveExportFromSource(source, exportName, fromFile, lookup);
       if (resolved) {
         return resolved;
       }
@@ -386,44 +387,30 @@ export class TypeResolver {
     return undefined;
   }
   private resolveExportFromSource(
-    options: ResolveExportFromSourceOptions,
+    source: string,
+    exportName: string,
+    fromFile: string,
+    lookup: ExportLookup,
   ): ResolvedType | undefined {
-    const { source, exportName, fromFile, visited } = options;
     const resolvedPath = this.resolveImportPath(source, fromFile);
-    if (!resolvedPath) {
-      return undefined;
-    }
-    if (this.isExternalFile(resolvedPath) && !options.allowExternal) {
+    if (!resolvedPath || (isExternalPath(resolvedPath) && !lookup.allowExternal)) {
       return undefined;
     }
     const key = `${normalizePath(resolvedPath)}:${exportName}`;
-    if (visited.has(key)) {
+    if (lookup.visited.has(key)) {
       return undefined;
     }
-    visited.add(key);
-    options.sourceFiles?.add(resolvedPath);
+    lookup.visited.add(key);
+    lookup.sourceFiles.add(resolvedPath);
     const parsed = this.parseFileCached(resolvedPath);
     if (!parsed) {
       return undefined;
     }
     const found = findTypeDeclaration(parsed, exportName);
     if (found?.exported) {
-      return {
-        decl: found.decl,
-        parsed,
-        filePath: resolvedPath,
-        statementStart: found.statementStart,
-        sourceFiles: [resolvedPath],
-      };
+      return toResolvedType(found, parsed, resolvedPath);
     }
-    const resolved = this.resolveExportedType({
-      exportName,
-      fromFile: resolvedPath,
-      fromParsed: parsed,
-      visited,
-      allowExternal: options.allowExternal,
-      sourceFiles: options.sourceFiles,
-    });
+    const resolved = this.resolveExportedType(exportName, resolvedPath, parsed, lookup);
     return resolved
       ? { ...resolved, sourceFiles: [resolvedPath, ...resolved.sourceFiles] }
       : undefined;

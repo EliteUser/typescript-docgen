@@ -6,12 +6,7 @@
 
 :global(body) {
   height: 100vh;
-  margin: 0;
   overflow: hidden;
-}
-
-:global(*) {
-  box-sizing: border-box;
 }
 
 .shell {
@@ -86,10 +81,6 @@
   background: #1e1b4b;
   border-color: #8b5cf6;
   color: #c4b5fd;
-}
-
-.navItemType {
-  display: block;
 }
 
 .main {

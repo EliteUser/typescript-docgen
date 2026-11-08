@@ -11,12 +11,7 @@ import { normalizePath } from "../utils/path-utils";
 import { findNearestTsconfig } from "../utils/tsconfig";
 const require = createRequire(import.meta.url);
 let cachedTypeScript: typeof TypeScript | undefined;
-export type SemanticServiceOptions = {
-  config: DocgenConfig;
-  rootFiles?: string[];
-  currentDirectory?: string;
-};
-export type SemanticProjectSelection = {
+type SemanticProjectSelection = {
   /**
    * Stable cache key for the effective TypeScript project.
    */
@@ -26,27 +21,14 @@ export type SemanticProjectSelection = {
    */
   currentDirectory: string;
 };
-export type GetTypeScriptConfigDependenciesOptions = {
-  config: DocgenConfig;
-  filePath?: string;
-};
-type GetSemanticProjectSelectionOptions = {
-  /**
-   * Effective docgen config carrying optional tsconfig override.
-   */
-  config: DocgenConfig;
-  /**
-   * Source file requesting semantic analysis.
-   */
-  filePath?: string;
-};
 type ScriptState = {
   version: number;
   snapshot: TypeScript.IScriptSnapshot | undefined;
 };
-export const getSemanticProjectSelection = (
-  options: GetSemanticProjectSelectionOptions,
-): SemanticProjectSelection => {
+export const getSemanticProjectSelection = (options: {
+  config: DocgenConfig;
+  filePath?: string;
+}): SemanticProjectSelection => {
   const { config, filePath } = options;
 
   if (config.tsconfig) {
@@ -75,9 +57,10 @@ export const getSemanticProjectSelection = (
     currentDirectory: process.cwd(),
   };
 };
-export const getTypeScriptConfigDependencies = (
-  options: GetTypeScriptConfigDependenciesOptions,
-): string[] => {
+export const getTypeScriptConfigDependencies = (options: {
+  config: DocgenConfig;
+  filePath?: string;
+}): string[] => {
   const selection = getSemanticProjectSelection(options);
   return readProjectConfig({
     ts: loadTypeScript(),
@@ -95,7 +78,7 @@ export class TypeScriptSemanticService {
   private readonly configFiles: string[];
   private readonly diagnostics: ResolverDiagnostic[];
   private languageService: TypeScript.LanguageService | undefined;
-  constructor(options: SemanticServiceOptions) {
+  constructor(options: { config: DocgenConfig; rootFiles?: string[]; currentDirectory?: string }) {
     this.config = options.config;
     this.ts = loadTypeScript();
     this.currentDirectory = normalizePath(resolve(options.currentDirectory ?? process.cwd()));
@@ -200,21 +183,11 @@ type ProjectConfig = {
   configFiles: string[];
   diagnostics: ResolverDiagnostic[];
 };
-type ReadProjectConfigOptions = {
-  /**
-   * TypeScript namespace used to parse config files.
-   */
+const readProjectConfig = (options: {
   ts: typeof TypeScript;
-  /**
-   * Effective docgen config carrying optional tsconfig override.
-   */
   config: DocgenConfig;
-  /**
-   * Current working directory used for tsconfig discovery.
-   */
   currentDirectory: string;
-};
-const readProjectConfig = (options: ReadProjectConfigOptions): ProjectConfig => {
+}): ProjectConfig => {
   const { ts, config, currentDirectory } = options;
   const tsconfigFile = config.tsconfig
     ? normalizePath(resolve(config.tsconfig))
@@ -303,17 +276,10 @@ const loadTypeScript = (): typeof TypeScript => {
   cachedTypeScript ??= require("typescript") as typeof TypeScript;
   return cachedTypeScript;
 };
-type FormatTsDiagnosticOptions = {
-  /**
-   * TypeScript namespace used to flatten diagnostic messages.
-   */
+const formatTsDiagnostic = (options: {
   ts: typeof TypeScript;
-  /**
-   * TypeScript diagnostic to format.
-   */
   diagnostic: TypeScript.Diagnostic;
-};
-const formatTsDiagnostic = (options: FormatTsDiagnosticOptions): string => {
+}): string => {
   const { ts, diagnostic } = options;
   return ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
 };

@@ -47,17 +47,6 @@ export type DocgenProjectBuildResult = {
   rebuilt: boolean;
 };
 
-export type ProjectSchemaCacheOptions = {
-  /**
-   * Resolved docgen configuration used for schema generation.
-   */
-  config: DocgenConfig;
-  /**
-   * Resolver whose parse cache and semantic service should be reused.
-   */
-  resolver: TypeResolver;
-};
-
 /**
  * Adapter-neutral cache for docgen schema entries.
  *
@@ -69,26 +58,16 @@ export class ProjectSchemaCache {
   private readonly resolver: TypeResolver;
   private readonly entries = new Map<string, ProjectSchemaCacheEntry>();
 
-  constructor(options: ProjectSchemaCacheOptions) {
+  constructor(options: { config: DocgenConfig; resolver: TypeResolver }) {
     const { config, resolver } = options;
 
     this.config = config;
     this.resolver = resolver;
   }
 
-  getBuiltKeys(): string[] {
-    return this.getBuiltTargets().map(({ key }) => key);
-  }
-
   getBuiltTargets(): Array<{ key: string; filePath: string; typeName: string }> {
     return [...this.entries].flatMap(([key, entry]) =>
       entry.result?.schema ? [{ key, filePath: entry.filePath, typeName: entry.typeName }] : [],
-    );
-  }
-
-  getDiagnostics(): ResolverDiagnostic[] {
-    return dedupeDiagnostics(
-      [...this.entries.values()].flatMap((entry) => entry.result?.diagnostics ?? []),
     );
   }
 
@@ -136,13 +115,15 @@ export class ProjectSchemaCache {
       return undefined;
     }
 
-    const parsed = this.resolver.parseFileCached(cached.filePath);
+    const { value: parsed, diagnostics } = this.resolver.collect(() =>
+      this.resolver.parseFileCached(cached.filePath),
+    );
     if (!parsed) {
       const result: CachedSchemaResult = {
         schema: undefined,
         fallbackReason: undefined,
         dependencyRecords: [],
-        diagnostics: this.resolver.getDiagnostics(),
+        diagnostics: dedupeDiagnostics([...this.resolver.getSetupDiagnostics(), ...diagnostics]),
       };
       cached.result = result;
       return { key, ...result, rebuilt: true };

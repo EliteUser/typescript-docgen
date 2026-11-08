@@ -79,7 +79,7 @@ export const generateDocsFromSource = (options: GenerateDocsFromSourceOptions): 
   return generateDocsResultFromSource(options).schema;
 };
 
-export type GenerateDocsOptions = {
+type GenerateDocsOptions = {
   /**
    * Source file path that contains the requested type.
    */
@@ -95,26 +95,7 @@ export type GenerateDocsOptions = {
 };
 
 export const generateDocs = (options: GenerateDocsOptions): DocSchema => {
-  return generateDocsWithResolver(options);
-};
-
-export type GenerateDocsWithResolverOptions = {
-  /**
-   * Source file path that contains the requested type.
-   */
-  filePath: string;
-  /**
-   * Type name to generate schema for.
-   */
-  typeName: string;
-  /**
-   * Docgen config overrides for this generation.
-   */
-  config?: Partial<DocgenConfig>;
-  /**
-   * Optional resolver instance for cache/service reuse.
-   */
-  resolver?: TypeResolver;
+  return generateDocsResultWithResolver(options).schema;
 };
 export type DocGenerationResult = {
   /**
@@ -154,13 +135,12 @@ export const generateDocsResultFromSource = (
   }
 };
 
-export const generateDocsWithResolver = (options: GenerateDocsWithResolverOptions): DocSchema => {
-  return generateDocsResultWithResolver(options).schema;
-};
-
-export const generateDocsResultWithResolver = (
-  options: GenerateDocsWithResolverOptions,
-): DocGenerationResult => {
+export const generateDocsResultWithResolver = (options: {
+  filePath: string;
+  typeName: string;
+  config?: Partial<DocgenConfig>;
+  resolver?: TypeResolver;
+}): DocGenerationResult => {
   const config =
     options.config === undefined && options.resolver
       ? options.resolver.config
@@ -194,24 +174,14 @@ const toDocGenerationResult = (result: DocSchemaBuildResult): DocGenerationResul
   dependencyRecords: result.dependencyRecords,
   diagnostics: result.diagnostics,
 });
-type AssertResolverConfigOptions = {
-  /**
-   * Resolver whose config should match the generation config.
-   */
-  resolver: TypeResolver;
-  /**
-   * Resolved generation config.
-   */
-  config: DocgenConfig;
-};
-const assertResolverConfig = (options: AssertResolverConfigOptions): void => {
+const assertResolverConfig = (options: { resolver: TypeResolver; config: DocgenConfig }): void => {
   const { resolver, config } = options;
   if (createConfigHash(resolver.config) === createConfigHash(config)) {
     return;
   }
 
   throw new Error(
-    "generateDocsWithResolver received a TypeResolver created with a different docgen config. " +
+    "generateDocsResultWithResolver received a TypeResolver created with a different docgen config. " +
       "Create a new resolver for this config or omit the config option when reusing a resolver.",
   );
 };

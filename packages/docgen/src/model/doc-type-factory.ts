@@ -16,18 +16,24 @@ export const createUnresolvedDocType = (text: string): DocType => {
   return { kind: "unresolved", text };
 };
 
-type CreateReferenceDocTypeOptions = {
-  /**
-   * Referenced type name.
-   */
-  name: string;
-  /**
-   * Resolved type arguments for generic references.
-   */
-  typeArguments?: DocType[];
-};
+const PRIMITIVE_SCALAR_NAMES = new Set([
+  "string",
+  "number",
+  "boolean",
+  "bigint",
+  "symbol",
+  "object",
+]);
+/**
+ * Maps a keyword type name to its primitive or intrinsic doc type.
+ */
+export const createScalarDocType = (name: string): DocType =>
+  PRIMITIVE_SCALAR_NAMES.has(name) ? createPrimitiveDocType(name) : createIntrinsicDocType(name);
 
-export const createReferenceDocType = (options: CreateReferenceDocTypeOptions): DocType => {
+export const createReferenceDocType = (options: {
+  name: string;
+  typeArguments?: DocType[];
+}): DocType => {
   const { name, typeArguments } = options;
 
   if (typeArguments && typeArguments.length > 0) {
@@ -37,32 +43,33 @@ export const createReferenceDocType = (options: CreateReferenceDocTypeOptions): 
   return { kind: "reference", name };
 };
 
-const uniqueDocTypes = (members: DocType[]): DocType[] => {
-  const unique: DocType[] = [];
+/**
+ * Keeps the first type for each key.
+ */
+export const uniqueDocTypesBy = (types: DocType[], key: (type: DocType) => string): DocType[] => {
   const seen = new Set<string>();
-
-  for (const member of members) {
-    const key = JSON.stringify(member);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    unique.push(member);
-  }
-
-  return unique;
+  return types.filter((type) => {
+    const typeKey = key(type);
+    if (seen.has(typeKey)) return false;
+    seen.add(typeKey);
+    return true;
+  });
 };
+
+const serializeDocType = (type: DocType): string => JSON.stringify(type);
 
 export const createUnionDocType = (members: DocType[]): DocType => {
   const flatMembers = members.flatMap((member) =>
     member.kind === "union" ? member.members : member,
   );
-  return { kind: "union", members: uniqueDocTypes(flatMembers) };
+  return { kind: "union", members: uniqueDocTypesBy(flatMembers, serializeDocType) };
 };
 
 export const createIntersectionDocType = (members: DocType[]): DocType => {
   const flatMembers = members.flatMap((member) =>
     member.kind === "intersection" ? member.members : member,
   );
-  return { kind: "intersection", members: uniqueDocTypes(flatMembers) };
+  return { kind: "intersection", members: uniqueDocTypesBy(flatMembers, serializeDocType) };
 };
 
 export const createArrayDocType = (elementType: DocType): DocType => {

@@ -80,11 +80,13 @@ Tests mirror the source domains under `packages/*/tests/{public,resolver,...}`.
 
 ## Runtime Flow
 
-1. `docgenPlugin()` creates a `TypeRegistry` during Vite `configResolved`.
+1. `docgenPlugin()` creates a fresh `TypeRegistry` in every `buildStart`, so each
+   `vite build --watch` rebuild starts clean; hooks that run earlier create one
+   lazily.
 2. The registry owns a core `DocgenProject` facade.
 3. `DocgenProject` scans source files with `ProjectTypeIndex`, respecting
    include/exclude pruning and `include: []` as include-all.
-4. The transform only parses modules that contain `getDocs`.
+4. The transform only parses modules, including Vue SFCs, that contain `getDocs`.
 5. OXC scanning finds the imported `getDocs` binding, ignores shadowed local
    bindings, and identifies each generic target's type scope.
 6. Generic targets resolve local or imported named types; imported, object, and
@@ -93,8 +95,9 @@ Tests mirror the source domains under `packages/*/tests/{public,resolver,...}`.
    relationships.
 8. The transform emits inline `JSON.parse(...)` output or a virtual schema
    module import.
-9. HMR calls `DocgenProject.refreshFile()`, then invalidates consumers and
-   virtual modules for the affected schema keys returned by core. Missing
+9. HMR calls `DocgenProject.refreshFile()`, then invalidates the consumers of
+   the affected schema keys returned by core. Loaded virtual schema modules are
+   type consumers too. Missing
    relative targets retain exact file candidates so creation events can also
    recover consumers.
 

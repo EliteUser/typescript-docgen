@@ -1,7 +1,8 @@
 import type { DocEntry, DocProperty, DocTagValue } from "../schema/doc-schema";
 import type { DocgenPresetName } from "./presets";
 
-import { DEFAULT_PRESETS, isDocgenPresetName, resolvePresetIgnoreTypes } from "./presets";
+import { isRecord } from "../utils/is-record";
+import { DEFAULT_PRESETS, isDocgenPresetName } from "./presets";
 export type PropFilterContext = {
   /**
    * Property name being evaluated by the filter.
@@ -28,7 +29,8 @@ export type PropFilterContext = {
    */
   inherited: boolean;
   /**
-   * Whether the property source is outside the root project.
+   * Whether the property is declared in an installed package (`node_modules`) rather than in the
+   * project.
    */
   external: boolean;
   /**
@@ -59,7 +61,9 @@ export type DocgenConfig = {
    */
   exclude: string[];
   /**
-   * Type names that should remain references instead of being expanded.
+   * Type names that should remain references instead of being expanded, matched by name wherever
+   * they are declared. Preset names apply separately and only to types declared outside the
+   * project.
    */
   ignoreTypes: string[];
   /**
@@ -92,7 +96,7 @@ export type DocgenConfig = {
    */
   skipPropsWithoutDoc: boolean;
   /**
-   * Whether to recursively omit properties whose source file is external to the root project.
+   * Whether to recursively omit properties declared in installed packages (`node_modules`).
    */
   skipPropsFromExternalFiles: boolean;
 };
@@ -101,7 +105,7 @@ export const DEFAULT_CONFIG: DocgenConfig = {
   presets: [...DEFAULT_PRESETS],
   include: ["**/*.ts", "**/*.tsx"],
   exclude: ["**/node_modules/**", "**/*.test.ts", "**/*.spec.ts"],
-  ignoreTypes: resolvePresetIgnoreTypes(DEFAULT_PRESETS),
+  ignoreTypes: [],
   maxDepth: 3,
   externalTypes: "reference",
   tsconfig: undefined,
@@ -115,10 +119,6 @@ export const resolveConfig = (partial?: Partial<DocgenConfig>): DocgenConfig => 
   const options = partial ?? {};
   const analysis = normalizeAnalysis(options.analysis);
   const presets = normalizePresets(options.presets ?? DEFAULT_CONFIG.presets);
-  const optionIgnoreTypes = normalizeStringArrayOption("ignoreTypes", options.ignoreTypes);
-  const ignoreTypes = optionIgnoreTypes
-    ? [...new Set([...resolvePresetIgnoreTypes(presets), ...optionIgnoreTypes])]
-    : resolvePresetIgnoreTypes(presets);
   const tags = normalizeTagParsers({
     ...DEFAULT_CONFIG.tags,
     ...normalizeTagParserOption(options.tags),
@@ -130,7 +130,7 @@ export const resolveConfig = (partial?: Partial<DocgenConfig>): DocgenConfig => 
     presets,
     include: normalizeGlobArrayOption("include", options.include) ?? [...DEFAULT_CONFIG.include],
     exclude: normalizeGlobArrayOption("exclude", options.exclude) ?? [...DEFAULT_CONFIG.exclude],
-    ignoreTypes,
+    ignoreTypes: [...new Set(normalizeStringArrayOption("ignoreTypes", options.ignoreTypes))],
     maxDepth: normalizeMaxDepth(options.maxDepth),
     externalTypes: normalizeExternalTypes(options.externalTypes),
     tsconfig: normalizeOptionalStringOption("tsconfig", options.tsconfig),
@@ -261,9 +261,6 @@ const normalizeTagParsers = (tags: Record<string, DocTagParser>): Record<string,
     normalized[name.toLowerCase()] = parser;
   }
   return normalized;
-};
-const isRecord = (value: unknown): value is Record<string, unknown> => {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 };
 const stableSerialize = (value: unknown): string => {
   if (value === null) {

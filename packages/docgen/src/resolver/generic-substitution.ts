@@ -1,13 +1,27 @@
 import type { TSInterfaceDeclaration, TSType, TSTypeAliasDeclaration } from "oxc-parser";
 
 import type { DocgenConfig } from "../public/config";
-import type { DocProperty, DocType } from "../schema/doc-schema";
-import type { GenericDocPolicy } from "./generic-doc-policy";
+import type { DocProperty, DocType, DocTypeParam } from "../schema/doc-schema";
 import type { ParsedSource } from "./parser";
 
 import { buildDocType } from "../builders/type-builder";
 import { mapDocTypeChildren } from "../model/doc-type-traversal";
-export type BuildTypeSubstitutionsOptions = {
+
+/**
+ * Display types for unapplied type parameters: each parameter's constraint, else its default.
+ */
+export type GenericDocPolicy = ReadonlyMap<string, DocType>;
+export const createGenericDocPolicy = (typeParameters: DocTypeParam[]): GenericDocPolicy => {
+  const displayTypes = new Map<string, DocType>();
+  for (const param of typeParameters) {
+    const displayType = param.constraint ?? param.default;
+    if (displayType) {
+      displayTypes.set(param.name, displayType);
+    }
+  }
+  return displayTypes;
+};
+export const buildTypeSubstitutions = (options: {
   decl: TSInterfaceDeclaration | TSTypeAliasDeclaration;
   args: TSType[];
   usageParsed: ParsedSource;
@@ -16,20 +30,7 @@ export type BuildTypeSubstitutionsOptions = {
   declarationFilePath: string;
   config: DocgenConfig;
   genericPolicy?: GenericDocPolicy;
-};
-export type ApplyTypeSubstitutionsToPropertiesOptions = {
-  properties: DocProperty[];
-  substitutions: Map<string, DocType>;
-};
-export type SubstituteDocTypeOptions = {
-  type: DocType;
-  substitutions: Map<string, DocType>;
-  resolving?: Set<string>;
-};
-
-export const buildTypeSubstitutions = (
-  options: BuildTypeSubstitutionsOptions,
-): Map<string, DocType> => {
+}): Map<string, DocType> => {
   const {
     decl,
     args,
@@ -71,37 +72,26 @@ export const buildTypeSubstitutions = (
   }
   return substitutions;
 };
-export const applyTypeSubstitutionsToProperties = (
-  options: ApplyTypeSubstitutionsToPropertiesOptions,
-): DocProperty[] => {
+export const applyTypeSubstitutionsToProperties = (options: {
+  properties: DocProperty[];
+  substitutions: Map<string, DocType>;
+}): DocProperty[] => {
   const { properties, substitutions } = options;
   if (substitutions.size === 0) {
     return properties;
   }
   return properties.map((prop) => ({
     ...prop,
-    type: substituteDocType({ type: prop.type, substitutions }),
+    type: substituteDocType(prop.type, substitutions),
   }));
 };
-export const substituteDocType = (options: SubstituteDocTypeOptions): DocType => {
-  const { type, substitutions } = options;
-  const resolving = options.resolving ?? new Set<string>();
-  if (type.kind === "reference") {
-    const replacement = substitutions.get(type.name);
-    if (replacement) {
-      if (resolving.has(type.name)) {
-        return type;
-      }
-
-      resolving.add(type.name);
-      const substituted = substituteDocType({ type: replacement, substitutions, resolving });
-      resolving.delete(type.name);
-      return substituted;
-    }
-  }
-
-  const substitutedChildren = mapDocTypeChildren(type, (child) =>
-    substituteDocType({ type: child, substitutions, resolving }),
+/**
+ * Replaces type parameters simultaneously: a replacement was built in the usage context, so it is
+ * never substituted again (`Outer<A, B> extends Inner<B, A>` keeps the swap).
+ */
+const substituteDocType = (type: DocType, substitutions: Map<string, DocType>): DocType => {
+  const replacement = type.kind === "reference" ? substitutions.get(type.name) : undefined;
+  return (
+    replacement ?? mapDocTypeChildren(type, (child) => substituteDocType(child, substitutions))
   );
-  return substitutedChildren;
 };

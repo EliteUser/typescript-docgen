@@ -2,7 +2,7 @@ import type { DocgenConfig, PropFilterContext } from "../public/config";
 import type { DocEntry, DocProperty } from "../schema/doc-schema";
 
 import { mapDocType } from "../model/doc-type-traversal";
-import { normalizePath } from "./path-utils";
+import { isExternalPath, normalizePath } from "./path-utils";
 export const filterEntryProperties = (input: {
   entry: DocEntry;
   config: DocgenConfig;
@@ -29,7 +29,7 @@ export const filterEntryProperties = (input: {
             sourceFile: normalizePath(prop.source.filePath),
             rootFile,
             inherited: false,
-            external: normalizePath(prop.source.filePath) !== rootFile,
+            external: isExternalPath(prop.source.filePath),
             tags: prop.tags,
           }),
         ),
@@ -46,7 +46,7 @@ export const filterEntryProperties = (input: {
         sourceFile: normalizePath(prop.source.filePath),
         rootFile,
         inherited: inheritedNames?.has(prop.name) ?? false,
-        external: normalizePath(prop.source.filePath) !== rootFile,
+        external: isExternalPath(prop.source.filePath),
         tags: prop.tags,
       }),
     )

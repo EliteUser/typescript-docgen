@@ -8,11 +8,11 @@ import type {
 } from "oxc-parser";
 
 import { parseSync } from "oxc-parser";
-export type ImportInfo = {
+type ImportInfo = {
   source: string;
   importedName: string | undefined;
 };
-export type ReExportInfo = {
+type ReExportInfo = {
   source: string;
   importedName: string;
 };
@@ -24,7 +24,7 @@ export type ParsedSource = {
   fileName: string;
   index: ParsedSourceIndex;
 };
-export type ParsedSourceIndex = {
+type ParsedSourceIndex = {
   declarationsByName: Map<string, FoundDeclaration>;
   importsByLocalName: Map<string, ImportInfo>;
   localExportsByName: Map<string, string>;
@@ -74,6 +74,11 @@ const inferLang = (fileName: string): "ts" | "tsx" | "js" | "jsx" => {
 export type FoundDeclaration = {
   decl: TSInterfaceDeclaration | TSTypeAliasDeclaration | TSEnumDeclaration;
   /**
+   * Every same-name declaration in source order. Repeated interfaces merge their members and
+   * heritage clauses; `decl` is the first of them.
+   */
+  declarations: Array<TSInterfaceDeclaration | TSTypeAliasDeclaration | TSEnumDeclaration>;
+  /**
    * Start of the outermost statement (including `export` keyword).
    */
   statementStart: number;
@@ -121,14 +126,13 @@ type ExportIndex = {
   exportAllSources: string[];
   defaultExportName: string | undefined;
 };
-type CollectTypeDeclarationsOptions = {
+const collectTypeDeclarations = (options: {
   stmt: Statement;
   statementStart: number;
   exported: boolean;
   declarationsByName: Map<string, FoundDeclaration>;
   exportedTypeNames: Set<string>;
-};
-const collectTypeDeclarations = (options: CollectTypeDeclarationsOptions): void => {
+}): void => {
   const { stmt, statementStart, exported, declarationsByName, exportedTypeNames } = options;
   if (
     stmt.type === "TSInterfaceDeclaration" ||
@@ -165,20 +169,25 @@ const collectTypeDeclarations = (options: CollectTypeDeclarationsOptions): void 
     }
   }
 };
-type AddDeclarationOptions = {
+const addDeclaration = (options: {
   name: string;
   decl: TSInterfaceDeclaration | TSTypeAliasDeclaration | TSEnumDeclaration;
   statementStart: number;
   exported: boolean;
   declarationsByName: Map<string, FoundDeclaration>;
   exportedTypeNames: Set<string>;
-};
-const addDeclaration = (options: AddDeclarationOptions): void => {
+}): void => {
   const { name, decl, statementStart, exported, declarationsByName, exportedTypeNames } = options;
-  declarationsByName.set(name, { decl, statementStart, exported });
   if (exported) {
     exportedTypeNames.add(name);
   }
+  const existing = declarationsByName.get(name);
+  if (existing?.decl.type === "TSInterfaceDeclaration" && decl.type === "TSInterfaceDeclaration") {
+    existing.declarations.push(decl);
+    existing.exported ||= exported;
+    return;
+  }
+  declarationsByName.set(name, { decl, declarations: [decl], statementStart, exported });
 };
 const buildImportIndex = (parsed: Omit<ParsedSource, "index">): Map<string, ImportInfo> => {
   const importsByLocalName = new Map<string, ImportInfo>();

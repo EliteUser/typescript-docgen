@@ -98,6 +98,16 @@ export class SchemaBuildDependencyRecorder {
     }
   }
 
+  /**
+   * Records every source the resolver attempted during the build, including files that were missing
+   * or failed to parse, so their later repair or creation rebuilds the schema.
+   */
+  recordResolverTraces(filePaths: Iterable<string>): void {
+    for (const filePath of filePaths) {
+      this.record({ kind: "resolverTrace", filePath });
+    }
+  }
+
   recordProjectConfigs(filePaths: Iterable<string>): void {
     for (const filePath of filePaths) {
       this.record({ kind: "projectConfig", filePath });

@@ -1,4 +1,4 @@
-import type { DocEntry, DocProperty, DocType } from "../schema/doc-schema";
+import type { DocEntry, DocType } from "../schema/doc-schema";
 
 import { visitDocTypeChildren } from "../model/doc-type-traversal";
 import { normalizePath, uniqueFiles } from "../utils/path-utils";
@@ -14,151 +14,55 @@ export type ReferencedTypeRecord = {
   sourceFiles: string[];
 };
 
-type ReferencedTypeCollector = {
-  /**
-   * Collected references with enough source context to resolve later.
-   */
-  records: ReferencedTypeRecord[];
-  /**
-   * Stable record keys already collected during the current walk.
-   */
-  seen: Set<string>;
-};
-
-type WalkDocTypeReferencesOptions = {
-  /**
-   * Doc type node to inspect for references.
-   */
-  type: DocType;
-  /**
-   * Source files that can resolve references found in this doc type.
-   */
-  sourceFiles: string[];
-  /**
-   * Mutable collector for the current entry walk.
-   */
-  collector: ReferencedTypeCollector;
-};
-
-const walkDocTypeReferences = (options: WalkDocTypeReferencesOptions): void => {
-  const { type, sourceFiles, collector } = options;
-
-  if (type.kind === "reference") {
-    addReferencedTypeRecord({ collector, name: type.name, sourceFiles });
-  }
-
-  if (type.kind === "object") {
-    for (const property of type.properties) {
-      walkPropertyReferences({
-        property,
-        ownerFile: sourceFiles[0],
-        collector,
-      });
-    }
-    return;
-  }
-
-  visitDocTypeChildren(type, (child) =>
-    walkDocTypeReferences({ type: child, sourceFiles, collector }),
-  );
-};
-
-type AddReferencedTypeRecordOptions = {
-  /**
-   * Mutable collector for the current entry walk.
-   */
-  collector: ReferencedTypeCollector;
-  /**
-   * Referenced type name as it appears in the current source context.
-   */
-  name: string;
-  /**
-   * Source files to try when resolving this reference.
-   */
-  sourceFiles: string[];
-};
-
-const addReferencedTypeRecord = (options: AddReferencedTypeRecordOptions): void => {
-  const { collector, name, sourceFiles } = options;
-  const files = uniqueFiles(sourceFiles);
-  const key = `${name}:${files.join("|")}`;
-
-  if (collector.seen.has(key)) {
-    return;
-  }
-
-  collector.seen.add(key);
-  collector.records.push({ name, sourceFiles: files });
-};
-
-const compareReferencedTypeRecords = (
-  first: ReferencedTypeRecord,
-  second: ReferencedTypeRecord,
-): number => {
-  const nameOrder = first.name.localeCompare(second.name);
-  if (nameOrder !== 0) {
-    return nameOrder;
-  }
-
-  return first.sourceFiles.join("|").localeCompare(second.sourceFiles.join("|"));
-};
-
-type WalkPropertyReferencesOptions = {
-  /**
-   * Property whose type may contain references.
-   */
-  property: DocProperty;
-  /**
-   * Entry or object type source file that owns the property.
-   */
-  ownerFile: string | undefined;
-  /**
-   * Mutable collector for the current entry walk.
-   */
-  collector: ReferencedTypeCollector;
-};
-
-const walkPropertyReferences = (options: WalkPropertyReferencesOptions): void => {
-  const { property, ownerFile, collector } = options;
-  const sourceFiles = uniqueFiles([property.source.filePath, ownerFile]);
-
-  walkDocTypeReferences({ type: property.type, sourceFiles, collector });
-};
-
-export type CollectReferencedTypeRecordsOptions = {
-  /**
-   * Entry whose type graph should be scanned for references.
-   */
+/**
+ * Collects every reference in `entry` with the files that can resolve it, sorted by name and files.
+ */
+export const collectReferencedTypeRecords = (options: {
   entry: DocEntry;
   /**
-   * File to use when an entry does not carry a source file.
+   * File to use when the entry does not carry a source file.
    */
   fallbackFilePath?: string;
-};
-
-export const collectReferencedTypeRecords = (
-  options: CollectReferencedTypeRecordsOptions,
-): ReferencedTypeRecord[] => {
+}): ReferencedTypeRecord[] => {
   const { entry, fallbackFilePath } = options;
+  const records: ReferencedTypeRecord[] = [];
+  const seen = new Set<string>();
+
+  const walk = (type: DocType, sourceFiles: string[]): void => {
+    if (type.kind === "reference") {
+      const key = `${type.name}:${sourceFiles.join("|")}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        records.push({ name: type.name, sourceFiles });
+      }
+    }
+    if (type.kind === "object") {
+      for (const property of type.properties) {
+        walk(property.type, uniqueFiles([property.source.filePath, sourceFiles[0]]));
+      }
+      return;
+    }
+    visitDocTypeChildren(type, (child) => walk(child, sourceFiles));
+  };
+
   const ownerFile = normalizePath(entry.source.filePath || fallbackFilePath || "");
-  const collector: ReferencedTypeCollector = { records: [], seen: new Set() };
-  const sourceFiles = uniqueFiles([ownerFile]);
-
-  walkDocTypeReferences({ type: entry.type, sourceFiles, collector });
-
+  const entryFiles = uniqueFiles([ownerFile]);
+  walk(entry.type, entryFiles);
   for (const property of entry.properties) {
-    walkPropertyReferences({ property, ownerFile, collector });
+    walk(property.type, uniqueFiles([property.source.filePath, ownerFile]));
   }
-
   for (const typeParameter of entry.typeParameters) {
     if (typeParameter.constraint) {
-      walkDocTypeReferences({ type: typeParameter.constraint, sourceFiles, collector });
+      walk(typeParameter.constraint, entryFiles);
     }
-
     if (typeParameter.default) {
-      walkDocTypeReferences({ type: typeParameter.default, sourceFiles, collector });
+      walk(typeParameter.default, entryFiles);
     }
   }
 
-  return collector.records.sort(compareReferencedTypeRecords);
+  const filesKey = (record: ReferencedTypeRecord) => record.sourceFiles.join("|");
+  return records.sort(
+    (first, second) =>
+      first.name.localeCompare(second.name) || filesKey(first).localeCompare(filesKey(second)),
+  );
 };
