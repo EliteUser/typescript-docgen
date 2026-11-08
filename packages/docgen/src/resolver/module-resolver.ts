@@ -25,6 +25,7 @@ type ResolverDiagnosticCode =
   | "tsconfig-unsupported"
   | "resolver-setup-failed"
   | "module-resolution-failed"
+  | "type-resolution-failed"
   | "source-file-missing"
   | "source-read-failed"
   | "source-parse-failed"

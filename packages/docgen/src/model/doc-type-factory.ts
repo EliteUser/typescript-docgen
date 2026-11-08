@@ -1,4 +1,4 @@
-import type { DocType } from "../schema/doc-schema";
+import type { DocType, DocTypeReferenceTarget } from "../schema/doc-schema";
 
 export const createPrimitiveDocType = (name: string): DocType => {
   return { kind: "primitive", name };
@@ -33,14 +33,16 @@ export const createScalarDocType = (name: string): DocType =>
 export const createReferenceDocType = (options: {
   name: string;
   typeArguments?: DocType[];
+  target?: DocTypeReferenceTarget;
 }): DocType => {
-  const { name, typeArguments } = options;
+  const { name, typeArguments, target } = options;
 
-  if (typeArguments && typeArguments.length > 0) {
-    return { kind: "reference", name, typeArguments };
-  }
-
-  return { kind: "reference", name };
+  return {
+    kind: "reference",
+    name,
+    ...(typeArguments && typeArguments.length > 0 ? { typeArguments } : {}),
+    ...(target ? { target } : {}),
+  };
 };
 
 /**

@@ -443,20 +443,18 @@ describe("transformGetDocs", () => {
         ],
       },
       fallbackReason: "semanticFallbackUnavailable",
-      dependencyRecords: [],
+      dependencies: [],
       diagnostics: [],
       rebuilt: true,
     };
     const compiler = {
       getDiagnostics: () => [],
-      importResolver: {
-        resolveImportPath: () => typesFile,
-        resolveImportedTypeSource: () => ({
-          filePath: typesFile,
-          typeName: "BrokenProps",
-          sourceFiles: [typesFile],
-        }),
-      },
+      resolveImportedType: () => ({
+        status: "resolved",
+        filePath: typesFile,
+        typeName: "BrokenProps",
+        deps: [typesFile],
+      }),
       getSchemaBuildResult: () => buildResult,
       registerFileDependency: () => undefined,
       registerConsumer: () => undefined,

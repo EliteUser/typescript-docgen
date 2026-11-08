@@ -2,6 +2,7 @@ import type * as TypeScript from "typescript";
 
 import type { DocgenConfig } from "../public/config";
 import type { DocFnParam, DocProperty, DocType } from "../schema/doc-schema";
+import type { SemanticReferenceLinks } from "./semantic-reference";
 
 import {
   createArrayDocType,
@@ -10,12 +11,12 @@ import {
   createLiteralDocType,
   createPrimitiveDocType,
   createScalarDocType,
-  createReferenceDocType,
   createTupleDocType,
   createUnionDocType,
 } from "../model/doc-type-factory";
 import { someDocType } from "../model/doc-type-traversal";
 import { isIgnoredTypeName } from "../resolver/ignored-types";
+import { buildSemanticReference } from "./semantic-reference";
 import {
   getSemanticJSDoc,
   hasReadonlyModifier,
@@ -38,7 +39,13 @@ type SemanticTypeAnnotationContext = {
   /**
    * Effective docgen config used for ignored and display-aliased type references.
    */
-  config: Pick<DocgenConfig, "ignoreTypes" | "presets" | "tags">;
+  config: Pick<DocgenConfig, "externalTypes" | "ignoreTypes" | "presets" | "tags">;
+  /**
+   * Declarations of the documented type. A type parameter of any other declaration has been
+   * substituted, so its authored name would be wrong.
+   */
+  targetDeclarations: ReadonlySet<TypeScript.Node>;
+  links?: SemanticReferenceLinks;
 };
 
 /**
@@ -79,13 +86,32 @@ export const buildIgnoredTypeAnnotation = (options: {
   return reference;
 };
 
+/**
+ * Converts an authored type node, keeping its names and member order.
+ */
+export const buildTypeNodeAnnotation = (options: {
+  context: SemanticTypeAnnotationContext;
+  typeNode: TypeScript.TypeNode;
+}): DocType | undefined =>
+  buildPreservedTypeAnnotation(
+    { ...options.context, resolving: new Set() },
+    options.typeNode,
+    true,
+  );
+
+/**
+ * Intersection members can redeclare a property with another type, so with several declarations
+ * only the one matching the resulting type speaks for the property.
+ */
 export const buildPropertyTypeAnnotation = (options: {
   context: SemanticTypeAnnotationContext;
-  symbol: TypeScript.Symbol;
+  declarations: readonly TypeScript.Declaration[];
+  type: TypeScript.Type;
 }): DocType | undefined => {
-  const { symbol } = options;
+  const { declarations, type } = options;
   const context: AnnotationContext = { ...options.context, resolving: new Set() };
-  const declarations = symbol.declarations ?? [];
+  const { checker } = context;
+  const required = checker.getNonNullableType(type);
 
   for (const declaration of declarations) {
     if (context.ts.isMethodSignature(declaration)) {
@@ -102,9 +128,19 @@ export const buildPropertyTypeAnnotation = (options: {
       continue;
     }
 
+    if (declarations.length > 1) {
+      const declared = checker.getTypeFromTypeNode(typeNode);
+      if (
+        !checker.isTypeAssignableTo(required, declared) ||
+        !checker.isTypeAssignableTo(declared, type)
+      ) {
+        continue;
+      }
+    }
+
     const reference = buildPreservedTypeAnnotation(context, typeNode);
 
-    if (reference && containsReferenceType(reference)) {
+    if (reference) {
       return reference;
     }
   }
@@ -153,6 +189,13 @@ const buildPreservedTypeAnnotation = (
     return buildTupleTypeAnnotation(context, typeNode);
   }
 
+  if (context.ts.isTypeQueryNode(typeNode)) {
+    return {
+      kind: "typeof",
+      name: typeNode.exprName.getText(typeNode.getSourceFile()),
+    };
+  }
+
   if (context.ts.isTypeOperatorNode(typeNode)) {
     return buildTypeOperatorAnnotation(context, typeNode);
   }
@@ -193,7 +236,7 @@ const buildTypeReferenceAnnotation = (
 
   const rawName = getTypeReferenceName(context.ts, typeNode);
 
-  if (!rawName) {
+  if (!rawName || isSubstitutedTypeParameter(context, typeNode)) {
     return undefined;
   }
 
@@ -213,7 +256,48 @@ const buildTypeReferenceAnnotation = (
     return createArrayDocType(typeArguments[0]);
   }
 
-  return createReferenceDocType({ name: rawName, typeArguments });
+  return buildSemanticReference({
+    context,
+    symbol: getReferenceSymbol(context, typeNode.typeName),
+    name: rawName,
+    typeArguments,
+  });
+};
+
+/**
+ * A member of a namespace import that failed has no symbol of its own, but the import does.
+ */
+const getReferenceSymbol = (
+  { ts, checker }: AnnotationContext,
+  typeName: TypeScript.EntityName,
+): TypeScript.Symbol | undefined => {
+  const located = checker.getSymbolAtLocation(typeName);
+  if (located?.declarations?.length || ts.isIdentifier(typeName)) {
+    return located;
+  }
+  let left: TypeScript.EntityName = typeName;
+  while (ts.isQualifiedName(left)) {
+    left = left.left;
+  }
+  return checker.getSymbolAtLocation(left);
+};
+
+const isSubstitutedTypeParameter = (
+  context: AnnotationContext,
+  typeNode: TypeScript.TypeReferenceNode,
+): boolean => {
+  const { ts, checker, targetDeclarations } = context;
+  const declaration = checker.getSymbolAtLocation(typeNode.typeName)?.declarations?.[0];
+  if (!declaration || !ts.isTypeParameterDeclaration(declaration)) {
+    return false;
+  }
+  const owner = declaration.parent;
+  return (
+    (ts.isInterfaceDeclaration(owner) ||
+      ts.isTypeAliasDeclaration(owner) ||
+      ts.isClassLike(owner)) &&
+    !targetDeclarations.has(owner)
+  );
 };
 
 const buildPreservedTypeListAnnotation = (
@@ -450,7 +534,8 @@ const buildTupleElementAnnotation = (
   typeNode: TypeScript.TypeNode | TypeScript.NamedTupleMember,
 ): DocType | undefined => {
   if (context.ts.isNamedTupleMember(typeNode)) {
-    return buildTupleElementAnnotation(context, typeNode.type);
+    const element = buildTupleElementAnnotation(context, typeNode.type);
+    return element && typeNode.dotDotDotToken ? { kind: "rest", type: element } : element;
   }
 
   if (context.ts.isRestTypeNode(typeNode)) {
@@ -470,6 +555,10 @@ const buildTypeOperatorAnnotation = (
   context: AnnotationContext,
   typeNode: TypeScript.TypeOperatorNode,
 ): DocType | undefined => {
+  if (containsTypeQuery(context.ts, typeNode.type)) {
+    return undefined;
+  }
+
   const type = buildPreservedTypeAnnotation(context, typeNode.type, true);
 
   if (!type) {
@@ -486,6 +575,14 @@ const buildTypeOperatorAnnotation = (
 
   return undefined;
 };
+
+/**
+ * `keyof typeof X` and `(typeof X)["k"]` say nothing without their value, so the checker computes
+ * them.
+ */
+const containsTypeQuery = (ts: typeof TypeScript, node: TypeScript.Node): boolean =>
+  ts.isTypeQueryNode(node) ||
+  Boolean(ts.forEachChild(node, (child) => containsTypeQuery(ts, child)));
 
 const buildConditionalTypeAnnotation = (
   context: AnnotationContext,
@@ -517,6 +614,10 @@ const buildIndexedAccessTypeAnnotation = (
 
   if (resolvedProperty) {
     return resolvedProperty;
+  }
+
+  if (containsTypeQuery(context.ts, typeNode.objectType)) {
+    return undefined;
   }
 
   const objectType = buildPreservedTypeAnnotation(context, typeNode.objectType, true);
@@ -633,6 +734,10 @@ const buildLiteralTypeAnnotation = (
   }
 
   const literal = typeNode.literal;
+
+  if (literal.kind === context.ts.SyntaxKind.NullKeyword) {
+    return createScalarDocType("null");
+  }
 
   if (context.ts.isStringLiteral(literal)) {
     return createLiteralDocType(`'${literal.text}'`);

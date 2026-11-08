@@ -304,11 +304,8 @@ describe("documentation generation API", () => {
       config: { analysis: "static" },
     });
 
-    expect(Object.keys(result).sort()).toEqual(["dependencyRecords", "diagnostics", "schema"]);
-    expect(result.dependencyRecords).toContainEqual({
-      kind: "schemaOwner",
-      filePath: "static-diagnostic.ts",
-    });
+    expect(Object.keys(result).sort()).toEqual(["dependencies", "diagnostics", "schema"]);
+    expect(result.dependencies).toContain("static-diagnostic.ts");
     expect(result.diagnostics).toEqual([
       expect.objectContaining({
         code: "static-extraction-incomplete",

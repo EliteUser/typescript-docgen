@@ -63,15 +63,21 @@ export const resolveDocEntry = (options: {
     };
   }
 
-  const semanticEntry = buildSemanticDocEntry({
+  const { entry: semanticEntry, diagnostics } = buildSemanticDocEntry({
     config,
     resolver,
     filePath: request.filePath,
     typeName: request.typeName,
     sourceText: request.sourceText,
-    staticEntry: staticResult.entry,
   });
-  if (!semanticEntry) {
+  // Static properties with no object shape on the checker side mean the checker lost it (for
+  // example through an unresolved package type), so the static entry stays authoritative.
+  if (
+    !semanticEntry ||
+    (semanticEntry.properties.length === 0 &&
+      staticResult.entry.properties.length > 0 &&
+      semanticEntry.type.kind !== "object")
+  ) {
     return {
       entry: staticResult.entry,
       fallbackReason: "semanticFallbackUnavailable",
@@ -82,7 +88,7 @@ export const resolveDocEntry = (options: {
   return {
     entry: semanticEntry,
     fallbackReason: "semanticFallbackSucceeded",
-    diagnostics: [],
+    diagnostics,
   };
 };
 const getStaticFallbackReason = (options: {

@@ -1,9 +1,9 @@
 import { resolve as resolvePath } from "node:path";
 
-import type { DocSchemaDependencyRecord } from "../graph/dependency-record-types";
 import type { DocgenConfig } from "../public/config";
 import type { ResolutionFallbackReason } from "../resolver/resolution-controller";
 import type { DocSchema } from "../schema/doc-schema";
+import type { SemanticExportedType } from "../semantic/semantic-exports";
 import type { DocgenProjectDiagnostic } from "../utils/diagnostics";
 import type { DocgenProjectBuildResult } from "./project-schema-cache";
 import type { ProjectIndexBuildMode, ProjectTypeIndexEntry } from "./project-type-index";
@@ -11,6 +11,7 @@ import type { ProjectIndexBuildMode, ProjectTypeIndexEntry } from "./project-typ
 import { createConfigHash } from "../public/config";
 import { isProjectSourceFile } from "../resolver/project-file-scanner";
 import { TypeResolver } from "../resolver/resolver";
+import { resolveSemanticExport } from "../semantic/semantic-exports";
 import { dedupeDiagnostics } from "../utils/diagnostics";
 import { normalizePath } from "../utils/path-utils";
 import { ProjectDependencyIndex } from "./project-dependency-index";
@@ -20,8 +21,6 @@ import { ProjectTypeIndex } from "./project-type-index";
 export type DocgenProjectBuildMode = ProjectIndexBuildMode;
 
 export type { DocgenProjectDiagnostic } from "../utils/diagnostics";
-
-export type DocgenProjectDependencyRecord = DocSchemaDependencyRecord;
 
 export type DocgenProjectFallbackReason = ResolutionFallbackReason;
 
@@ -48,7 +47,8 @@ export type DocgenProjectRefreshResult = {
    */
   kind: "source" | "config";
   /**
-   * Schema keys whose cached result may have changed.
+   * Schema keys whose result a consumer would see change: rebuilt to a different schema or
+   * diagnostics, created, or removed. A configuration refresh reports every key.
    */
   affectedKeys: string[];
   /**
@@ -98,35 +98,11 @@ export type DocgenProjectResolveImportedTypeOptions = {
   fromFile: string;
 };
 
-export type DocgenProjectResolvedImportedType = {
-  /**
-   * Source file where the imported type declaration was found.
-   */
-  filePath: string;
-  /**
-   * Resolved declaration name, after export aliasing.
-   */
-  typeName: string;
-  /**
-   * Files traversed while resolving the imported type.
-   */
-  sourceFiles: string[];
-};
-
-export type DocgenProjectResolveImportPathOptions = {
-  /**
-   * Import specifier from the consuming module.
-   */
-  specifier: string;
-  /**
-   * File that owns the import declaration.
-   */
-  fromFile: string;
-};
+export type DocgenProjectImportedType = SemanticExportedType;
 
 /**
  * Adapter-facing project facade for indexing, schema caching, resolver reuse, diagnostics,
- * dependency records, and semantic service lifecycle.
+ * dependencies, and semantic service lifecycle.
  */
 export class DocgenProject {
   private readonly config: DocgenConfig;
@@ -212,7 +188,8 @@ export class DocgenProject {
 
   refreshFile(filePath: string): DocgenProjectRefreshResult {
     const normalizedFile = normalizePath(resolvePath(filePath));
-    return this.dependencyIndex.isConfigFile(normalizedFile)
+    return this.dependencyIndex.isConfigFile(normalizedFile) ||
+      this.resolver.isProjectConfigFile(normalizedFile)
       ? this.refreshConfigFile(normalizedFile)
       : this.refreshSourceFile(normalizedFile);
   }
@@ -221,31 +198,34 @@ export class DocgenProject {
     return this.projectIndex.getTypeKey(options);
   }
 
-  resolveImportedTypeSource(
-    options: DocgenProjectResolveImportedTypeOptions,
-  ): DocgenProjectResolvedImportedType | undefined {
-    const resolved = this.resolver.resolveImportedType(options);
-    if (!resolved) {
-      return undefined;
+  /**
+   * Resolves a type a module exports, with the files that decide the answer: the ones traversed, or
+   * the ones whose creation or change could make the type resolvable.
+   */
+  resolveImportedType(options: DocgenProjectResolveImportedTypeOptions): DocgenProjectImportedType {
+    const { specifier, fromFile } = options;
+    if (this.config.analysis === "checker") {
+      const service = this.resolver.getProjectSemanticService(fromFile);
+      return resolveSemanticExport(service, this.config, options);
     }
-
-    return {
-      filePath: resolved.filePath,
-      typeName: resolved.decl.id.name,
-      sourceFiles: resolved.sourceFiles,
-    };
-  }
-
-  resolveImportedTypeDependencies(options: DocgenProjectResolveImportedTypeOptions): string[] {
-    return this.resolver.resolveImportedTypeDependencies(options);
-  }
-
-  resolveMissingImportCandidates(options: DocgenProjectResolveImportPathOptions): string[] {
-    return this.resolver.resolveMissingImportCandidates(options.specifier, options.fromFile);
-  }
-
-  resolveImportPath(options: DocgenProjectResolveImportPathOptions): string | undefined {
-    return this.resolver.resolveImportPath(options.specifier, options.fromFile);
+    const resolved = this.resolver.resolveImportedType(options);
+    if (resolved) {
+      return {
+        status: "resolved",
+        filePath: resolved.filePath,
+        typeName: resolved.decl.id.name,
+        deps: resolved.sourceFiles,
+      };
+    }
+    const modulePath = this.resolver.resolveImportPath(specifier, fromFile);
+    if (!modulePath) {
+      return {
+        status: "moduleUnresolved",
+        deps: this.resolver.resolveMissingImportCandidates(specifier, fromFile),
+      };
+    }
+    const deps = this.resolver.resolveImportedTypeDependencies(options);
+    return { status: "symbolUnexported", deps: deps.length > 0 ? deps : [modulePath] };
   }
 
   dispose(): void {
@@ -261,10 +241,19 @@ export class DocgenProject {
 
   private refreshSourceFile(filePath: string): DocgenProjectRefreshResult {
     const previousKeys = new Set(this.projectIndex.getFileKeys(filePath) ?? []);
-    const affectedBefore = new Set(this.dependencyIndex.collectAffected(filePath, previousKeys));
-    const builtBefore = new Set(this.schemaCache.getBuiltTargets().map(({ key }) => key));
+    const dependents = new Set([...previousKeys, ...this.dependencyIndex.getDependents(filePath)]);
+    if (this.resolver.invalidateFile(filePath)) {
+      for (const key of this.schemaCache.getAttemptedKeys()) {
+        dependents.add(key);
+      }
+    }
+    const outcomes = new Map(
+      [...dependents].flatMap((key) => {
+        const outcome = this.schemaCache.getOutcome(key);
+        return outcome === undefined ? [] : [[key, outcome] as const];
+      }),
+    );
 
-    this.resolver.invalidateFile(filePath);
     const processedBuilds =
       this.projectIndex.hasFile(filePath) ||
       (this.rootDir !== undefined && isProjectSourceFile(filePath, this.rootDir, this.config))
@@ -272,16 +261,11 @@ export class DocgenProject {
         : [];
     const currentKeys = new Set(this.projectIndex.getFileKeys(filePath) ?? []);
     const removedKeys = [...previousKeys].filter((key) => !currentKeys.has(key));
-    const affected = new Set([
-      ...affectedBefore,
-      ...currentKeys,
-      ...this.dependencyIndex.collectAffected(filePath, currentKeys),
-    ]);
     const buildResults = [...processedBuilds];
     const rebuilt = new Set(buildResults.map((result) => result.key));
 
-    for (const key of [...affected].sort()) {
-      if (!builtBefore.has(key) || rebuilt.has(key) || !this.schemaCache.has(key)) {
+    for (const key of [...outcomes.keys()].sort()) {
+      if (rebuilt.has(key) || !this.schemaCache.has(key)) {
         continue;
       }
       const result = this.rebuildEntry(key);
@@ -289,19 +273,19 @@ export class DocgenProject {
         buildResults.push(result);
       }
     }
-    this.dependencyIndex.addRecoveryDependencies(
-      removedKeys,
-      [...affectedBefore].filter((key) => this.schemaCache.has(key)),
-    );
-    this.dependencyIndex.replaceFileRecoveryDependencies(
-      filePath,
-      [...affectedBefore].filter((key) => this.schemaCache.has(key)),
-    );
-    this.dependencyIndex.clearRecoveredTypes(currentKeys);
 
+    const changed = buildResults
+      .map(({ key }) => key)
+      .filter((key) => outcomes.get(key) !== this.schemaCache.getOutcome(key));
     return {
       kind: "source",
-      affectedKeys: [...affected].sort(),
+      affectedKeys: [
+        ...new Set([
+          ...changed,
+          ...removedKeys,
+          ...[...currentKeys].filter((key) => !previousKeys.has(key)),
+        ]),
+      ].sort(),
       removedKeys: removedKeys.sort(),
       buildResults,
     };
@@ -356,11 +340,7 @@ export class DocgenProject {
       return result;
     }
 
-    this.dependencyIndex.trackBuild({
-      key: result.key,
-      dependencyRecords: result.dependencyRecords,
-      createTypeKey: (filePath, typeName) => this.getTypeKey({ filePath, typeName }),
-    });
+    this.dependencyIndex.trackBuild(result.key, result.dependencies);
     return result;
   }
 

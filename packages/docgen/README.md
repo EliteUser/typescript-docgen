@@ -41,13 +41,16 @@ const schema = generateDocs({
 `generateDocs()` returns a `DocSchema` for one requested type. The package also
 exports schema/config types, `generateDocsFromSource()`,
 `generateDocsResultFromSource()` for a JSON-safe result containing the schema,
-diagnostics, and dependency records, and `DocgenProject` for official adapter
+diagnostics, and dependencies, and `DocgenProject` for official adapter
 integrations. Adapters use `getSchemaBuildResult()` to read cached results and
 `refreshFile()` to atomically refresh source or TypeScript configuration files.
+Its `affectedKeys` lists the schemas whose result changed, so an edit that changes
+no schema reports none.
 Previously built types requested outside configured scanning, including explicit
 `.d.ts` targets, are rebuilt when tracked tsconfig files change.
-Adapters can query `resolveMissingImportCandidates()` for relative unresolved
-imports; `resolveImportedTypeDependencies()` continues to return traversed files.
+Adapters can query `resolveImportedType()`. It returns the declaration and the
+files traversed, or a failure status with the files whose creation or change can
+make the type resolvable.
 Hybrid analysis evaluates direct indexed-access and conditional aliases when
 their properties require TypeScript semantics. Default-only declarations are
 available through `default`, but not through a named import or `export *`.

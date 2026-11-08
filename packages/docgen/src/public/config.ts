@@ -42,9 +42,10 @@ export type DocTagParser = (value: string) => DocTagValue;
 export type DocgenConfig = {
   /**
    * Analysis strategy: hybrid uses TypeScript semantic fallback when static extraction is
-   * insufficient.
+   * insufficient. `checker` is a temporary switch for simplification item 1.2 and goes away with
+   * this option in item 1.6.
    */
-  analysis: "hybrid" | "static";
+  analysis: "hybrid" | "static" | "checker";
   /**
    * Built-in ignore/filter/display preset names to apply.
    */
@@ -150,7 +151,7 @@ export const createConfigHash = (config: DocgenConfig): string => {
 };
 const normalizeAnalysis = (value: unknown): DocgenConfig["analysis"] => {
   const analysis = value ?? DEFAULT_CONFIG.analysis;
-  if (analysis !== "hybrid" && analysis !== "static") {
+  if (analysis !== "hybrid" && analysis !== "static" && analysis !== "checker") {
     throw new Error(
       `Invalid docgen config analysis "${String(analysis)}". Expected "hybrid" or "static".`,
     );

@@ -35,14 +35,28 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
   let command: "build" | "serve" = "serve";
   let watcher: ViteDevServer["watcher"] | undefined;
   let lastHotUpdate: { filePath: string; timestamp: number; ids: string[] } | undefined;
+  const watchedOutsideRoot = new Set<string>();
   const disposeRegistry = () => {
     registry?.dispose();
     registry = undefined;
     watcher = undefined;
+    watchedOutsideRoot.clear();
     lastHotUpdate = undefined;
   };
   // Hooks that run before buildStart get a lazily created registry.
   const getRegistry = () => (registry ??= createRegistry(options, rootDir));
+  // The dev server watches its root, and adding a path again makes the watcher scan it again, which
+  // can miss a file created meanwhile.
+  const watchOutsideRoot = (path: string): void => {
+    if (
+      watcher &&
+      !`${path}/`.startsWith(`${normalizePath(rootDir)}/`) &&
+      !watchedOutsideRoot.has(path)
+    ) {
+      watchedOutsideRoot.add(path);
+      watcher.add(path);
+    }
+  };
   // Vite calls hotUpdate once per environment for the same file event; refresh core only once.
   const affectedModuleIds = (filePath: string, timestamp: number): string[] => {
     const normalizedFile = normalizePath(filePath);
@@ -149,7 +163,11 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
       const missingParents = new Set<string>();
       for (const dep of new Set(result.deps.map(normalizePath))) {
         if (existsSync(dep)) {
-          if (typeof addWatchFile === "function") {
+          // The dev server treats a file from `addWatchFile` as an import and reloads the consumer
+          // on any change to it, whether its schema changed or not.
+          if (watcher) {
+            watchOutsideRoot(dep);
+          } else if (typeof addWatchFile === "function") {
             addWatchFile.call(this, dep);
           }
         } else {
@@ -160,7 +178,7 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
         while (!existsSync(parent) && dirname(parent) !== parent) {
           parent = dirname(parent);
         }
-        watcher?.add(parent);
+        watchOutsideRoot(parent);
       }
       return { code: result.code, map: result.map };
     },

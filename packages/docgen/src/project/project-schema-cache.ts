@@ -1,4 +1,3 @@
-import type { DocSchemaDependencyRecord } from "../graph/dependency-record-types";
 import type { DocgenConfig } from "../public/config";
 import type { ResolverDiagnostic } from "../resolver/module-resolver";
 import type { ResolutionFallbackReason } from "../resolver/resolution-controller";
@@ -34,9 +33,10 @@ export type DocgenProjectBuildResult = {
   schema?: DocSchema;
   fallbackReason?: ResolutionFallbackReason;
   /**
-   * Schema dependency records collected during the build.
+   * Files a change in which can change this result, including missing ones it looked for and the
+   * TypeScript configuration.
    */
-  dependencyRecords: DocSchemaDependencyRecord[];
+  dependencies: string[];
   /**
    * Resolver and semantic setup diagnostics collected during the build.
    */
@@ -69,6 +69,22 @@ export class ProjectSchemaCache {
     return [...this.entries].flatMap(([key, entry]) =>
       entry.result?.schema ? [{ key, filePath: entry.filePath, typeName: entry.typeName }] : [],
     );
+  }
+
+  /**
+   * The keys a build was attempted for, which a consumer may have seen the outcome of.
+   */
+  getAttemptedKeys(): string[] {
+    return [...this.entries].flatMap(([key, entry]) => (entry.result ? [key] : []));
+  }
+
+  /**
+   * What a consumer of the key can observe, as text to compare. Undefined until a build is
+   * attempted.
+   */
+  getOutcome(key: string): string | undefined {
+    const result = this.entries.get(key)?.result;
+    return result && JSON.stringify([result.schema, result.diagnostics]);
   }
 
   register(entry: ProjectTypeIndexEntry): DocgenProjectBuildResult | undefined {
@@ -122,7 +138,7 @@ export class ProjectSchemaCache {
       const result: CachedSchemaResult = {
         schema: undefined,
         fallbackReason: undefined,
-        dependencyRecords: [],
+        dependencies: [],
         diagnostics: dedupeDiagnostics([...this.resolver.getSetupDiagnostics(), ...diagnostics]),
       };
       cached.result = result;
@@ -141,7 +157,7 @@ export class ProjectSchemaCache {
     const result: CachedSchemaResult = {
       schema: hasEntry ? schema : undefined,
       fallbackReason: generation.fallbackReason,
-      dependencyRecords: generation.dependencyRecords,
+      dependencies: generation.dependencies,
       diagnostics: generation.diagnostics,
     };
     cached.result = result;

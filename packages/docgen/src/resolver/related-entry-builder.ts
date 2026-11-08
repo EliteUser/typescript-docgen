@@ -44,12 +44,7 @@ const buildRelatedDocEntries = (
     if (!resolved) {
       continue;
     }
-    context.dependencyRecorder.recordResolvedType({
-      resolved,
-      ownerFile: rootFile,
-      entryName: candidate.name,
-      referencedName: candidate.name,
-    });
+    context.dependencyRecorder.recordResolvedType(resolved);
 
     const declName = resolved.decl.id.name;
     const entryKey = typeKey(resolved.filePath, declName);
@@ -112,9 +107,8 @@ export const attachRelatedToSchema = (options: {
     annotateEntryReferences(relatedEntry, context),
   );
 
-  dependencyRecorder.recordEntry(annotatedEntry, false);
-  for (const relatedEntry of annotatedRelated) {
-    dependencyRecorder.recordEntry(relatedEntry, true);
+  for (const annotated of [annotatedEntry, ...annotatedRelated]) {
+    dependencyRecorder.recordEntry(annotated);
   }
 
   return { version: 1, entries: [annotatedEntry], related: annotatedRelated };

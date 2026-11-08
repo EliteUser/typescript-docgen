@@ -38,11 +38,11 @@ render it.
 
 ## Package Responsibilities
 
-| Path                   | Responsibility                                                                                                                                                      |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/docgen`      | Core schema generation, config, parser indexes, resolver, static builders, semantic fallback, project cache, dependency records, CLI, and `getDocs()` runtime stub. |
-| `packages/vite-plugin` | Vite lifecycle, call scanning, transforms, Vue SFC script support, registry, consumer graph, HMR invalidation, and virtual schema modules.                          |
-| `playground`           | Development app and curated schema-rendering UI.                                                                                                                    |
+| Path                   | Responsibility                                                                                                                                                       |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/docgen`      | Core schema generation, config, parser indexes, resolver, static builders, semantic fallback, project cache, schema dependencies, CLI, and `getDocs()` runtime stub. |
+| `packages/vite-plugin` | Vite lifecycle, call scanning, transforms, Vue SFC script support, registry, consumer graph, HMR invalidation, and virtual schema modules.                           |
+| `playground`           | Development app and curated schema-rendering UI.                                                                                                                     |
 
 Published packages support Node.js >=22.13.0. Workspace tooling requires
 Node.js >=22.18.0.
@@ -63,7 +63,7 @@ Core:
   traversal, generics, related entries, source references.
 - `packages/docgen/src/semantic`: TypeScript language service fallback and
   semantic property/type/JSDoc/source conversion.
-- `packages/docgen/src/graph`, `model`, `utils`: dependency records, normalized
+- `packages/docgen/src/graph`, `model`, `utils`: schema dependencies, normalized
   model helpers, path/JSDoc/source utilities.
 
 Vite plugin:
@@ -95,9 +95,12 @@ Tests mirror the source domains under `packages/*/tests/{public,resolver,...}`.
    relationships.
 8. The transform emits inline `JSON.parse(...)` output or a virtual schema
    module import.
-9. HMR calls `DocgenProject.refreshFile()`, then invalidates the consumers of
-   the affected schema keys returned by core. Loaded virtual schema modules are
-   type consumers too. Missing
+9. HMR calls `DocgenProject.refreshFile()`, which rebuilds the schemas depending
+   on the file and reports the keys whose result changed, then invalidates their
+   consumers. An edit that changes no schema sends no update. Under the dev
+   server dependencies are watched rather than passed to `addWatchFile`, which
+   would make Vite treat them as imports. Loaded virtual schema modules are type
+   consumers too. Missing
    relative targets retain exact file candidates so creation events can also
    recover consumers.
 
@@ -144,7 +147,7 @@ type DocSchema = {
 or object member. `DocType` represents structured type data when reliable and
 opaque/display output when expansion would be noisy or unsafe.
 
-Schema output contains no resolver state, dependency records, or debug data.
+Schema output contains no resolver state, dependencies, or debug data.
 
 ## Public API Boundary
 

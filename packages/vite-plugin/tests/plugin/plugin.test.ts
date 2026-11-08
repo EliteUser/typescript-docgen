@@ -364,7 +364,7 @@ ${consumerCode("import type { LinkProps } from './types'", "const linkDocs = get
 describe("docgenPlugin hot updates", () => {
   it("hard-invalidates affected consumers before returning them", async () => {
     const root = writeProject({
-      "button.ts": "export interface ButtonProps { /** @default m */ size?: string }\n",
+      "button.ts": "export interface ButtonProps {\n  /** @default m */\n  size?: string\n}\n",
     });
     const consumerFile = join(root, "main.tsx");
     const { transform, hotUpdate } = setupPlugin(root);
@@ -372,7 +372,7 @@ describe("docgenPlugin hot updates", () => {
 
     writeFileSync(
       join(root, "button.ts"),
-      "export interface ButtonProps { /** @default s */ size?: string }\n",
+      "export interface ButtonProps {\n  /** @default s */\n  size?: string\n}\n",
     );
     const { returned, invalidated, modules } = await hotUpdate(join(root, "button.ts"), [
       normalize(consumerFile),
@@ -413,6 +413,7 @@ describe("docgenPlugin hot updates", () => {
       consumerCode("import type { Props } from './types'", "export const docs = getDocs<Props>()"),
       consumerFile,
     );
+    writeFileSync(join(root, "types.ts"), "export interface Props { changed: string }");
     const refresh = vi.spyOn(TypeRegistry.prototype, "invalidateFile");
     const module = { id: normalize(consumerFile) };
     const moduleGraph = {
@@ -515,6 +516,39 @@ describe("docgenPlugin hot updates", () => {
     }
   }, 15_000);
 
+  it("sends no update for an edit that leaves the schema as it was", async () => {
+    const root = writeProject({
+      "src/main.tsx": BUTTON_CONSUMER,
+      "src/button.ts":
+        "import type { Base } from './base'\nexport interface ButtonProps extends Base { label: string }\n",
+      "src/base.ts": "export interface Base { base: string }\n",
+    });
+    const server = await startDevServer(root);
+    try {
+      await fetchDevModule(server, "/src/main.tsx");
+      const send = vi.spyOn(server.environments.client.hot, "send");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+
+      for (const file of ["base.ts", "button.ts"]) {
+        const path = join(root, "src", file);
+        writeFileSync(path, `${readFileSync(path, "utf8")}export type Unrelated = string\n`);
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+      expect(send).not.toHaveBeenCalled();
+
+      writeFileSync(
+        join(root, "src", "base.ts"),
+        "export interface Base {\n  /** Shown after an edit. */\n  base: string\n}\n",
+      );
+      await waitForDevModule(server, "/src/main.tsx", (code) =>
+        code.includes("Shown after an edit."),
+      );
+      expect(send).toHaveBeenCalled();
+    } finally {
+      await server.close();
+    }
+  }, 15_000);
+
   it("recovers object targets when a missing file or directory index is created", async () => {
     const workspace = writeProject({
       "app/src/main.tsx": consumerCode(
@@ -531,14 +565,15 @@ describe("docgenPlugin hot updates", () => {
       await new Promise((resolve) => setTimeout(resolve, 200));
 
       writeFiles(srcDir, {
-        "missing.ts": "export interface FileProps { /** File created. */ label: string }",
+        "missing.ts": "export interface FileProps {\n  /** File created. */\n  label: string\n}\n",
       });
       expect(
         await waitForDevModule(server, "/src/main.tsx", (code) => code.includes("File created.")),
       ).toContain("getDocs(");
 
       writeFiles(srcDir, {
-        "directory/index.ts": "export interface IndexProps { /** Index created. */ count: number }",
+        "directory/index.ts":
+          "export interface IndexProps {\n  /** Index created. */\n  count: number\n}\n",
       });
       expect(
         await waitForDevModule(server, "/src/main.tsx", (code) => code.includes("Index created.")),
@@ -546,7 +581,7 @@ describe("docgenPlugin hot updates", () => {
 
       writeFiles(workspace, {
         "shared/newdir/index.ts":
-          "export interface SharedProps { /** Shared directory created. */ shared: boolean }",
+          "export interface SharedProps {\n  /** Shared directory created. */\n  shared: boolean\n}\n",
       });
       expect(
         await waitForDevModule(server, "/src/main.tsx", (code) =>
@@ -586,7 +621,7 @@ describe("docgenPlugin hot updates", () => {
       expect(await fetchDevModule(server, "/src/main.tsx")).toContain(
         "Initial inherited external value.",
       );
-      expect(server.moduleGraph.getModuleById(normalize(baseFile))?.transformResult).toBeNull();
+      expect(server.moduleGraph.getModuleById(normalize(baseFile))).toBeUndefined();
 
       writeFileSync(baseFile, baseSource("Updated"));
       const updated = await waitForDevModule(server, "/src/main.tsx", (code) =>

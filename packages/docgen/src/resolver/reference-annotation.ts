@@ -83,7 +83,6 @@ const resolveReferenceTarget = (
   typeName: string,
   sourceFiles: string[],
   context: ReferenceAnnotationContext,
-  entryName: string,
 ): DocTypeReferenceTarget | undefined =>
   findInSourceFiles(sourceFiles, context, (fromFile, fromParsed) => {
     const request = { typeName, fromFile, fromParsed };
@@ -92,12 +91,7 @@ const resolveReferenceTarget = (
     if (!recorded) {
       return undefined;
     }
-    context.dependencyRecorder.recordResolvedType({
-      resolved: recorded,
-      ownerFile: context.rootFile,
-      entryName,
-      referencedName: typeName,
-    });
+    context.dependencyRecorder.recordResolvedType(recorded);
     return {
       target: resolved && {
         name: resolved.decl.id.name,
@@ -135,7 +129,7 @@ export const annotateEntryReferences = (
   const annotateReference = (type: ReferenceDocType, sourceFiles: string[]): ReferenceDocType => {
     const target = isIgnoredReferenceName(type.name, sourceFiles, context)
       ? undefined
-      : resolveReferenceTarget(type.name, sourceFiles, context, entry.name);
+      : resolveReferenceTarget(type.name, sourceFiles, context);
     return target
       ? { ...type, target }
       : { ...type, name: resolvePresetDisplayAlias(context.config.presets, type.name) };

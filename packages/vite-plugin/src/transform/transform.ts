@@ -8,7 +8,6 @@ import { parseSync } from "oxc-parser";
 import type { TypeRegistry } from "../registry/type-registry";
 import type { GetDocsCall, GetDocsStaticTarget } from "../scanner/get-docs-call-scanner";
 
-import { resolveExportedTarget } from "../registry/type-source-resolver";
 import {
   findGetDocsOnlyImportRanges,
   findVirtualImportInsertionOffset,
@@ -38,7 +37,7 @@ type TransformPlan = {
 };
 export type TransformCompiler = Pick<
   TypeRegistry,
-  | "importResolver"
+  | "resolveImportedType"
   | "getConfigHash"
   | "getDiagnostics"
   | "getSchemaBuildResult"
@@ -109,8 +108,11 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
 
   const compile = (target: Target): CompiledTarget | undefined => {
     deps.push(...target.deps);
+    // The type's key follows its declaring file; only the way there can move the target elsewhere.
     for (const file of target.deps) {
-      compiler.registerFileDependency(id, file);
+      if (target.unresolved !== undefined || file !== target.sourceFile) {
+        compiler.registerFileDependency(id, file);
+      }
     }
     const fail = (message: string): undefined => {
       unresolved.push(message);
@@ -132,9 +134,7 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
     if (!result?.schema) {
       return fail(`${label} could not be resolved from ${sourceFile}`);
     }
-    deps.push(
-      ...new Set([...result.dependencyRecords.map((record) => record.filePath), sourceFile]),
-    );
+    deps.push(...new Set([...result.dependencies, sourceFile]));
     if (result.fallbackReason === "semanticFallbackUnavailable") {
       return fail(
         `${label} requires semantic fallback, but semantic fallback was unavailable for ${sourceFile}`,
@@ -300,7 +300,7 @@ const resolveExported = (
   label: string,
   message: (status: "moduleUnresolved" | "symbolUnexported") => string,
 ): Target => {
-  const resolved = resolveExportedTarget(compiler.importResolver, {
+  const resolved = compiler.resolveImportedType({
     specifier,
     importedName,
     fromFile,

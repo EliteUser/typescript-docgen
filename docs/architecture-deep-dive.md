@@ -55,7 +55,7 @@ can recover; build mode fails.
 - call the atomic core refresh API for source and configuration changes;
 - return affected consumers for Vite invalidation.
 
-`DocgenProject` owns adapter-neutral dependency records, source/configuration
+`DocgenProject` owns adapter-neutral schema dependencies, source/configuration
 invalidation, and schema rebuild closure. `packages/vite-plugin/src/graph`
 stores only consumer relationships needed for Vite module invalidation. A
 resolved virtual schema id becomes a type consumer when Vite loads it, so no
@@ -79,7 +79,7 @@ core once per file and timestamp. Virtual schema modules are always addressed as
 - `getDocs()` runtime stub;
 - `generateDocs()`;
 - `generateDocsFromSource()`;
-- `generateDocsResultFromSource()` for diagnostics and dependency records.
+- `generateDocsResultFromSource()` for diagnostics and dependencies.
 
 Generation steps:
 
@@ -114,6 +114,17 @@ export. Adapters read through `getSchemaBuildResult()` and mutate project state
 atomically through `refreshFile()`.
 Configuration refresh restores and rebuilds previously successful on-demand
 targets outside the configured scan before reporting affected and removed keys.
+
+On the checker path a schema depends on the files its declaration reaches through
+symbols: `semantic-dependencies.ts` follows every identifier, including aliases,
+`export *` chains and what the result does not show, such as the condition of a
+conditional type. A failed import adds the paths where its module could appear.
+Files that declare something global (`declare global`, `declare module`, scripts)
+are not found this way, so a change to one rebuilds every schema. Rebuilding is
+cheap to over-approximate: `refreshFile()` compares each result with the previous
+one and reports only the keys that changed. A created or deleted file makes the
+language service start over, because it keeps failed module resolutions while no
+file changes version; the shared document registry keeps the parsed files.
 
 ## Resolver Rules
 

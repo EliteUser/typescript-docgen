@@ -4,11 +4,11 @@ import type {
   DocgenProjectBuildMode,
   DocgenProjectBuildResult,
   DocgenProjectDiagnostic,
+  DocgenProjectImportedType,
+  DocgenProjectResolveImportedTypeOptions,
 } from "@synthfall/oxc-ts-docgen";
 
 import { DocgenProject } from "@synthfall/oxc-ts-docgen";
-
-import type { TypeSourceImportResolver } from "./type-source-resolver";
 
 import { ConsumerGraph } from "../graph/consumer-graph";
 import { normalizePath } from "../utils/path-utils";
@@ -59,8 +59,8 @@ export class TypeRegistry {
   getSchemaBuildResult(typeName: string, sourceFile: string): DocgenProjectBuildResult | undefined {
     return this.project.getSchemaBuildResult({ sourceFile, typeName });
   }
-  get importResolver(): TypeSourceImportResolver {
-    return this.project;
+  resolveImportedType(options: DocgenProjectResolveImportedTypeOptions): DocgenProjectImportedType {
+    return this.project.resolveImportedType(options);
   }
   registerConsumer(options: {
     consumerModule: string;

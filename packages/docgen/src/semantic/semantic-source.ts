@@ -30,7 +30,7 @@ export const hasReadonlyModifier = (
 };
 
 export const semanticSourceLocation = (
-  declaration: TypeScript.Declaration,
+  declaration: TypeScript.Node,
 ): {
   filePath: string;
   line: number;

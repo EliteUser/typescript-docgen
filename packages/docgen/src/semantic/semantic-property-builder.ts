@@ -2,14 +2,20 @@ import type * as TypeScript from "typescript";
 
 import type { DocgenConfig } from "../public/config";
 import type { DocFnParam, DocProperty, DocType } from "../schema/doc-schema";
+import type { JSDocData } from "../utils/jsdoc";
 import type { SemanticResolverContext } from "./semantic-doc-type-builder";
 
 import { normalizeBooleanLiteralUnion, removeIntrinsicUnionMembers } from "../model/doc-type-utils";
 import { isExternalPath } from "../utils/path-utils";
-import { buildSemanticDocType } from "./semantic-doc-type-builder";
+import {
+  buildSemanticDocType,
+  declarationOrderKey,
+  getOrderedUnionMembers,
+} from "./semantic-doc-type-builder";
 import {
   getSemanticJSDoc,
   hasReadonlyModifier,
+  isProjectSemanticDeclaration,
   isRestParameter,
   semanticSourceLocation,
 } from "./semantic-source";
@@ -26,20 +32,194 @@ export const shouldKeepSemanticProperty = (
   config: Pick<DocgenConfig, "externalTypes">,
 ): boolean => config.externalTypes === "resolve" || !isExternalPath(prop.source.filePath);
 
+export type SemanticPropertyCandidate = {
+  /**
+   * The merged property symbol the checker reports for the owning type.
+   */
+  symbol: TypeScript.Symbol;
+  /**
+   * Every declaration of the property, including ones the merged symbol hides, project ones first.
+   */
+  declarations: TypeScript.Declaration[];
+};
+
+/**
+ * Lists the properties of a type in a stable order: parents before own properties, intersection
+ * members as authored. `getPropertiesOfType` alone is neither stable nor complete: mapped keys
+ * follow type ids, and a parent's declaration hides the same property of later parents.
+ */
+export const getSemanticPropertyCandidates = (
+  context: SemanticResolverContext,
+  type: TypeScript.Type,
+): SemanticPropertyCandidate[] => {
+  const declared = collectDeclaredProperties(context, type);
+  const order = new Map([...declared.keys()].map((name, index) => [name, index]));
+  const rank = ({ symbol }: SemanticPropertyCandidate): number =>
+    order.get(symbol.getName()) ?? order.size;
+  return context.checker
+    .getPropertiesOfType(type)
+    .map((symbol) => {
+      const related = declared.get(symbol.getName()) ?? [];
+      const declarations = [
+        ...new Set([
+          ...(symbol.valueDeclaration ? [symbol.valueDeclaration] : []),
+          ...[symbol, ...related].flatMap((item) => item.declarations ?? []),
+        ]),
+      ];
+      return {
+        symbol,
+        declarations: [
+          ...declarations.filter(isProjectSemanticDeclaration),
+          ...declarations.filter((declaration) => !isProjectSemanticDeclaration(declaration)),
+        ],
+      };
+    })
+    .sort((first, second) => rank(first) - rank(second));
+};
+
+type DeclaredProperties = Map<string, TypeScript.Symbol[]>;
+
+const mergeDeclaredProperties = (target: DeclaredProperties, source: DeclaredProperties): void => {
+  for (const [name, symbols] of source) {
+    target.set(name, [...(target.get(name) ?? []), ...symbols]);
+  }
+};
+
+const collectDeclaredProperties = (
+  context: SemanticResolverContext,
+  type: TypeScript.Type,
+): DeclaredProperties => {
+  const { ts, checker } = context;
+  const collected: DeclaredProperties = new Map();
+  if (type.isUnionOrIntersection()) {
+    const members =
+      type.flags & ts.TypeFlags.Union
+        ? getOrderedUnionMembers(context, type as TypeScript.UnionType)
+        : type.types;
+    for (const member of members) {
+      mergeDeclaredProperties(collected, collectDeclaredProperties(context, member));
+    }
+    return collected;
+  }
+
+  const properties = checker.getPropertiesOfType(type);
+  const objectFlags =
+    type.flags & ts.TypeFlags.Object ? (type as TypeScript.ObjectType).objectFlags : 0;
+  const target =
+    objectFlags & ts.ObjectFlags.Reference ? (type as TypeScript.TypeReference).target : type;
+
+  if (target.isClassOrInterface()) {
+    const members = target.symbol.members;
+    const own = properties.filter((property) => members?.has(property.escapedName));
+    for (const base of checker.getBaseTypes(target)) {
+      mergeDeclaredProperties(collected, collectDeclaredProperties(context, base));
+    }
+    for (const property of own) {
+      collected.delete(property.getName());
+      collected.set(property.getName(), [property]);
+    }
+    return collected;
+  }
+
+  const ordered =
+    objectFlags & ts.ObjectFlags.Mapped
+      ? [...properties].sort(compareMappedProperties)
+      : properties;
+  for (const property of ordered) {
+    collected.set(property.getName(), [property]);
+  }
+  return collected;
+};
+
+const mappedPropertyKey = (property: TypeScript.Symbol): string => {
+  const declaration = property.declarations?.[0];
+  return `${declaration ? declarationOrderKey(declaration) : "\uffff"}\0${property.getName()}`;
+};
+
+const compareMappedProperties = (first: TypeScript.Symbol, second: TypeScript.Symbol): number => {
+  const [firstKey, secondKey] = [mappedPropertyKey(first), mappedPropertyKey(second)];
+  return firstKey < secondKey ? -1 : firstKey > secondKey ? 1 : 0;
+};
+
+/**
+ * JSDoc comes from one project declaration: the last one when intersection members override each
+ * other, the first one when parents do, because a parent's declaration hides later parents. An
+ * override without `@default` keeps the value it overrides, because that value still applies.
+ */
+const getPropertyJSDoc = (
+  context: SemanticResolverContext,
+  candidate: SemanticPropertyCandidate,
+): JSDocData => {
+  const { ts, checker } = context;
+  const { symbol, declarations } = candidate;
+  const read = (declaration: TypeScript.Declaration | undefined): JSDocData => {
+    const name = declaration && ts.getNameOfDeclaration(declaration);
+    const subject = (name && checker.getSymbolAtLocation(name)) ?? symbol;
+    return getSemanticJSDoc({ context, subject });
+  };
+  const covered = symbol.declarations ?? [];
+  const overriding = declarations.every((declaration) => covered.includes(declaration))
+    ? [...covered].reverse()
+    : declarations;
+  const project = overriding.filter(isProjectSemanticDeclaration);
+  const withJSDoc = project.filter(
+    (declaration) => ts.getJSDocCommentsAndTags(declaration).length > 0,
+  );
+  const jsdoc = read(withJSDoc[0] ?? project[0]);
+  if (jsdoc.defaultValue !== undefined) {
+    return jsdoc;
+  }
+  const overridden =
+    withJSDoc
+      .slice(1)
+      .map(read)
+      .find(({ defaultValue }) => defaultValue !== undefined) ?? findParentDefault(context, symbol);
+  return overridden
+    ? {
+        ...jsdoc,
+        defaultValue: overridden.defaultValue,
+        tags: { ...jsdoc.tags, default: overridden.tags.default },
+      }
+    : jsdoc;
+};
+
+const findParentDefault = (
+  context: SemanticResolverContext,
+  symbol: TypeScript.Symbol,
+): JSDocData | undefined => {
+  const { ts, checker } = context;
+  for (const declaration of symbol.declarations ?? []) {
+    if (!ts.isInterfaceDeclaration(declaration.parent)) {
+      continue;
+    }
+    const owner = checker.getTypeAtLocation(declaration.parent);
+    for (const base of owner.isClassOrInterface() ? checker.getBaseTypes(owner) : []) {
+      const parent = checker.getPropertyOfType(base, symbol.getName());
+      if (!parent) {
+        continue;
+      }
+      const jsdoc = getSemanticJSDoc({ context, subject: parent });
+      const found = jsdoc.defaultValue !== undefined ? jsdoc : findParentDefault(context, parent);
+      if (found) {
+        return found;
+      }
+    }
+  }
+  return undefined;
+};
+
 export const buildSemanticProperty = (options: {
   context: SemanticResolverContext;
-  symbol: TypeScript.Symbol;
+  candidate: SemanticPropertyCandidate;
   depth?: number;
 }): DocProperty => {
-  const { context, symbol } = options;
+  const { context, candidate } = options;
+  const { symbol, declarations } = candidate;
   const depth = options.depth ?? 0;
-  const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
-  const type = declaration
-    ? context.checker.getTypeOfSymbolAtLocation(symbol, declaration)
-    : context.checker.getDeclaredTypeOfSymbol(symbol);
-  const jsdoc = getSemanticJSDoc({ context, subject: symbol });
+  const type = context.checker.getTypeOfSymbol(symbol);
+  const jsdoc = getPropertyJSDoc(context, candidate);
   const optional = Boolean(symbol.flags & context.ts.SymbolFlags.Optional);
-  const annotationType = buildPropertyTypeAnnotation({ context, symbol });
+  const annotationType = buildPropertyTypeAnnotation({ context, declarations, type });
   const docType =
     annotationType ??
     buildSemanticDocType({
@@ -47,6 +227,7 @@ export const buildSemanticProperty = (options: {
       type,
       depth,
     });
+  const declaration = declarations[0];
   const source = declaration
     ? semanticSourceLocation(declaration)
     : { filePath: context.rootFile, line: 1, column: 0 };
@@ -79,12 +260,11 @@ export const buildSemanticObjectProperties = (options: {
   depth: number;
 }): DocProperty[] | undefined => {
   const { context, type, depth } = options;
-  const properties = context.checker
-    .getPropertiesOfType(type)
-    .map((property) =>
+  const properties = getSemanticPropertyCandidates(context, type)
+    .map((candidate) =>
       buildSemanticProperty({
         context,
-        symbol: property,
+        candidate,
         depth,
       }),
     )

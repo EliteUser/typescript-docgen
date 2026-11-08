@@ -188,7 +188,7 @@ const schema = generateDocs({
 
 The package also exports schema/config types, preset names,
 `generateDocsFromSource()`, and `generateDocsResultFromSource()` for a JSON-safe
-result containing `schema`, `dependencyRecords`, and `diagnostics`.
+result containing `schema`, `dependencies`, and `diagnostics`.
 
 ## CLI
 

@@ -118,7 +118,7 @@ const writePackedConsumerFiles = ({ consumerDir, core, vite, viteVersion, rootMa
 import { docgenPlugin, type DocgenPluginOptions } from "${VITE}";
 
 const schema: DocSchema = { version: 1, entries: [] };
-const generation: DocGenerationResult = { schema, dependencyRecords: [], diagnostics: [] };
+const generation: DocGenerationResult = { schema, dependencies: [], diagnostics: [] };
 const options: DocgenPluginOptions = {};
 
 void generation;
@@ -131,7 +131,7 @@ void docgenPlugin(options);
 import adapter = require("${VITE}");
 
 const schema: core.DocSchema = { version: 1, entries: [] };
-const generation: core.DocGenerationResult = { schema, dependencyRecords: [], diagnostics: [] };
+const generation: core.DocGenerationResult = { schema, dependencies: [], diagnostics: [] };
 
 void generation;
 void adapter.docgenPlugin();

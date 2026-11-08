@@ -7,8 +7,8 @@ import type { ResolverDiagnostic } from "./module-resolver";
 import type { FoundDeclaration, ParsedSource } from "./parser";
 
 import {
+  createSemanticProjectCache,
   getSemanticProjectSelection,
-  getTypeScriptConfigDependencies,
   TypeScriptSemanticService,
 } from "../semantic/semantic-service";
 import { errorMessage } from "../utils/errors";
@@ -84,7 +84,7 @@ export class TypeResolver {
   private fileCache = new Map<string, CacheEntry>();
   private resolvingStack = new Set<string>();
   private semanticServices = new Map<string, TypeScriptSemanticService>();
-  private projectConfigDependencies = new Map<string, string[]>();
+  private semanticProjects = createSemanticProjectCache();
   private sourceDiagnostics = new Map<string, ResolverDiagnostic>();
   private moduleResolver: ModuleResolver;
   private scope: ResolutionScope | undefined;
@@ -191,6 +191,11 @@ export class TypeResolver {
       }
     }
   }
+  traceFiles(files: Iterable<string>): void {
+    for (const file of files) {
+      this.scope?.files.add(normalizePath(file));
+    }
+  }
   parseFileCached(filePath: string): ParsedSource | undefined {
     const key = normalizePath(filePath);
     this.sourceDiagnostics.delete(key);
@@ -262,13 +267,16 @@ export class TypeResolver {
       ...[...this.semanticServices.values()].flatMap((service) => service.getDiagnostics()),
     ];
   }
-  invalidateFile(filePath: string): void {
+  /**
+   * Returns whether the change can reach schemas no dependency leads to.
+   */
+  invalidateFile(filePath: string): boolean {
     this.fileCache.delete(normalizePath(filePath));
     this.moduleResolver.clearDiagnosticsForImporter(filePath);
     this.moduleResolver.clearCache();
-    for (const service of this.semanticServices.values()) {
-      service.invalidateFile(filePath);
-    }
+    return [...this.semanticServices.values()]
+      .map((service) => service.invalidateFile(filePath))
+      .some(Boolean);
   }
   reloadProjectConfig(): void {
     this.clearCache();
@@ -276,7 +284,7 @@ export class TypeResolver {
       service.dispose();
     }
     this.semanticServices.clear();
-    this.projectConfigDependencies.clear();
+    this.semanticProjects = createSemanticProjectCache();
     this.moduleResolver = new ModuleResolver(this.config);
   }
   resolveImportPath(specifier: string, fromFile: string): string | undefined {
@@ -313,36 +321,44 @@ export class TypeResolver {
   }
 
   getSemanticService(filePath?: string): TypeScriptSemanticService {
-    const selection = getSemanticProjectSelection({
-      config: this.config,
-      filePath,
-    });
+    const service = this.getProjectSemanticService(filePath);
+    if (filePath) {
+      service.ensureFile(filePath);
+    }
+    return service;
+  }
+  /**
+   * The service of the project owning `filePath`, without making the file part of its program. A
+   * consumer asking for an import may not be TypeScript at all.
+   */
+  getProjectSemanticService(filePath?: string): TypeScriptSemanticService {
+    const selection = this.selectSemanticProject(filePath);
     const existing = this.semanticServices.get(selection.key);
     if (existing) {
-      if (filePath) {
-        existing.ensureFile(filePath);
-      }
       return existing;
     }
     const service = new TypeScriptSemanticService({
       config: this.config,
-      rootFiles: filePath ? [filePath] : [],
       currentDirectory: selection.currentDirectory,
+      project: selection.project,
     });
     this.semanticServices.set(selection.key, service);
-    this.projectConfigDependencies.set(selection.key, service.getConfigFiles());
     return service;
   }
+  isProjectConfigFile(filePath: string): boolean {
+    return [...this.semanticProjects.projects.values()].some((project) =>
+      project.configFiles.includes(filePath),
+    );
+  }
   getProjectConfigDependencies(filePath?: string): string[] {
-    const selection = getSemanticProjectSelection({ config: this.config, filePath });
-    const cached = this.projectConfigDependencies.get(selection.key);
-    if (cached) {
-      return [...cached];
-    }
-
-    const dependencies = getTypeScriptConfigDependencies({ config: this.config, filePath });
-    this.projectConfigDependencies.set(selection.key, dependencies);
-    return [...dependencies];
+    return this.selectSemanticProject(filePath).configFiles;
+  }
+  private selectSemanticProject(filePath?: string) {
+    return getSemanticProjectSelection({
+      config: this.config,
+      cache: this.semanticProjects,
+      filePath,
+    });
   }
   updateSemanticFile(filePath: string, source: string): void {
     this.getSemanticService(filePath).updateFile(filePath, source);

@@ -1,14 +1,15 @@
 import type * as TypeScript from "typescript";
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 
 import type { DocgenConfig } from "../public/config";
 import type { ResolverDiagnostic } from "../resolver/module-resolver";
 
-import { normalizePath } from "../utils/path-utils";
+import { isExternalPath, normalizePath } from "../utils/path-utils";
 import { findNearestTsconfig } from "../utils/tsconfig";
+import { declaresAmbientTypes } from "./semantic-dependencies";
 const require = createRequire(import.meta.url);
 let cachedTypeScript: typeof TypeScript | undefined;
 type SemanticProjectSelection = {
@@ -20,53 +21,128 @@ type SemanticProjectSelection = {
    * Directory used by the TypeScript language service host.
    */
   currentDirectory: string;
+  project: ProjectConfig;
+  /**
+   * Configuration files that decided this selection, including the ones searched on the way.
+   */
+  configFiles: string[];
+};
+/**
+ * Parsed tsconfig files and the selection each file got, valid until the configuration changes.
+ */
+export type SemanticProjectCache = {
+  projects: Map<string, ProjectConfig>;
+  selections: Map<string, SemanticProjectSelection>;
 };
 type ScriptState = {
   version: number;
   snapshot: TypeScript.IScriptSnapshot | undefined;
 };
+/**
+ * What TypeScript reads as source; a dev server reports changes to every other file as well.
+ */
+const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
+export const createSemanticProjectCache = (): SemanticProjectCache => ({
+  projects: new Map(),
+  selections: new Map(),
+});
 export const getSemanticProjectSelection = (options: {
   config: DocgenConfig;
+  cache: SemanticProjectCache;
   filePath?: string;
 }): SemanticProjectSelection => {
-  const { config, filePath } = options;
-
-  if (config.tsconfig) {
-    const tsconfigFile = normalizePath(resolve(config.tsconfig));
-
-    return {
-      key: `tsconfig:${tsconfigFile}`,
-      currentDirectory: dirname(tsconfigFile),
-    };
+  const { config, cache, filePath } = options;
+  const start = config.tsconfig
+    ? normalizePath(resolve(config.tsconfig))
+    : filePath && findNearestTsconfig(dirname(resolve(filePath)));
+  const defaultStart = start ?? findNearestTsconfig(process.cwd());
+  const file = filePath && normalizePath(resolve(filePath));
+  const cacheKey = `${defaultStart ?? ""}\0${file ?? ""}`;
+  const cached = cache.selections.get(cacheKey);
+  if (cached) {
+    return cached;
   }
 
-  if (filePath) {
-    const fileDirectory = dirname(resolve(filePath));
-    const tsconfigFile = findNearestTsconfig(fileDirectory);
-
-    if (tsconfigFile) {
-      return {
-        key: `tsconfig:${tsconfigFile}`,
-        currentDirectory: dirname(tsconfigFile),
-      };
-    }
-  }
-
-  return {
-    key: "default",
-    currentDirectory: process.cwd(),
+  // A file created later must search again, so only an existing file keeps its answer.
+  const exists = file !== undefined && existsSync(file);
+  const { owner, searched } =
+    defaultStart && exists
+      ? findOwningTsconfig(defaultStart, file, cache)
+      : { owner: defaultStart, searched: defaultStart ? [defaultStart] : [] };
+  const project = readCachedProject(owner, cache);
+  const selection: SemanticProjectSelection = {
+    key: start && owner ? `tsconfig:${owner}` : "default",
+    currentDirectory: start && owner ? dirname(owner) : process.cwd(),
+    project,
+    configFiles: [
+      ...new Set(searched.flatMap((tsconfig) => readCachedProject(tsconfig, cache).configFiles)),
+    ],
   };
+  if (exists) {
+    cache.selections.set(cacheKey, selection);
+  }
+  return selection;
 };
-export const getTypeScriptConfigDependencies = (options: {
-  config: DocgenConfig;
-  filePath?: string;
-}): string[] => {
-  const selection = getSemanticProjectSelection(options);
-  return readProjectConfig({
-    ts: loadTypeScript(),
-    config: options.config,
-    currentDirectory: selection.currentDirectory,
-  }).configFiles;
+const readCachedProject = (
+  tsconfigFile: string | undefined,
+  cache: SemanticProjectCache,
+): ProjectConfig => {
+  const key = tsconfigFile ?? "";
+  const cached = cache.projects.get(key);
+  if (cached) {
+    return cached;
+  }
+  const project = readProjectConfig(loadTypeScript(), tsconfigFile);
+  cache.projects.set(key, project);
+  return project;
+};
+/**
+ * The tsconfig that lists `file`: `start` or a project it references. A file no project lists stays
+ * with `start`, after one more look if it was created since the configs were read: listing a
+ * project again is too slow to repeat for every consumer outside it.
+ */
+const findOwningTsconfig = (
+  start: string,
+  file: string,
+  cache: SemanticProjectCache,
+): { owner: string; searched: string[] } => {
+  const search = (): { owner: string | undefined; searched: string[] } => {
+    const searched = new Set<string>();
+    const visit = (tsconfig: string): string | undefined => {
+      if (searched.has(tsconfig)) {
+        return undefined;
+      }
+      searched.add(tsconfig);
+      const project = readCachedProject(tsconfig, cache);
+      if (project.fileNames.includes(file)) {
+        return tsconfig;
+      }
+      for (const reference of project.references) {
+        const owner = visit(reference);
+        if (owner) {
+          return owner;
+        }
+      }
+      return undefined;
+    };
+    return { owner: visit(start), searched: [...searched] };
+  };
+  const first = search();
+  if (first.owner) {
+    return { owner: first.owner, searched: first.searched };
+  }
+  const { mtimeMs, birthtimeMs } = statSync(file);
+  const stale = first.searched.filter(
+    (tsconfig) => readCachedProject(tsconfig, cache).readAt <= Math.max(mtimeMs, birthtimeMs),
+  );
+  if (stale.length === 0) {
+    return { owner: start, searched: first.searched };
+  }
+  for (const tsconfig of stale) {
+    cache.projects.delete(tsconfig);
+  }
+  const second = search();
+  return { owner: second.owner ?? start, searched: second.searched };
 };
 export class TypeScriptSemanticService {
   private readonly config: DocgenConfig;
@@ -75,19 +151,37 @@ export class TypeScriptSemanticService {
   private readonly scripts = new Map<string, ScriptState>();
   private readonly ts: typeof TypeScript;
   private readonly compilerOptions: TypeScript.CompilerOptions;
+  private readonly tsconfigFile: string | undefined;
   private readonly configFiles: string[];
   private readonly diagnostics: ResolverDiagnostic[];
+  private readonly documentRegistry: TypeScript.DocumentRegistry;
   private languageService: TypeScript.LanguageService | undefined;
-  constructor(options: { config: DocgenConfig; rootFiles?: string[]; currentDirectory?: string }) {
+  /**
+   * A file appeared or disappeared. The language service keeps failed module resolutions while no
+   * file changes version, so it has to start over; the shared registry keeps the parsed files.
+   */
+  private filesChanged = false;
+  private readonly syntaxDiagnostics = new Map<string, ResolverDiagnostic>();
+  constructor(options: {
+    config: DocgenConfig;
+    rootFiles?: string[];
+    currentDirectory?: string;
+    project?: ProjectConfig;
+  }) {
     this.config = options.config;
     this.ts = loadTypeScript();
     this.currentDirectory = normalizePath(resolve(options.currentDirectory ?? process.cwd()));
-    const project = readProjectConfig({
-      ts: this.ts,
-      config: this.config,
-      currentDirectory: this.currentDirectory,
-    });
+    this.documentRegistry = this.ts.createDocumentRegistry(false, this.currentDirectory);
+    const project =
+      options.project ??
+      readProjectConfig(
+        this.ts,
+        this.config.tsconfig
+          ? normalizePath(resolve(this.config.tsconfig))
+          : findNearestTsconfig(this.currentDirectory),
+      );
     this.compilerOptions = project.options;
+    this.tsconfigFile = project.tsconfigFile;
     this.configFiles = project.configFiles;
     this.diagnostics = project.diagnostics;
     for (const filePath of project.fileNames) this.rootFiles.add(normalizePath(filePath));
@@ -109,13 +203,83 @@ export class TypeScriptSemanticService {
       snapshot: this.ts.ScriptSnapshot.fromString(source),
     });
   }
-  invalidateFile(filePath: string): void {
+  /**
+   * Returns whether the file is part of this project and declares ambient types, before or after
+   * the change.
+   */
+  invalidateFile(filePath: string): boolean {
     const normalized = normalizePath(resolve(filePath));
     const previous = this.scripts.get(normalized);
-    this.scripts.set(normalized, {
-      version: (previous?.version ?? 0) + 1,
-      snapshot: readSnapshot(normalized),
-    });
+    const isScript = SCRIPT_FILE.test(normalized);
+    if (!previous && !isScript) {
+      return false;
+    }
+    const snapshot = readSnapshot(normalized);
+    this.syntaxDiagnostics.delete(normalized);
+    if (Boolean(previous?.snapshot) !== Boolean(snapshot)) {
+      this.filesChanged = true;
+      this.updateRootFile(normalized, snapshot !== undefined);
+    }
+    this.scripts.set(normalized, { version: (previous?.version ?? 0) + 1, snapshot });
+    return (
+      isScript &&
+      (previous !== undefined || this.rootFiles.has(normalized)) &&
+      [previous?.snapshot, snapshot].some(
+        (state) =>
+          state && declaresAmbientTypes(this.ts, normalized, state.getText(0, state.getLength())),
+      )
+    );
+  }
+  private updateRootFile(filePath: string, exists: boolean): void {
+    if (!exists) {
+      this.rootFiles.delete(filePath);
+    } else if (readProjectConfig(this.ts, this.tsconfigFile).fileNames.includes(filePath)) {
+      this.rootFiles.add(filePath);
+    }
+  }
+  /**
+   * The program with a module a resolved import may name, which it may not hold yet. Asking the
+   * language service for its program compares every file, so callers keep the result.
+   */
+  getProgramWith(filePath: string): TypeScript.Program | undefined {
+    const program = this.getProgram();
+    if (!program || program.getSourceFile(filePath)) {
+      return program;
+    }
+    this.ensureFile(filePath);
+    return this.getProgram();
+  }
+  /**
+   * Resolves an import with the project's options. `candidates` are the source paths tried in the
+   * project: creating one of them can make a failed import resolve. Without `directoryExists` on
+   * the host TypeScript also tries the paths in directories that do not exist yet.
+   */
+  resolveModule(specifier: string, fromFile: string): { path?: string; candidates: string[] } {
+    const { ts } = this;
+    const candidates = new Set<string>();
+    const { resolvedModule } = ts.resolveModuleName(
+      specifier,
+      normalizePath(resolve(fromFile)),
+      this.compilerOptions,
+      {
+        fileExists: (fileName) => {
+          const exists = ts.sys.fileExists(fileName);
+          const normalized = normalizePath(fileName);
+          if (!exists && !isExternalPath(normalized) && !normalized.endsWith("/package.json")) {
+            candidates.add(normalized);
+          }
+          return exists;
+        },
+        readFile: ts.sys.readFile,
+        realpath: ts.sys.realpath,
+        useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
+        getCurrentDirectory: () => this.currentDirectory,
+      },
+    );
+    return {
+      path: resolvedModule && normalizePath(resolvedModule.resolvedFileName),
+      candidates: [...candidates],
+    };
   }
   getProgram(): TypeScript.Program | undefined {
     return this.getLanguageService().getProgram();
@@ -127,14 +291,36 @@ export class TypeScriptSemanticService {
     return this.ts;
   }
   getDiagnostics(): ResolverDiagnostic[] {
-    return [...this.diagnostics];
+    return [...this.diagnostics, ...this.syntaxDiagnostics.values()];
+  }
+  /**
+   * Reports the first syntax error of a file. It stays among the service diagnostics until the file
+   * changes. `filePath` is what to call the file, which may be an in-memory source.
+   */
+  checkSyntax(
+    program: TypeScript.Program,
+    sourceFile: TypeScript.SourceFile,
+    filePath: string = normalizePath(sourceFile.fileName),
+  ): ResolverDiagnostic | undefined {
+    const [first] = program.getSyntacticDiagnostics(sourceFile);
+    if (!first) {
+      return undefined;
+    }
+    const diagnostic: ResolverDiagnostic = {
+      code: "source-parse-failed",
+      message: `Could not parse source file "${filePath}".`,
+      filePath,
+      cause: formatTsDiagnostic({ ts: this.ts, diagnostic: first }),
+    };
+    this.syntaxDiagnostics.set(normalizePath(sourceFile.fileName), diagnostic);
+    return diagnostic;
   }
   dispose(): void {
     this.languageService?.dispose();
     this.languageService = undefined;
   }
   private getLanguageService(): TypeScript.LanguageService {
-    if (this.languageService) {
+    if (this.languageService && !this.filesChanged) {
       return this.languageService;
     }
     const host: TypeScript.LanguageServiceHost = {
@@ -150,10 +336,13 @@ export class TypeScriptSemanticService {
       directoryExists: this.ts.sys.directoryExists,
       getDirectories: this.ts.sys.getDirectories,
     };
-    this.languageService = this.ts.createLanguageService(
-      host,
-      this.ts.createDocumentRegistry(false, this.currentDirectory),
-    );
+    const previous = this.languageService;
+    this.filesChanged = false;
+    this.languageService = this.ts.createLanguageService(host, this.documentRegistry);
+    if (previous) {
+      this.languageService.getProgram();
+      previous.dispose();
+    }
     return this.languageService;
   }
   private getScriptSnapshot(fileName: string): TypeScript.IScriptSnapshot | undefined {
@@ -178,24 +367,29 @@ export class TypeScriptSemanticService {
   }
 }
 type ProjectConfig = {
+  tsconfigFile: string | undefined;
   options: TypeScript.CompilerOptions;
   fileNames: string[];
+  /**
+   * Config files of the projects this one references.
+   */
+  references: string[];
   configFiles: string[];
   diagnostics: ResolverDiagnostic[];
+  readAt: number;
 };
-const readProjectConfig = (options: {
-  ts: typeof TypeScript;
-  config: DocgenConfig;
-  currentDirectory: string;
-}): ProjectConfig => {
-  const { ts, config, currentDirectory } = options;
-  const tsconfigFile = config.tsconfig
-    ? normalizePath(resolve(config.tsconfig))
-    : findNearestTsconfig(currentDirectory);
+const readProjectConfig = (
+  ts: typeof TypeScript,
+  tsconfigFile: string | undefined,
+): ProjectConfig => {
+  const readAt = Date.now();
   if (!tsconfigFile) {
     return {
+      tsconfigFile,
+      readAt,
       options: defaultCompilerOptions(ts),
       fileNames: [],
+      references: [],
       configFiles: [],
       diagnostics: [],
     };
@@ -203,8 +397,11 @@ const readProjectConfig = (options: {
   const read = parseTypeScriptConfigJson(tsconfigFile);
   if (read.error) {
     return {
+      tsconfigFile,
+      readAt,
       options: defaultCompilerOptions(ts),
       fileNames: [],
+      references: [],
       configFiles: [tsconfigFile],
       diagnostics: [
         {
@@ -234,8 +431,13 @@ const readProjectConfig = (options: {
     tsconfigFile,
   );
   return {
+    tsconfigFile,
+    readAt,
     options: parsed.options,
     fileNames: parsed.fileNames.map(normalizePath),
+    references: (parsed.projectReferences ?? []).map((reference) =>
+      normalizePath(ts.resolveProjectReferencePath(reference)),
+    ),
     configFiles: [...configFiles],
     diagnostics: parsed.errors.map((diagnostic) => ({
       code: "tsconfig-invalid",

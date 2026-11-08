@@ -1,4 +1,3 @@
-import type { DocSchemaDependencyRecord } from "../graph/dependency-record-types";
 import type { DocgenConfig } from "../public/config";
 import type { ResolverDiagnostic } from "../resolver/module-resolver";
 import type { ParsedSource } from "../resolver/parser";
@@ -12,6 +11,7 @@ import { isIgnoredSourceTypeName } from "../resolver/ignored-types";
 import { findTypeDeclaration } from "../resolver/parser";
 import { attachRelatedToSchema } from "../resolver/related-entry-builder";
 import { resolveDocEntry } from "../resolver/resolution-controller";
+import { buildSemanticDocSchema } from "../semantic/semantic-property-resolver";
 import { dedupeDiagnostics } from "../utils/diagnostics";
 
 export type DocSchemaBuildResult = {
@@ -21,9 +21,10 @@ export type DocSchemaBuildResult = {
   schema: DocSchema;
   fallbackReason: ResolutionResult["fallbackReason"];
   /**
-   * Schema dependency records collected at generation time.
+   * Files a change in which can change this result, including missing ones it looked for and the
+   * TypeScript configuration.
    */
-  dependencyRecords: DocSchemaDependencyRecord[];
+  dependencies: string[];
   /**
    * Setup diagnostics plus diagnostics produced by the files this build used.
    */
@@ -40,8 +41,22 @@ export const buildDocSchema = (options: {
 }): DocSchemaBuildResult => {
   const { parsed, typeName, filePath, config, resolver, sourceText } = options;
   const dependencyRecorder = new SchemaBuildDependencyRecorder();
-  dependencyRecorder.recordSchemaOwner(filePath);
+  dependencyRecorder.add([filePath]);
   const scoped = resolver.collect(() => {
+    if (config.analysis === "checker") {
+      const { schema, diagnostics } = buildSemanticDocSchema({
+        config,
+        resolver,
+        filePath,
+        typeName,
+        sourceText,
+      });
+      const [entry] = schema.entries;
+      const fallbackReason: ResolutionResult["fallbackReason"] = entry
+        ? "semanticFallbackSucceeded"
+        : "semanticFallbackUnavailable";
+      return { resolution: { fallbackReason, diagnostics }, schema };
+    }
     const resolution = resolveDocEntry({
       config,
       resolver,
@@ -69,13 +84,13 @@ export const buildDocSchema = (options: {
     return { resolution, schema };
   });
   const { resolution, schema } = scoped.value;
-  dependencyRecorder.recordResolverTraces(scoped.files);
-  dependencyRecorder.recordProjectConfigs(resolver.getProjectConfigDependencies(filePath));
+  dependencyRecorder.add(scoped.files);
+  dependencyRecorder.add(resolver.getProjectConfigDependencies(filePath));
 
   return {
     schema,
     fallbackReason: resolution.fallbackReason,
-    dependencyRecords: dependencyRecorder.finish(),
+    dependencies: dependencyRecorder.finish(),
     diagnostics: dedupeDiagnostics([
       ...resolver.getSetupDiagnostics(),
       ...scoped.diagnostics,
@@ -121,12 +136,6 @@ const recordStaticReferenceDependencies = (options: {
     if (!resolved) {
       continue;
     }
-    recorder.recordResolvedType({
-      resolved,
-      ownerFile,
-      entryName,
-      referencedName,
-      staticReference: true,
-    });
+    recorder.recordResolvedType(resolved);
   }
 };

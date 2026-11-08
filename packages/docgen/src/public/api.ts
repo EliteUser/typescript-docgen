@@ -1,10 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import type {
-  DocgenProjectDependencyRecord,
-  DocgenProjectDiagnostic,
-} from "../project/docgen-project";
+import type { DocgenProjectDiagnostic } from "../project/docgen-project";
 import type { DocSchema } from "../schema/doc-schema";
 import type { DocSchemaBuildResult } from "../schema/schema-build";
 import type { DocgenConfig } from "./config";
@@ -103,9 +100,10 @@ export type DocGenerationResult = {
    */
   schema: DocSchema;
   /**
-   * Source and symbol dependencies discovered while generating the schema.
+   * Files a change in which can change this result, including missing ones it looked for and the
+   * TypeScript configuration.
    */
-  dependencyRecords: DocgenProjectDependencyRecord[];
+  dependencies: string[];
   /**
    * Resolver and semantic diagnostics produced during generation.
    */
@@ -171,7 +169,7 @@ export const generateDocsResultWithResolver = (options: {
 
 const toDocGenerationResult = (result: DocSchemaBuildResult): DocGenerationResult => ({
   schema: result.schema,
-  dependencyRecords: result.dependencyRecords,
+  dependencies: result.dependencies,
   diagnostics: result.diagnostics,
 });
 const assertResolverConfig = (options: { resolver: TypeResolver; config: DocgenConfig }): void => {
