@@ -1,15 +1,13 @@
 # Architecture Deep Dive
 
 This file keeps the operational details that are too specific for the README
-but still useful when changing resolver, semantic fallback, Vite transform, or
-HMR behavior.
+but still useful when changing the checker code, Vite transform, or HMR behavior.
 
 ## Vite Flow
 
 `packages/vite-plugin/src/plugin.ts` owns Vite lifecycle state:
 
-- create/dispose `TypeRegistry`;
-- initialize project scanning in `buildStart`;
+- create/dispose `TypeRegistry`, a fresh one in every `buildStart`;
 - route `transform()` to module or Vue SFC transforms;
 - emit dev warnings or build errors for resolver diagnostics;
 - load virtual schema modules and register each as a consumer of its type;
@@ -50,7 +48,6 @@ can recover; build mode fails.
 `DocgenProject`:
 
 - map consumer modules to requested type keys;
-- initialize the core project;
 - ask core for schemas and build results;
 - call the atomic core refresh API for source and configuration changes;
 - return affected consumers for Vite invalidation.
@@ -62,9 +59,8 @@ resolved virtual schema id becomes a type consumer when Vite loads it, so no
 separate virtual-module map exists; an id whose `getDocs()` call was removed
 stays registered until it is loaded again, which at most invalidates it once
 more.
-For missing relative targets, core supplies exact extension and directory-index
-candidates through a separate adapter-facing query, leaving resolved dependency
-paths unchanged. Vite watches their nearest existing parent directories and connects only those
+For missing targets, `resolveImportedType()` returns the source paths TypeScript
+tried. Vite watches their nearest existing parent directories and connects only those
 candidate paths to consumers. The plugin handles Vite 7 and 8 file events through
 `hotUpdate` only: Vite skips `handleHotUpdate` for plugins that define `hotUpdate`.
 One file event reaches `hotUpdate` once per environment, so the plugin refreshes
@@ -84,38 +80,35 @@ core once per file and timestamp. Virtual schema modules are always addressed as
 Generation steps:
 
 1. Resolve config from `packages/docgen/src/public/config.ts`.
-2. Parse with `TypeResolver.parseFileCached()`.
-3. Resolve the target through the pure `resolveDocEntry()` pipeline.
-4. Build static output with `packages/docgen/src/builders`.
-5. Route to semantic fallback when static extraction marks a semantic boundary.
-6. Attach related entries while a build-scoped recorder captures completed-entry
-   sources, property locations, heritage and reference targets, actual resolver
-   traces for primary and related entries, static references, and project
-   configuration files.
-7. Return `DocSchema` plus build metadata for adapters.
+2. Select the tsconfig that owns the file and its `TypeScriptSemanticService`.
+3. Read the file: a failure is `source-file-missing` or `source-read-failed`, a
+   syntax error in it is `source-parse-failed`. `generateDocs*` throws for these.
+4. Find the target symbol and collect the files it reaches.
+5. Build the entry and, from the symbols its surviving references point to, the
+   related entries. TypeScript reads what it can from a file with a syntax error,
+   so a reached file with one is reported as `source-parse-failed` too.
+6. Return `DocSchema` plus build metadata for adapters.
 
-Dependency records are not reconstructed by resolving the completed schema a
-second time. Structural facts are recorded when an entry is completed, and
-resolver traces are captured while references are annotated. The build also runs
-inside `TypeResolver.collect()`, which records every source file the resolver
-read or attempted, including transitive heritage parents that contribute no
-output properties, and the diagnostics those reads produced.
+Build diagnostics are scoped to the build: a result carries setup diagnostics
+(`tsconfig-*`) and the diagnostics of the files and imports that build used.
+`DocgenProject.getDiagnostics()` reports the current state, so a repaired file no
+longer reports its old parse failure.
 
-Build diagnostics are scoped to the build: a result carries resolver setup
-diagnostics (`tsconfig-*`, `resolver-setup-failed`), diagnostics of files and
-module resolutions that build touched, and its static-extraction diagnostics.
-`DocgenProject.getDiagnostics()` reports the resolver's current state, so a
-repaired file no longer reports its old parse failure.
+TypeScript decides what is a syntax error. `interface A<> {}`, `enum E { 1 }`, and
+`readonly readonly a` are errors of its checker rather than of its parser, so they
+are documented without a diagnostic.
 
 `packages/docgen/src/project/docgen-project.ts` is the official adapter facade.
-It hides `ProjectTypeIndex`, `ProjectSchemaCache`, `TypeResolver`, diagnostics,
-dependency indexes, and semantic service lifetime behind a stable package-root
-export. Adapters read through `getSchemaBuildResult()` and mutate project state
-atomically through `refreshFile()`.
-Configuration refresh restores and rebuilds previously successful on-demand
-targets outside the configured scan before reporting affected and removed keys.
+It hides `ProjectSchemaCache`, `TypeResolver`, diagnostics, dependency indexes,
+and semantic service lifetime behind a stable package-root export. Adapters read
+through `getSchemaBuildResult()` and mutate project state atomically through
+`refreshFile()`, which returns its kind and `affectedKeys`; a
+key whose schema disappeared is among them, and the adapter reads the current
+result again. Configuration refresh rebuilds and reports every type asked for so
+far. Without a configured `tsconfig`, any `tsconfig.json` counts as configuration:
+a new one can become the nearest of any file.
 
-On the checker path a schema depends on the files its declaration reaches through
+A schema depends on the files its declaration reaches through
 symbols: `semantic-dependencies.ts` follows every identifier, including aliases,
 `export *` chains and what the result does not show, such as the condition of a
 conditional type. A failed import adds the paths where its module could appear.
@@ -124,59 +117,60 @@ are not found this way, so a change to one rebuilds every schema. Rebuilding is
 cheap to over-approximate: `refreshFile()` compares each result with the previous
 one and reports only the keys that changed. A created or deleted file makes the
 language service start over, because it keeps failed module resolutions while no
-file changes version; the shared document registry keeps the parsed files.
+file changes version; the service's document registry keeps the parsed files. So
+does the first event for a script file the service has not read yet: it cannot
+tell such a file from a new one.
+
+## Performance
+
+Every one-off generation (`generateDocs*`, the CLI) builds a TypeScript program of
+its own. The TypeScript library files (`lib.*.d.ts`) never change, so one
+document registry keeps them parsed for the whole process; every other file
+belongs to the service that read it and is released with it.
+
+`pnpm perf:check` budgets follow the scenarios measured on a real project before
+the move to the checker: a one-off generation from source and across files, and,
+on a generated 1,000-file project, the first schema, an edit to schema, and a
+configuration refresh. Plus a warm Vite transform. A budget leaves about three
+times the median of a development machine.
 
 ## Resolver Rules
 
-The resolver stack is deterministic and bounded:
-
-- local declaration lookup;
-- relative/absolute resolution through `ModuleResolver`;
-- extension aliases and directory `index.ts` candidates;
-- tsconfig `baseUrl` and wildcard `paths` through `oxc-resolver`;
-- explicit, aliased, and star type re-exports through common barrels;
-- exported-symbol visibility for imported targets and re-export traversal;
-- cross-file `extends`, with inherited properties deduplicated first-wins and
-  overridden by own properties;
-- interface declaration merging across repeated declarations in one file;
-- bounded generic substitution for local object-property extraction.
+TypeScript resolves everything: `resolveModuleName` with the project's options for
+imports, `tryGetMemberInModuleExports` and alias chains for exports, the checker
+for `extends`, declaration merging, and generics.
 
 Private declarations must not be compiled through imported, object, batch,
 star re-export, or explicit re-export paths.
 Default-only declarations resolve only through `default`; star exports never
 forward `default`.
 
-Core tsconfig validation and the semantic service share TypeScript's JSONC
-parser, including BOM, comments, and trailing commas. Diagnostics from module
-resolution and semantic tsconfig parsing surface through
-the same Vite warning/build-error path.
+TypeScript reads tsconfig files, including BOM, comments, and trailing commas.
+A configured file that does not exist is `tsconfig-not-found`, a wrong shape of
+`compilerOptions`, `baseUrl`, or `paths` is `tsconfig-unsupported`, and what TypeScript
+rejects is `tsconfig-invalid`, except for a project without input files: a target
+outside the project joins the program anyway. Diagnostics surface through the same
+Vite warning/build-error path.
 
-## Semantic Fallback
+## Checker
 
 Semantic modules are the only modules that import TypeScript checker APIs.
-`TypeScriptSemanticService` keeps persistent services keyed by explicit
-tsconfig, nearest tsconfig, or a default project bucket.
-The resolution controller calls the semantic entry builder directly when a
-hybrid static result requires fallback.
-
-Fallback is used for property sets that syntax cannot safely compute:
-
-- complex utility aliases;
-- mapped, conditional, indexed-access, and `keyof` patterns;
-- object-like unions that require branch merging;
-- tuples, arrays, function types, nested object literals;
-- source-aware related types and in-memory `generateDocsFromSource()` paths.
-
-Fallback returns normalized intermediate property/type data. Final
-`DocSchema` generation remains in the shared schema layer. A fallback target
-that is not object-like, such as `ReturnType<typeof f>` resolving to `string`,
+`TypeResolver` keeps one persistent `TypeScriptSemanticService` per tsconfig that
+lists a requested file (the explicit or nearest one, or a project it references),
+plus a default project for files with no tsconfig above them.
+A target that is not object-like, such as `ReturnType<typeof f>` resolving to `string`,
 `keyof Props`, or `Props["size"]`, succeeds with no properties and the checker
 type as `entry.type`.
 
-Preset display aliases (`React.ReactNode` → `ReactNode`) are applied once, in
-the shared reference-annotation pass, so static and semantic entries render the
-same reference. Preset ignore names apply only to unresolved or external
-declarations; user `ignoreTypes` match by name.
+The React preset display rule (`React.ReactNode` → `ReactNode`) is applied once, in
+`buildSemanticReference`. Presets match a declaration by its file
+(`getPresetDeclarationFile`), so they never cover project or unresolved types; user
+`ignoreTypes` match by name, either the declared one or the one an import gives.
+
+`maxDepth` counts nesting the same way in the checker and the authored walk. Past
+it an authored object literal is left to the checker, which keeps named types as
+references and shows anything that would expand as text: a cyclic type would
+expand forever.
 
 ## Output Rules
 
@@ -188,8 +182,8 @@ safely evaluated:
 - use diagnostics instead of silent successful empty property lists;
 - never emit fake normal-output props such as `__unresolved`.
 
-Filtering is policy-driven. Semantic-only union branch properties must not be
-filtered solely because they lack JSDoc.
+Filtering is policy-driven and recursive: properties of union branches follow the
+same rules as any other nested property.
 
 ## Release Rules
 

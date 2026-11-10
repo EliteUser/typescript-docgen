@@ -61,12 +61,6 @@ describe("oxc-ts-docgen CLI", () => {
     { name: "missing file", args: ["missing.ts", "MissingProps"], code: 1, disposals: 1 },
     { name: "help", args: ["--help"], code: 0, disposals: 0 },
     { name: "invalid arguments", args: ["button.ts"], code: 1, disposals: 0 },
-    {
-      name: "excluded file",
-      args: ["button.ts", "ButtonProps", "--exclude", "button.ts"],
-      code: 2,
-      disposals: 0,
-    },
   ])("disposes CLI-owned resolvers for $name", ({ args, code, disposals }) => {
     const root = writeCliProject();
     const dispose = vi.spyOn(TypeResolver.prototype, "dispose");
@@ -85,7 +79,7 @@ describe("oxc-ts-docgen CLI", () => {
       properties: ["label"],
     },
     {
-      args: ["--compact", "--include=src/**/*.ts", "src/button.ts", "ButtonProps"],
+      args: ["--compact", "src/button.ts", "ButtonProps"],
       properties: ["label", "internal"],
     },
   ])("prints the schema for $args", ({ args, properties }) => {
@@ -104,16 +98,6 @@ describe("oxc-ts-docgen CLI", () => {
       code: 2,
       error: "resolver-diagnostics",
       message: "tsconfig-not-found",
-    },
-    {
-      args: ["src/button.ts", "ButtonProps", "--include", "components/**/*.ts"],
-      code: 2,
-      error: "file-excluded",
-    },
-    {
-      args: ["src/button.ts", "ButtonProps", "--exclude", "src/button.ts"],
-      code: 2,
-      error: "file-excluded",
     },
     {
       args: ["button.ts", "ButtonProps", "--config", "invalid-preset.json"],
@@ -135,7 +119,12 @@ describe("oxc-ts-docgen CLI", () => {
       error: "invalid-arguments",
       message: "--unknown",
     },
-    { args: ["button.ts", "ButtonProps", "--include"], code: 1, error: "invalid-arguments" },
+    {
+      args: ["button.ts", "ButtonProps", "--include=src/**/*.ts"],
+      code: 1,
+      error: "invalid-arguments",
+      message: "--include",
+    },
     {
       args: ["button.ts", "ButtonProps", "--max-depth=abc"],
       code: 1,

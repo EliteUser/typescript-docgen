@@ -69,8 +69,8 @@ const checkPackage = (packageDir, manifest) => {
   for (const filePath of new Set([types, rootExport?.import?.types, rootExport?.require?.types])) {
     if (!filePath) continue;
     const source = readFileSync(packagePath(filePath), "utf-8");
-    if (source.includes("ParsedSource") || source.includes('from "oxc-parser"')) {
-      failures.push(`${packageName} declaration ${filePath} exposes internal parser types.`);
+    if (/\bTypeScript\.\w|from "typescript"/.test(source)) {
+      failures.push(`${packageName} declaration ${filePath} exposes internal TypeScript types.`);
     }
   }
 };

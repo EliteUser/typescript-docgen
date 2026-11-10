@@ -135,11 +135,6 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
       return fail(`${label} could not be resolved from ${sourceFile}`);
     }
     deps.push(...new Set([...result.dependencies, sourceFile]));
-    if (result.fallbackReason === "semanticFallbackUnavailable") {
-      return fail(
-        `${label} requires semantic fallback, but semantic fallback was unavailable for ${sourceFile}`,
-      );
-    }
     return { schema: result.schema, sourceFile, typeName };
   };
 
@@ -322,7 +317,6 @@ const findTargetDiagnostics = (
   return diagnostics.filter(
     (diagnostic) =>
       diagnostic.code.startsWith("tsconfig-") ||
-      diagnostic.code === "resolver-setup-failed" ||
       (diagnostic.filePath !== undefined && targetFiles.has(normalizePath(diagnostic.filePath))) ||
       (diagnostic.importer !== undefined && targetFiles.has(normalizePath(diagnostic.importer))),
   );

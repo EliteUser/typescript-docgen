@@ -1,17 +1,15 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import type { DocgenConfig } from "./public/config";
 
-import { generateDocsResultWithResolver } from "./public/api";
+import { generateDocsResult } from "./public/api";
 import { resolveConfig } from "./public/config";
-import { matchesProjectGlobs } from "./resolver/project-file-scanner";
 import { formatDocgenDiagnostic } from "./utils/diagnostics";
 import { errorMessage } from "./utils/errors";
 import { isRecord } from "./utils/is-record";
-import { normalizePath } from "./utils/path-utils";
 
 type CliIO = {
   cwd: string;
@@ -28,8 +26,6 @@ Arguments:
 
 Options:
   --config <file>              Load JSON config file
-  --include <patterns>         Comma-separated file include patterns
-  --exclude <patterns>         Comma-separated file exclude patterns
   --ignore <types>             Comma-separated list of types to ignore
   --max-depth <n>              Maximum resolution depth (default: 3)
   --external-types <policy>    ignore, reference, or resolve
@@ -50,8 +46,6 @@ Examples:
 
 const OPTIONS = {
   config: { type: "string" },
-  include: { type: "string" },
-  exclude: { type: "string" },
   ignore: { type: "string" },
   "max-depth": { type: "string" },
   "external-types": { type: "string" },
@@ -91,18 +85,10 @@ export const runCli = (args: string[], io: CliIO = defaultIO()): number => {
   }
 
   const filePath = resolve(io.cwd, file);
-  const relativeFilePath = normalizePath(relative(io.cwd, filePath));
-  if (!matchesProjectGlobs(relativeFilePath, config)) {
-    return fail(
-      "file-excluded",
-      `${relativeFilePath} is excluded by the active include/exclude patterns.`,
-      2,
-    );
-  }
 
-  let result: ReturnType<typeof generateDocsResultWithResolver>;
+  let result: ReturnType<typeof generateDocsResult>;
   try {
-    result = generateDocsResultWithResolver({ filePath, typeName, config });
+    result = generateDocsResult({ filePath, typeName, config });
   } catch (error) {
     const message = errorMessage(error);
     return fail(message.startsWith("Parse errors") ? "parse-failure" : "docgen-failure", message);
@@ -148,8 +134,6 @@ const parseCliArgs = (args: string[], cwd: string) => {
       .split(",")
       .map((part) => part.trim())
       .filter(Boolean);
-  if (flags.include !== undefined) overrides.include = list(flags.include);
-  if (flags.exclude !== undefined) overrides.exclude = list(flags.exclude);
   if (flags.ignore !== undefined) overrides.ignoreTypes = list(flags.ignore);
   const maxDepth = flags["max-depth"];
   if (maxDepth !== undefined) {

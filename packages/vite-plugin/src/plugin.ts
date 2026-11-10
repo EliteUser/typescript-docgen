@@ -1,4 +1,4 @@
-import type { DocgenConfig, DocgenProjectBuildMode } from "@synthfall/oxc-ts-docgen";
+import type { DocgenConfig } from "@synthfall/oxc-ts-docgen";
 import type { EnvironmentModuleNode, Plugin, ViteDevServer } from "vite";
 
 import { formatDocgenDiagnostic, resolveConfig } from "@synthfall/oxc-ts-docgen";
@@ -19,10 +19,6 @@ import { transformVueSfcGetDocs } from "./transform/vue-sfc-transform";
 import { normalizePath } from "./utils/path-utils";
 
 export type DocgenPluginOptions = Partial<DocgenConfig> & {
-  /**
-   * Startup indexing and eager schema build policy for the Vite registry.
-   */
-  buildMode?: DocgenProjectBuildMode;
   /**
    * Emits schema inline or through Vite virtual modules.
    */
@@ -113,11 +109,7 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
       registry?.dispose();
       lastHotUpdate = undefined;
       registry = createRegistry(options, rootDir);
-      registry.initialize(rootDir);
-      const diagnostics = registry
-        .getDiagnostics()
-        .filter((diagnostic) => diagnostic.code !== "module-resolution-failed")
-        .map(formatDocgenDiagnostic);
+      const diagnostics = registry.getDiagnostics().map(formatDocgenDiagnostic);
       if (diagnostics.length === 0) {
         return;
       }
@@ -221,9 +213,9 @@ const formatMessages = (title: string, messages: string[]): string =>
   );
 
 const createRegistry = (options: DocgenPluginOptions, rootDir: string): TypeRegistry => {
-  const { buildMode = "indexOnly", outputMode: _outputMode, ...config } = options;
+  const { outputMode: _outputMode, ...config } = options;
   if (config.tsconfig && !isAbsolute(config.tsconfig)) {
     config.tsconfig = resolvePath(rootDir, config.tsconfig);
   }
-  return new TypeRegistry(resolveConfig(config), { buildMode });
+  return new TypeRegistry(resolveConfig(config));
 };

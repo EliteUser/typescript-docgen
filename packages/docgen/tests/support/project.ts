@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach } from "vitest";
 
-import type { DocgenConfig, DocgenProjectBuildMode } from "../../src/index";
+import type { DocgenConfig } from "../../src/index";
 
 import { DocgenProject, resolveConfig } from "../../src/index";
 
@@ -39,15 +39,10 @@ export const writeProject = (files: Record<string, string> = {}): string => {
 };
 
 /**
- * Creates and initializes a project disposed after the current test.
+ * Creates a project disposed after the current test.
  */
-export const createProject = (
-  root: string,
-  config: Partial<DocgenConfig> = {},
-  buildMode: DocgenProjectBuildMode = "indexOnly",
-): DocgenProject => {
-  const project = new DocgenProject({ config: resolveConfig(config), buildMode });
+export const createProject = (config: Partial<DocgenConfig> = {}): DocgenProject => {
+  const project = new DocgenProject({ config: resolveConfig(config) });
   projects.push(project);
-  project.initialize(root);
   return project;
 };

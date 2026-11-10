@@ -15,6 +15,7 @@ import {
   createUnionDocType,
   createUnresolvedDocType,
 } from "../model/doc-type-factory";
+import { isExternalPath } from "../utils/path-utils";
 import { buildSemanticFnParam, buildSemanticObjectProperties } from "./semantic-property-builder";
 import { buildSemanticReference } from "./semantic-reference";
 import { isProjectSemanticDeclaration } from "./semantic-source";
@@ -40,7 +41,7 @@ export type SemanticResolverContext = {
    * Declarations of the documented type.
    */
   targetDeclarations: ReadonlySet<TypeScript.Node>;
-  links?: SemanticReferenceLinks;
+  links: SemanticReferenceLinks;
 };
 
 export const isSemanticObjectLikeType = (options: {
@@ -86,6 +87,7 @@ export const buildSemanticDocType = (options: {
     [flags.Boolean, "boolean"],
     [flags.BigInt, "bigint"],
     [flags.ESSymbol, "symbol"],
+    [flags.NonPrimitive, "object"],
     [flags.Any, "any"],
     [flags.Unknown, "unknown"],
     [flags.Never, "never"],
@@ -106,7 +108,7 @@ export const buildSemanticDocType = (options: {
     return createLiteralDocType(String(type.value));
   }
 
-  if (type.flags & context.ts.TypeFlags.BooleanLiteral) {
+  if (type.flags & (flags.BooleanLiteral | flags.BigIntLiteral)) {
     return createLiteralDocType(context.checker.typeToString(type));
   }
 
@@ -115,7 +117,17 @@ export const buildSemanticDocType = (options: {
   }
 
   if (depth > context.config.maxDepth) {
-    return createUnresolvedDocType(context.checker.typeToString(type));
+    // Past the limit a named type stays a reference; anything that would expand, which a cyclic type
+    // would do forever, becomes text.
+    const named =
+      type.aliasSymbol ??
+      (context.checker.isArrayType(type) || context.checker.isTupleType(type)
+        ? undefined
+        : type.symbol);
+    const name = named?.getName();
+    return name && !name.startsWith("__")
+      ? buildNamedDocType({ context, type, depth, symbol: named, name })
+      : createUnresolvedDocType(context.checker.typeToString(type));
   }
 
   if (type.isUnionOrIntersection() && isProjectAlias(context, type)) {
@@ -308,10 +320,15 @@ const unionMemberKey = (
 };
 
 /**
- * A key that sorts declarations by file and then by position.
+ * A key that sorts declarations by file and then by position. Project files come first and packages
+ * go by their path inside `node_modules`, so the order does not depend on where they are
+ * installed.
  */
-export const declarationOrderKey = (declaration: TypeScript.Declaration): string =>
-  `${declaration.getSourceFile().fileName}\0${String(declaration.pos).padStart(10, "0")}`;
+export const declarationOrderKey = (declaration: TypeScript.Declaration): string => {
+  const { fileName } = declaration.getSourceFile();
+  const file = `${isExternalPath(fileName) ? 1 : 0}${fileName.split("/node_modules/").at(-1)}`;
+  return `${file}\0${String(declaration.pos).padStart(10, "0")}`;
+};
 
 const buildNamedDocType = (options: {
   context: SemanticResolverContext;

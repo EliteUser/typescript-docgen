@@ -2,20 +2,6 @@ import type { DocType } from "../schema/doc-schema";
 
 type DocTypeMapper = (type: DocType) => DocType;
 
-/**
- * Reports whether `type` or any nested doc type satisfies `predicate`.
- */
-export const someDocType = (type: DocType, predicate: (type: DocType) => boolean): boolean => {
-  if (predicate(type)) {
-    return true;
-  }
-  let found = false;
-  visitDocTypeChildren(type, (child) => {
-    found ||= someDocType(child, predicate);
-  });
-  return found;
-};
-
 export const mapDocType = (type: DocType, mapper: DocTypeMapper): DocType => {
   return mapper(mapDocTypeChildren(type, (child) => mapDocType(child, mapper)));
 };
@@ -79,7 +65,7 @@ export const visitDocTypeChildren = (type: DocType, visit: (child: DocType) => v
   }
 };
 
-export const mapDocTypeChildren = (type: DocType, map: (child: DocType) => DocType): DocType => {
+const mapDocTypeChildren = (type: DocType, map: (child: DocType) => DocType): DocType => {
   switch (type.kind) {
     case "primitive":
     case "literal":

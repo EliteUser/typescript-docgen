@@ -33,14 +33,12 @@ export type { DocgenPresetName } from "./public/presets";
 /**
  * Plugin-facing API for official bundler adapters.
  *
- * `DocgenProject` is the intended integration point for adapters that need indexing, schema
- * caching, diagnostics, dependencies, and semantic service lifecycle management.
+ * `DocgenProject` is the intended integration point for adapters that need schema caching,
+ * diagnostics, dependencies, and semantic service lifecycle management.
  */
 export type {
-  DocgenProjectBuildMode,
   DocgenProjectBuildResult,
   DocgenProjectDiagnostic,
-  DocgenProjectFallbackReason,
   DocgenProjectOptions,
   DocgenProjectRefreshResult,
   DocgenProjectImportedType,

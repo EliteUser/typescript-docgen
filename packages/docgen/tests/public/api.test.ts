@@ -8,10 +8,7 @@ import {
   generateDocs,
   generateDocsFromSource,
   generateDocsResultFromSource,
-  resolveConfig,
 } from "../../src/index";
-import { generateDocsResultWithResolver } from "../../src/public/api";
-import { TypeResolver } from "../../src/resolver/resolver";
 import { createProject, writeProject } from "../support/project";
 
 describe("documentation generation API", () => {
@@ -157,6 +154,115 @@ describe("documentation generation API", () => {
     });
   });
 
+  it("documents index and call signatures of an entry in authored order", () => {
+    const source = [
+      "export interface WithIndex {",
+      "  [key: string]: number",
+      "  /** Known. */",
+      "  known: number",
+      "}",
+      "export interface Callable {",
+      "  /** Call. */",
+      "  (value: string, extra?: number): number",
+      "  /** Prop. */",
+      "  prop: boolean",
+      "}",
+    ].join("\n");
+    const rows = (typeName: string) =>
+      generateDocsFromSource({ source, typeName, fileName: "signatures.ts" }).entries[0].properties;
+
+    expect(rows("WithIndex")).toMatchObject([
+      { name: "[key: string]", type: { kind: "primitive", name: "number" } },
+      { name: "known", description: "Known." },
+    ]);
+    expect(rows("Callable")).toMatchObject([
+      {
+        name: "__call",
+        description: "Call.",
+        type: {
+          kind: "function",
+          parameters: [
+            { name: "value", optional: false },
+            { name: "extra", optional: true, type: { kind: "primitive", name: "number" } },
+          ],
+        },
+      },
+      { name: "prop", description: "Prop." },
+    ]);
+  });
+
+  it("drops undefined from the type of an optional parameter", () => {
+    const schema = generateDocsFromSource({
+      source: "export type Fn = (a: string, b?: number) => void",
+      typeName: "Fn",
+      fileName: "optional-parameter.ts",
+    });
+
+    expect(schema.entries[0].type).toMatchObject({
+      kind: "function",
+      parameters: [
+        { name: "a", optional: false },
+        { name: "b", optional: true, type: { kind: "primitive", name: "number" } },
+      ],
+    });
+  });
+
+  it("stops expanding objects at maxDepth and keeps references", () => {
+    const schema = generateDocsFromSource({
+      source: [
+        "interface Item { id: string }",
+        "type Loop = () => Loop",
+        "export interface Props {",
+        "  /** Authored. */",
+        "  authored: { a: { b: { c: string } } }",
+        "  /** Grid. */",
+        "  grid: (Item | null)[][]",
+        "  /** Loop. */",
+        "  loop: Loop",
+        "}",
+      ].join("\n"),
+      typeName: "Props",
+      fileName: "depth.ts",
+      config: { maxDepth: 1 },
+    });
+    const [authored, grid] = schema.entries[0].properties;
+
+    expect(grid.type).toMatchObject({
+      kind: "array",
+      elementType: {
+        kind: "array",
+        elementType: {
+          kind: "union",
+          members: [
+            { kind: "reference", name: "Item", target: expect.any(Object) },
+            { kind: "intrinsic", name: "null" },
+          ],
+        },
+      },
+    });
+    expect(schema.related?.find((entry) => entry.name === "Loop")?.type).toMatchObject({
+      kind: "function",
+      returnType: { kind: "function", returnType: { kind: "reference", name: "Loop" } },
+    });
+    expect(authored.type).toEqual({
+      kind: "object",
+      properties: [
+        expect.objectContaining({
+          name: "a",
+          type: {
+            kind: "object",
+            properties: [
+              expect.objectContaining({
+                name: "b",
+                type: { kind: "unresolved", text: "{ c: string; }" },
+              }),
+            ],
+          },
+        }),
+      ],
+    });
+  });
+
   it("applies property filtering recursively while retaining tag-only documentation", () => {
     const schema = generateDocsFromSource({
       source: [
@@ -172,6 +278,14 @@ describe("documentation generation API", () => {
         "    retained: number",
         "    hidden: number",
         "  }",
+        "  /** Union options. */",
+        "  variant:",
+        "    | {",
+        "        /** Retained branch value. */",
+        "        branch: string",
+        "        hiddenBranch: string",
+        "      }",
+        "    | { other: number }",
         "}",
       ].join("\n"),
       typeName: "Props",
@@ -185,6 +299,7 @@ describe("documentation generation API", () => {
       "visible",
       "legacy",
       "nested",
+      "variant",
     ]);
     expect(entry.properties.find((property) => property.name === "legacy")?.tags).toHaveProperty(
       "deprecated",
@@ -193,9 +308,16 @@ describe("documentation generation API", () => {
       kind: "object",
       properties: [expect.objectContaining({ name: "retained" })],
     });
+    expect(entry.properties.find((property) => property.name === "variant")?.type).toEqual({
+      kind: "union",
+      members: [
+        expect.objectContaining({ properties: [expect.objectContaining({ name: "branch" })] }),
+        expect.objectContaining({ properties: [] }),
+      ],
+    });
   });
 
-  it("uses semantic fallback for unsupported object-like aliases", () => {
+  it("documents object-like aliases built from checker-only types", () => {
     const source = [
       "interface NativeProps { href: string; target?: string }",
       "declare function getNativeProps(): NativeProps",
@@ -295,24 +417,26 @@ describe("documentation generation API", () => {
 
   it("returns dependencies and diagnostics without exposing internal build state", () => {
     const result = generateDocsResultFromSource({
-      source: [
-        "declare function createProps(): { label: string }",
-        "export type Props = ReturnType<typeof createProps>",
-      ].join("\n"),
+      source: "export interface Props extends Missing { label: string }",
       typeName: "Props",
-      fileName: "static-diagnostic.ts",
-      config: { analysis: "static" },
+      fileName: "unresolved-parent.ts",
     });
 
     expect(Object.keys(result).sort()).toEqual(["dependencies", "diagnostics", "schema"]);
-    expect(result.dependencies).toContain("static-diagnostic.ts");
+    expect(result.dependencies).toContain("unresolved-parent.ts");
     expect(result.diagnostics).toEqual([
-      expect.objectContaining({
-        code: "static-extraction-incomplete",
-        filePath: "static-diagnostic.ts",
-      }),
+      expect.objectContaining({ code: "type-resolution-failed" }),
     ]);
     expect(JSON.parse(JSON.stringify(result))).toEqual(result);
+  });
+
+  it("throws for a source it cannot parse or read", () => {
+    expect(() =>
+      generateDocsFromSource({ source: "export interface Props {", typeName: "Props" }),
+    ).toThrow("Parse errors in anonymous.ts");
+    expect(() =>
+      generateDocs({ filePath: join(writeProject(), "missing.ts"), typeName: "Props" }),
+    ).toThrow("Could not read source file");
   });
 
   it("returns an empty schema for an unresolved target", () => {
@@ -324,23 +448,6 @@ describe("documentation generation API", () => {
 
     expect(schema).toEqual({ version: 1, entries: [], related: [] });
   });
-
-  it("rejects a resolver configured differently from the generation request", () => {
-    const root = writeProject({ "button.ts": "export interface ButtonProps { label: string }\n" });
-    const filePath = join(root, "button.ts");
-    const resolver = new TypeResolver(resolveConfig({ externalTypes: "reference" }));
-
-    expect(() =>
-      generateDocsResultWithResolver({
-        filePath,
-        typeName: "ButtonProps",
-        config: { externalTypes: "resolve" },
-        resolver,
-      }),
-    ).toThrow("different docgen config");
-
-    resolver.dispose();
-  });
 });
 
 const propertyNames = (source: string, typeName: string): string[] =>
@@ -348,7 +455,7 @@ const propertyNames = (source: string, typeName: string): string[] =>
     (property) => property.name,
   );
 
-describe("static and semantic analysis outcomes", () => {
+describe("analysis outcomes", () => {
   const conditionalSource = [
     "type ElementType = 'a' | 'button'",
     "interface AnchorProps { href: string }",
@@ -362,71 +469,24 @@ describe("static and semantic analysis outcomes", () => {
     "declare function create(): { label: string }\nexport type Target = ReturnType<typeof create>";
 
   it.each([
-    [
-      "an interface",
-      "hybrid",
-      "export interface Target { label: string }",
-      "staticResolved",
-      ["label"],
-    ],
-    ["a primitive union alias", "hybrid", "export type Target = 's' | 'm'", "staticResolved", []],
-    [
-      "an unsupported utility alias",
-      "hybrid",
-      returnTypeSource,
-      "semanticFallbackSucceeded",
-      ["label"],
-    ],
-    [
-      "an unsupported utility alias",
-      "static",
-      returnTypeSource,
-      "staticAnalysis",
-      ["__unresolved"],
-    ],
-    [
-      "a conditional helper",
-      "hybrid",
-      conditionalSource,
-      "semanticFallbackSucceeded",
-      ["label", "href"],
-    ],
-    [
-      "an object-like union alias",
-      "hybrid",
-      unionSource("SingleProps | MultipleProps"),
-      "semanticFallbackSucceeded",
-      ["value"],
-    ],
-    [
-      "a parenthesized object-like union",
-      "hybrid",
-      unionSource("(SingleProps | MultipleProps)"),
-      "semanticFallbackSucceeded",
-      ["value"],
-    ],
+    ["an interface", "export interface Target { label: string }", ["label"]],
+    ["a primitive union alias", "export type Target = 's' | 'm'", []],
+    ["a utility alias", returnTypeSource, ["label"]],
+    ["a conditional helper", conditionalSource, ["label", "href"]],
+    ["an object-like union alias", unionSource("SingleProps | MultipleProps"), ["value"]],
+    ["a parenthesized object-like union", unionSource("(SingleProps | MultipleProps)"), ["value"]],
     [
       "an empty object utility alias",
-      "hybrid",
       "declare function create(): {}\nexport type Target = ReturnType<typeof create>",
-      "semanticFallbackSucceeded",
       [],
     ],
-    [
-      "an unsupported utility in static mode",
-      "static",
-      "interface BaseProps { label: string }\nexport type Target = InstanceType<BaseProps>",
-      "staticAnalysis",
-      ["__unresolved"],
-    ],
-  ] as const)("documents %s in %s mode", (_name, analysis, source, fallbackReason, names) => {
+  ] as const)("documents %s", (_name, source, names) => {
     const root = writeProject({ "types.ts": source });
-    const result = createProject(root, { analysis }).getSchemaBuildResult({
+    const result = createProject().getSchemaBuildResult({
       sourceFile: join(root, "types.ts"),
       typeName: "Target",
     });
 
-    expect(result?.fallbackReason).toBe(fallbackReason);
     expect(result?.schema?.entries[0].properties.map((property) => property.name)).toEqual(names);
   });
 
@@ -452,19 +512,18 @@ describe("static and semantic analysis outcomes", () => {
         ],
       },
     ],
-  ])("resolves a non-object semantic alias: %s", (_name, source, expectedType) => {
+  ])("resolves a non-object alias: %s", (_name, source, expectedType) => {
     const root = writeProject({ "types.ts": source });
-    const result = createProject(root).getSchemaBuildResult({
+    const result = createProject().getSchemaBuildResult({
       sourceFile: join(root, "types.ts"),
       typeName: "Target",
     });
 
-    expect(result?.fallbackReason).toBe("semanticFallbackSucceeded");
     expect(result?.schema?.entries[0].type).toEqual(expectedType);
     expect(result?.schema?.entries[0].properties).toEqual([]);
   });
 
-  it("normalizes preset display names the same way for static and semantic entries", () => {
+  it("normalizes preset display names the same way for written and computed types", () => {
     const source = [
       "export interface StaticProps { node: React.ReactNode }",
       "declare function createProps(): { node: React.ReactNode }",
@@ -480,7 +539,7 @@ describe("static and semantic analysis outcomes", () => {
   });
 });
 
-describe("static type conversion", () => {
+describe("type conversion", () => {
   const propertyType = (members: string, prelude = "") =>
     generateDocsFromSource({
       source: `${prelude}\nexport interface Props { ${members} }`,
@@ -504,7 +563,19 @@ describe("static type conversion", () => {
           },
         },
       ],
-      returnType: { kind: "primitive", name: "string" },
+      returnType: {
+        kind: "reference",
+        name: "NonNullable",
+        typeArguments: [
+          {
+            kind: "union",
+            members: [
+              { kind: "primitive", name: "string" },
+              { kind: "intrinsic", name: "null" },
+            ],
+          },
+        ],
+      },
     });
     expect(
       propertyType(
@@ -536,7 +607,7 @@ describe("static type conversion", () => {
             },
           },
         },
-        { name: "<param>", optional: false, rest: false },
+        { name: "{ value }", optional: false, rest: false },
         { name: "optional", optional: true, rest: false },
         { name: "items", rest: true, type: { kind: "array", elementType: { kind: "object" } } },
       ],

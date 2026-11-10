@@ -5,10 +5,11 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 
 import type { DocgenConfig } from "../public/config";
-import type { ResolverDiagnostic } from "../resolver/module-resolver";
+import type { ResolverDiagnostic } from "../utils/diagnostics";
 
+import { errorMessage } from "../utils/errors";
 import { isExternalPath, normalizePath } from "../utils/path-utils";
-import { findNearestTsconfig } from "../utils/tsconfig";
+import { findNearestTsconfig, findUnsupportedTsconfigShape, isFile } from "../utils/tsconfig";
 import { declaresAmbientTypes } from "./semantic-dependencies";
 const require = createRequire(import.meta.url);
 let cachedTypeScript: typeof TypeScript | undefined;
@@ -34,10 +35,14 @@ export type SemanticProjectCache = {
   projects: Map<string, ProjectConfig>;
   selections: Map<string, SemanticProjectSelection>;
 };
-type ScriptState = {
-  version: number;
+type ScriptContent = {
   snapshot: TypeScript.IScriptSnapshot | undefined;
+  /**
+   * Why there is no snapshot.
+   */
+  readFailure?: ResolverDiagnostic;
 };
+type ScriptState = ScriptContent & { version: number };
 /**
  * What TypeScript reads as source; a dev server reports changes to every other file as well.
  */
@@ -145,14 +150,12 @@ const findOwningTsconfig = (
   return { owner: second.owner ?? start, searched: second.searched };
 };
 export class TypeScriptSemanticService {
-  private readonly config: DocgenConfig;
   private readonly currentDirectory: string;
   private readonly rootFiles = new Set<string>();
   private readonly scripts = new Map<string, ScriptState>();
   private readonly ts: typeof TypeScript;
   private readonly compilerOptions: TypeScript.CompilerOptions;
   private readonly tsconfigFile: string | undefined;
-  private readonly configFiles: string[];
   private readonly diagnostics: ResolverDiagnostic[];
   private readonly documentRegistry: TypeScript.DocumentRegistry;
   private languageService: TypeScript.LanguageService | undefined;
@@ -162,37 +165,27 @@ export class TypeScriptSemanticService {
    */
   private filesChanged = false;
   private readonly syntaxDiagnostics = new Map<string, ResolverDiagnostic>();
-  constructor(options: {
-    config: DocgenConfig;
-    rootFiles?: string[];
-    currentDirectory?: string;
-    project?: ProjectConfig;
-  }) {
-    this.config = options.config;
+  constructor(options: { currentDirectory: string; project: ProjectConfig }) {
+    const { project } = options;
     this.ts = loadTypeScript();
-    this.currentDirectory = normalizePath(resolve(options.currentDirectory ?? process.cwd()));
-    this.documentRegistry = this.ts.createDocumentRegistry(false, this.currentDirectory);
-    const project =
-      options.project ??
-      readProjectConfig(
-        this.ts,
-        this.config.tsconfig
-          ? normalizePath(resolve(this.config.tsconfig))
-          : findNearestTsconfig(this.currentDirectory),
-      );
+    this.currentDirectory = normalizePath(resolve(options.currentDirectory));
+    this.documentRegistry = createDocumentRegistry(this.ts, this.currentDirectory);
     this.compilerOptions = project.options;
     this.tsconfigFile = project.tsconfigFile;
-    this.configFiles = project.configFiles;
     this.diagnostics = project.diagnostics;
     for (const filePath of project.fileNames) this.rootFiles.add(normalizePath(filePath));
-    for (const filePath of options.rootFiles ?? []) this.ensureFile(filePath);
   }
-  ensureFile(filePath: string): void {
+  /**
+   * Makes a readable file part of the program; otherwise returns why it cannot be.
+   */
+  ensureFile(filePath: string): ResolverDiagnostic | undefined {
     const normalized = normalizePath(resolve(filePath));
-    this.rootFiles.add(normalized);
-    if (!this.scripts.has(normalized)) {
-      this.scripts.set(normalized, { version: 0, snapshot: readSnapshot(normalized) });
+    const script = this.scripts.get(normalized) ?? { version: 0, ...readScript(normalized) };
+    this.scripts.set(normalized, script);
+    if (script.snapshot) {
+      this.rootFiles.add(normalized);
     }
+    return script.readFailure;
   }
   updateFile(filePath: string, source: string): void {
     const normalized = normalizePath(resolve(filePath));
@@ -214,13 +207,14 @@ export class TypeScriptSemanticService {
     if (!previous && !isScript) {
       return false;
     }
-    const snapshot = readSnapshot(normalized);
+    const content = readScript(normalized);
+    const { snapshot } = content;
     this.syntaxDiagnostics.delete(normalized);
     if (Boolean(previous?.snapshot) !== Boolean(snapshot)) {
       this.filesChanged = true;
       this.updateRootFile(normalized, snapshot !== undefined);
     }
-    this.scripts.set(normalized, { version: (previous?.version ?? 0) + 1, snapshot });
+    this.scripts.set(normalized, { version: (previous?.version ?? 0) + 1, ...content });
     return (
       isScript &&
       (previous !== undefined || this.rootFiles.has(normalized)) &&
@@ -283,9 +277,6 @@ export class TypeScriptSemanticService {
   }
   getProgram(): TypeScript.Program | undefined {
     return this.getLanguageService().getProgram();
-  }
-  getConfigFiles(): string[] {
-    return [...this.configFiles];
   }
   getTypeScript(): typeof TypeScript {
     return this.ts;
@@ -357,11 +348,11 @@ export class TypeScriptSemanticService {
     if (existing) {
       return existing;
     }
-    const snapshot = readSnapshot(normalized);
-    if (!snapshot) {
+    const content = readScript(normalized);
+    if (!content.snapshot) {
       return undefined;
     }
-    const script = { version: 0, snapshot };
+    const script = { version: 0, ...content };
     this.scripts.set(normalized, script);
     return script;
   }
@@ -394,25 +385,32 @@ const readProjectConfig = (
       diagnostics: [],
     };
   }
+  const unreadable = (diagnostic: ResolverDiagnostic): ProjectConfig => ({
+    tsconfigFile,
+    readAt,
+    options: defaultCompilerOptions(ts),
+    fileNames: [],
+    references: [],
+    configFiles: [tsconfigFile],
+    diagnostics: [diagnostic],
+  });
+  if (!isFile(tsconfigFile)) {
+    return unreadable({
+      code: "tsconfig-not-found",
+      filePath: tsconfigFile,
+      message: `Configured tsconfig file does not exist: ${tsconfigFile}.`,
+    });
+  }
   const read = parseTypeScriptConfigJson(tsconfigFile);
   if (read.error) {
-    return {
-      tsconfigFile,
-      readAt,
-      options: defaultCompilerOptions(ts),
-      fileNames: [],
-      references: [],
-      configFiles: [tsconfigFile],
-      diagnostics: [
-        {
-          code: "tsconfig-invalid",
-          filePath: tsconfigFile,
-          message: `TypeScript semantic service could not read tsconfig file: ${tsconfigFile}.`,
-          cause: read.error,
-        },
-      ],
-    };
+    return unreadable({
+      code: "tsconfig-invalid",
+      filePath: tsconfigFile,
+      message: `Invalid tsconfig JSON in ${tsconfigFile}.`,
+      cause: read.error,
+    });
   }
+  const unsupported = findUnsupportedTsconfigShape(read.config);
   const configFiles = new Set([tsconfigFile]);
   const parseHost: TypeScript.ParseConfigHost = {
     useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
@@ -439,14 +437,32 @@ const readProjectConfig = (
       normalizePath(ts.resolveProjectReferencePath(reference)),
     ),
     configFiles: [...configFiles],
-    diagnostics: parsed.errors.map((diagnostic) => ({
-      code: "tsconfig-invalid",
-      filePath: tsconfigFile,
-      message: `TypeScript semantic service found an invalid tsconfig setting in ${tsconfigFile}.`,
-      cause: formatTsDiagnostic({ ts, diagnostic }),
-    })),
+    diagnostics: [
+      ...(unsupported
+        ? [
+            {
+              code: "tsconfig-unsupported" as const,
+              filePath: tsconfigFile,
+              message: `Unsupported tsconfig shape in ${tsconfigFile}: ${unsupported}.`,
+            },
+          ]
+        : []),
+      ...parsed.errors
+        .filter((diagnostic) => diagnostic.code !== NO_INPUTS_ERROR)
+        .map((diagnostic) => ({
+          code: "tsconfig-invalid" as const,
+          filePath: tsconfigFile,
+          message: `TypeScript semantic service found an invalid tsconfig setting in ${tsconfigFile}.`,
+          cause: formatTsDiagnostic({ ts, diagnostic }),
+        })),
+    ],
   };
 };
+/**
+ * "No inputs were found": a target outside the project still joins the program, so this is no
+ * reason to fail.
+ */
+const NO_INPUTS_ERROR = 18003;
 const defaultCompilerOptions = (ts: typeof TypeScript): TypeScript.CompilerOptions => {
   return {
     target: ts.ScriptTarget.ES2023,
@@ -458,21 +474,70 @@ const defaultCompilerOptions = (ts: typeof TypeScript): TypeScript.CompilerOptio
     allowJs: false,
   };
 };
-const readSnapshot = (filePath: string): TypeScript.IScriptSnapshot | undefined => {
+const readScript = (filePath: string): ScriptContent => {
   try {
-    return loadTypeScript().ScriptSnapshot.fromString(readFileSync(filePath, "utf-8"));
-  } catch {
-    return undefined;
+    return {
+      snapshot: loadTypeScript().ScriptSnapshot.fromString(readFileSync(filePath, "utf-8")),
+    };
+  } catch (error) {
+    return {
+      snapshot: undefined,
+      readFailure: {
+        code: isMissingFileError(error) ? "source-file-missing" : "source-read-failed",
+        message: `Could not read source file "${filePath}".`,
+        filePath,
+        cause: errorMessage(error),
+      },
+    };
   }
 };
-export const parseTypeScriptConfigJson = (
-  filePath: string,
-): { config?: unknown; error?: string } => {
+const isMissingFileError = (error: unknown): boolean =>
+  error instanceof Error && "code" in error && error.code === "ENOENT";
+const parseTypeScriptConfigJson = (filePath: string): { config?: unknown; error?: string } => {
   const ts = loadTypeScript();
   const read = ts.readConfigFile(filePath, ts.sys.readFile);
   return read.error
     ? { error: formatTsDiagnostic({ ts, diagnostic: read.error }) }
     : { config: read.config };
+};
+let libraryRegistry: TypeScript.DocumentRegistry | undefined;
+/**
+ * The TypeScript library files never change, and parsing them is most of what a one-off generation
+ * costs, so one registry keeps them for the whole process. Every other file belongs to the
+ * service.
+ */
+const createDocumentRegistry = (
+  ts: typeof TypeScript,
+  currentDirectory: string,
+): TypeScript.DocumentRegistry => {
+  const own = ts.createDocumentRegistry(false, currentDirectory);
+  const library = (libraryRegistry ??= ts.createDocumentRegistry(false));
+  // Registry paths are lower-cased on case-insensitive file systems.
+  const libraryDirectory = `${normalizePath(dirname(ts.getDefaultLibFilePath({}))).toLowerCase()}/`;
+  const isLibrary = (path: string) =>
+    normalizePath(path).toLowerCase().startsWith(libraryDirectory);
+  return {
+    ...own,
+    acquireDocumentWithKey: (fileName, ...rest) =>
+      (isLibrary(fileName) ? library : own).acquireDocumentWithKey(fileName, ...rest),
+    updateDocumentWithKey: (fileName, ...rest) =>
+      (isLibrary(fileName) ? library : own).updateDocumentWithKey(fileName, ...rest),
+    releaseDocumentWithKey: (
+      path: TypeScript.Path,
+      key: TypeScript.DocumentRegistryBucketKey,
+      scriptKind?: TypeScript.ScriptKind,
+      impliedNodeFormat?: TypeScript.ResolutionMode,
+    ) => {
+      if (!isLibrary(path)) {
+        own.releaseDocumentWithKey(
+          path,
+          key,
+          scriptKind as TypeScript.ScriptKind,
+          impliedNodeFormat,
+        );
+      }
+    },
+  };
 };
 const loadTypeScript = (): typeof TypeScript => {
   cachedTypeScript ??= require("typescript") as typeof TypeScript;

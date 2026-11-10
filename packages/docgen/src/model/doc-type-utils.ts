@@ -10,9 +10,6 @@ export const unionOrFallback = (members: DocType[], fallback: DocType): DocType 
   }
   return members.length === 1 ? members[0] : { kind: "union", members };
 };
-export const unionOrNever = (members: DocType[]): DocType => {
-  return unionOrFallback(members, { kind: "intrinsic", name: "never" });
-};
 export const normalizeBooleanLiteralUnion = (type: DocType): DocType => {
   const members = flattenUnion(type);
   if (members.length !== 2) {
@@ -44,9 +41,6 @@ export const removeIntrinsicUnionMembers = (options: {
   }
   return unionOrFallback(members, emptyFallback);
 };
-export const docTypesEqual = (left: DocType, right: DocType): boolean => {
-  return JSON.stringify(left) === JSON.stringify(right);
-};
 const mergeUnionDocProperty = (left: DocProperty, right: DocProperty): DocProperty => ({
   ...left,
   type: createUnionDocType([left.type, right.type]),
@@ -58,7 +52,6 @@ const mergeUnionDocProperty = (left: DocProperty, right: DocProperty): DocProper
 });
 /**
  * Merges properties of object union members by name; repeated names become union-typed properties.
- * Static and semantic builders share this rule.
  */
 export const mergeUnionProperties = (
   target: DocProperty[],

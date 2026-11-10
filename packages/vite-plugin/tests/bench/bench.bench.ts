@@ -7,8 +7,7 @@ import { transformGetDocs } from "../../src/transform/transform";
 import { createTransformProjectFixture } from "../support/transform-project-fixture";
 
 const fixture = createTransformProjectFixture();
-const registry = new TypeRegistry(resolveConfig(), { buildMode: "indexOnly" });
-registry.initialize(fixture.root);
+const registry = new TypeRegistry(resolveConfig());
 registry.getSchema("TargetProps", fixture.targetFile);
 
 afterAll(() => {

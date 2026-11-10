@@ -38,7 +38,9 @@ const schema = generateDocs({
 });
 ```
 
-`generateDocs()` returns a `DocSchema` for one requested type. The package also
+`generateDocs()` returns a `DocSchema` for one requested type and builds a
+TypeScript program for it; only the TypeScript library files stay parsed between
+calls. The package also
 exports schema/config types, `generateDocsFromSource()`,
 `generateDocsResultFromSource()` for a JSON-safe result containing the schema,
 diagnostics, and dependencies, and `DocgenProject` for official adapter
@@ -46,14 +48,12 @@ integrations. Adapters use `getSchemaBuildResult()` to read cached results and
 `refreshFile()` to atomically refresh source or TypeScript configuration files.
 Its `affectedKeys` lists the schemas whose result changed, so an edit that changes
 no schema reports none.
-Previously built types requested outside configured scanning, including explicit
-`.d.ts` targets, are rebuilt when tracked tsconfig files change.
+Every type requested so far, including explicit `.d.ts` targets, is rebuilt when
+tracked tsconfig files change.
 Adapters can query `resolveImportedType()`. It returns the declaration and the
 files traversed, or a failure status with the files whose creation or change can
 make the type resolvable.
-Hybrid analysis evaluates direct indexed-access and conditional aliases when
-their properties require TypeScript semantics. Default-only declarations are
-available through `default`, but not through a named import or `export *`.
+Default-only declarations are available through `default`, but not through a named import or `export *`.
 
 ## Vite Runtime Stub
 
@@ -61,6 +61,7 @@ Application code imports `getDocs()` from this package:
 
 ```typescript
 import { getDocs } from "@synthfall/oxc-ts-docgen";
+
 import type { ButtonProps } from "./Button";
 
 const docs = getDocs<ButtonProps>();
@@ -78,21 +79,15 @@ npx oxc-ts-docgen src/Button.ts ButtonProps --config docgen.config.json
 ```
 
 The CLI prints `DocSchema` JSON and supports serializable config options such as
-`include`, `exclude`, `ignoreTypes`, `maxDepth`, `externalTypes`, and
+`ignoreTypes`, `maxDepth`, `externalTypes`, and
 `tsconfig`.
 
 Options may appear before or after the two positional arguments and accept
 either `--name value` or `--name=value`. Run `oxc-ts-docgen --help` for the full
 list. Unknown options, missing values, and invalid `--max-depth` or
 `--external-types` values fail with `[invalid-arguments]`; unreadable or invalid
-config files fail with `[invalid-configuration]`. Both exit with code 1; excluded
-files, unresolved types, and `--fail-on-diagnostics` failures exit with code 2.
-
-`include` and `exclude` are positive standard glob patterns supporting braces,
-character classes, extglobs, `?`, `*`, and `**`; use `exclude` instead of a
-leading negation. Scans include hidden sources, skip `.git`, `node_modules`,
-`.d.ts` files, and directory symlinks, and fail explicitly when the project root
-cannot be read. An empty `include` list includes every `.ts` and `.tsx` source.
+config files fail with `[invalid-configuration]`. Both exit with code 1; unresolved
+types, and `--fail-on-diagnostics` failures exit with code 2.
 
 ## Requirements
 
@@ -100,6 +95,5 @@ Published packages support Node.js >=22.13.0 and ESM-first projects. CommonJS
 entry points are also emitted for tooling that still requires them.
 
 See the [repository README](https://github.com/EliteUser/oxc-ts-docgen#readme)
-for the full schema, configuration, hybrid fallback troubleshooting, and
-resolution behavior reference. Report problems in the
+for the full schema, configuration, and resolution behavior reference. Report problems in the
 [issue tracker](https://github.com/EliteUser/oxc-ts-docgen/issues).

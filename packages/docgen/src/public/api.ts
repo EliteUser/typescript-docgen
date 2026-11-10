@@ -1,15 +1,13 @@
-import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import type { DocgenProjectDiagnostic } from "../project/docgen-project";
 import type { DocSchema } from "../schema/doc-schema";
-import type { DocSchemaBuildResult } from "../schema/schema-build";
 import type { DocgenConfig } from "./config";
 
-import { parseSource } from "../resolver/parser";
 import { TypeResolver } from "../resolver/resolver";
 import { buildDocSchema } from "../schema/schema-build";
-import { createConfigHash, resolveConfig } from "./config";
+import { normalizePath } from "../utils/path-utils";
+import { resolveConfig } from "./config";
 
 export type GetDocsTarget = {
   /**
@@ -92,7 +90,7 @@ type GenerateDocsOptions = {
 };
 
 export const generateDocs = (options: GenerateDocsOptions): DocSchema => {
-  return generateDocsResultWithResolver(options).schema;
+  return generateDocsResult({ ...options, filePath: resolve(options.filePath) }).schema;
 };
 export type DocGenerationResult = {
   /**
@@ -112,74 +110,48 @@ export type DocGenerationResult = {
 
 export const generateDocsResultFromSource = (
   options: GenerateDocsFromSourceOptions,
-): DocGenerationResult => {
-  const config = resolveConfig(options.config);
-  const fileName = options.fileName ?? "anonymous.ts";
-  const parsed = parseSource(options.source, fileName);
-  const resolver = new TypeResolver(config);
-  try {
-    return toDocGenerationResult(
-      buildDocSchema({
-        parsed,
-        typeName: options.typeName,
-        filePath: fileName,
-        config,
-        resolver,
-        sourceText: options.source,
-      }),
-    );
-  } finally {
-    resolver.dispose();
-  }
-};
+): DocGenerationResult =>
+  generateDocsResult({
+    filePath: options.fileName ?? "anonymous.ts",
+    typeName: options.typeName,
+    config: options.config,
+    sourceText: options.source,
+  });
 
-export const generateDocsResultWithResolver = (options: {
+/**
+ * One generation in a TypeScript project of its own. A single generation has nothing to recover: a
+ * source it cannot use is an error, not an outcome.
+ */
+export const generateDocsResult = (options: {
   filePath: string;
   typeName: string;
   config?: Partial<DocgenConfig>;
-  resolver?: TypeResolver;
+  sourceText?: string;
 }): DocGenerationResult => {
-  const config =
-    options.config === undefined && options.resolver
-      ? options.resolver.config
-      : resolveConfig(options.config);
-  const filePath = resolve(options.filePath);
-  const ownsResolver = !options.resolver;
-  const resolver = options.resolver ?? new TypeResolver(config);
+  const { filePath, typeName, sourceText } = options;
+  const config = resolveConfig(options.config);
+  const resolver = new TypeResolver(config);
   try {
-    assertResolverConfig({ resolver, config });
-
-    const parsed =
-      resolver.parseFileCached(filePath) ?? parseSource(readFileSync(filePath, "utf-8"), filePath);
-    return toDocGenerationResult(
-      buildDocSchema({
-        parsed,
-        typeName: options.typeName,
-        filePath,
-        config,
-        resolver,
-      }),
+    const { schema, dependencies, diagnostics } = buildDocSchema({
+      filePath,
+      typeName,
+      config,
+      resolver,
+      sourceText,
+    });
+    const failure = diagnostics.find(
+      ({ code, filePath: failedFile }) =>
+        code.startsWith("source-") && failedFile === normalizePath(filePath),
     );
-  } finally {
-    if (ownsResolver) {
-      resolver.dispose();
+    if (failure) {
+      throw new Error(
+        failure.code === "source-parse-failed"
+          ? `Parse errors in ${filePath}:\n${failure.cause}`
+          : `${failure.message} ${failure.cause}`,
+      );
     }
+    return { schema, dependencies, diagnostics };
+  } finally {
+    resolver.dispose();
   }
-};
-
-const toDocGenerationResult = (result: DocSchemaBuildResult): DocGenerationResult => ({
-  schema: result.schema,
-  dependencies: result.dependencies,
-  diagnostics: result.diagnostics,
-});
-const assertResolverConfig = (options: { resolver: TypeResolver; config: DocgenConfig }): void => {
-  const { resolver, config } = options;
-  if (createConfigHash(resolver.config) === createConfigHash(config)) {
-    return;
-  }
-
-  throw new Error(
-    "generateDocsResultWithResolver received a TypeResolver created with a different docgen config. " +
-      "Create a new resolver for this config or omit the config option when reusing a resolver.",
-  );
 };

@@ -91,7 +91,7 @@ describe("generateDocs resolution", () => {
         "import type { BaseProps } from './base'\nexport interface PublicProps extends BaseProps { label: string }\n",
     });
     const publicFile = join(root, "src", "public.ts");
-    const project = createProject(root);
+    const project = createProject();
     const request = { sourceFile: publicFile, typeName: "PublicProps" };
 
     expect(project.getSchemaBuildResult(request)?.diagnostics).toEqual([
@@ -405,10 +405,11 @@ describe("generateDocs resolution", () => {
       { name: "MissingProps", reason: "unresolved", source: { line: 1, column: 37 } },
     ],
     [
-      "ignored qualified",
+      // Presets match by where a type is declared, so a missing React type is just missing.
+      "unresolved qualified",
       "link.tsx",
       "export interface ButtonProps extends React.HTMLAttributes<HTMLAnchorElement> {\n  label: string\n}",
-      { name: "React.HTMLAttributes", reason: "ignored", source: { line: 1, column: 37 } },
+      { name: "React.HTMLAttributes", reason: "unresolved", source: { line: 1, column: 37 } },
     ],
   ])(
     "preserves %s heritage references without expanding them",

@@ -20,13 +20,13 @@ Install both packages directly. Your application source imports `getDocs()` from
 
 ```typescript
 // vite.config.ts
-import { defineConfig } from "vite";
+
 import { docgenPlugin } from "@synthfall/oxc-ts-docgen-vite";
+import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [
     docgenPlugin({
-      buildMode: "indexOnly",
       externalTypes: "reference",
       tsconfig: "./tsconfig.json",
     }),
@@ -38,6 +38,7 @@ Then call `getDocs()` in application code:
 
 ```typescript
 import { getDocs } from "@synthfall/oxc-ts-docgen";
+
 import type { ButtonProps } from "./Button";
 
 const docs = getDocs<ButtonProps>();
@@ -49,6 +50,7 @@ Vue SFC consumers are supported in inline `<script>` and
 ```vue
 <script setup lang="ts">
 import { getDocs } from "@synthfall/oxc-ts-docgen";
+
 import type { ButtonProps } from "./button";
 
 const docs = getDocs<ButtonProps>();
@@ -62,7 +64,7 @@ schemas preserve documentation containing text such as `</script>`.
 The plugin resolves the requested type, generates a `DocSchema`, and compiles
 the call away. Imported generic targets and object/batch targets must resolve
 to exported TypeScript module symbols; private declarations are not compiled
-through fallback lookup. In dev mode unresolved calls are preserved with watch
+through a lookup by name. In dev mode unresolved calls are preserved with watch
 dependencies when possible so HMR can recover when types appear later. In build
 mode unresolved calls fail with diagnostics.
 
@@ -73,7 +75,7 @@ a missing relative file or directory index is created.
 
 Keep documented targets in `.ts` / `.tsx` modules, or use object and batch
 targets that point at exported TypeScript symbols. Same-file type declarations
-inside `.vue` files are not indexed by the core project cache yet.
+inside `.vue` files are not supported as targets yet.
 
 ## Supported Call Forms
 
@@ -103,21 +105,18 @@ call `getDocs<Name>()`.
 
 ```typescript
 docgenPlugin({
-  analysis: "hybrid",
   presets: ["typescript", "react", "dom"],
   externalTypes: "reference",
-  buildMode: "indexOnly",
   outputMode: "inline",
 });
 ```
 
 Vue projects usually do not need a Vue-specific preset when documenting explicit
-project-owned prop types: preset names only apply to unresolved or installed types,
-so project types named like React or DOM types are still documented. Set
-`presets: ["typescript", "dom"]` to opt out of the default React preset entirely.
+project-owned prop types: presets only cover types declared in the TypeScript
+library files and the React packages, so project types named like React or DOM
+types are still documented. Set `presets: ["typescript", "dom"]` to opt out of
+the default React preset entirely.
 
-- `buildMode` controls startup indexing and eager schema generation:
-  `indexOnly`, `eagerPublic`, or `eagerAll`.
 - `outputMode` controls whether schemas are emitted inline or through virtual
   modules: `inline` or `virtual`.
 
@@ -126,17 +125,11 @@ for the full configuration and schema reference.
 
 ## Troubleshooting
 
-Warnings about unresolved targets usually mean the type is not exported, the
-target module cannot be resolved from the consumer file, or the configured
-`tsconfig`/scan options do not include the file. Dev mode keeps the original
-`getDocs()` call in place for recoverable cases and watches the target module
-or traversed re-export files. Build mode fails so incomplete schemas are not
+Warnings about unresolved targets usually mean the type is not exported or the
+target module cannot be resolved from the consumer file. Dev mode keeps the
+original `getDocs()` call in place for recoverable cases and watches the target
+module or traversed re-export files. Build mode fails so incomplete schemas are not
 shipped.
-
-Warnings mentioning `semanticFallbackUnavailable` mean hybrid analysis reached
-an object-like semantic boundary but TypeScript fallback could not produce a
-safe property set. Check that the target type is exported, the source file is
-included, and the configured `tsconfig` is valid.
 
 ## Requirements
 

@@ -1,7 +1,8 @@
 import type * as TypeScript from "typescript";
 
+import { resolve as resolvePath } from "node:path";
+
 import type { DocgenConfig } from "../public/config";
-import type { ResolverDiagnostic } from "../resolver/module-resolver";
 import type { TypeResolver } from "../resolver/resolver";
 import type {
   DocEntry,
@@ -12,8 +13,8 @@ import type {
   DocTypeParam,
   DocTypeReferenceTarget,
 } from "../schema/doc-schema";
+import type { ResolverDiagnostic } from "../utils/diagnostics";
 import type { SemanticResolverContext } from "./semantic-doc-type-builder";
-import type { SemanticPropertyCandidate } from "./semantic-property-builder";
 import type { SemanticReferenceLinks, SemanticTargetDeclaration } from "./semantic-reference";
 import type { TypeScriptSemanticService } from "./semantic-service";
 
@@ -43,11 +44,12 @@ import {
   semanticTargetKey,
 } from "./semantic-reference";
 import {
+  getPresetDeclarationFile,
   getSemanticJSDoc,
   isProjectSemanticDeclaration,
   semanticSourceLocation,
 } from "./semantic-source";
-import { buildTypeNodeAnnotation } from "./semantic-type-annotation";
+import { buildSignatureRows, buildTypeNodeAnnotation } from "./semantic-type-annotation";
 
 type TargetDeclaration = SemanticTargetDeclaration;
 
@@ -79,78 +81,112 @@ type SemanticRoot = {
   target: SemanticTarget;
 };
 
-/**
- * Builds a complete entry from the checker alone.
- */
-export const buildSemanticDocEntry = (request: SemanticEntryRequest): SemanticEntryResult => {
-  const root = findSemanticRoot(request);
-  if (!root) {
-    return { entry: undefined, diagnostics: [] };
-  }
-  traceReachableFiles(request.resolver, root);
-  return buildTargetEntry({ root, config: request.config, typeName: request.typeName });
+type SemanticSchemaResult = {
+  schema: DocSchema;
+  diagnostics: ResolverDiagnostic[];
+  /**
+   * Files reached from the target, including missing ones its imports looked for.
+   */
+  files: string[];
 };
+
+const emptySchemaResult = (diagnostics: ResolverDiagnostic[] = []): SemanticSchemaResult => ({
+  schema: { version: 1, entries: [], related: [] },
+  diagnostics,
+  files: [],
+});
 
 /**
  * Builds a schema from one program: related types come from the symbols the surviving references
  * point to, so they need no lookup by name.
  */
-export const buildSemanticDocSchema = (
-  request: SemanticEntryRequest,
-): { schema: DocSchema; diagnostics: ResolverDiagnostic[] } => {
-  const { config, typeName } = request;
-  const root = findSemanticRoot(request);
-  if (!root) {
-    return { schema: { version: 1, entries: [], related: [] }, diagnostics: [] };
+export const buildSemanticDocSchema = (request: SemanticEntryRequest): SemanticSchemaResult => {
+  const { config, resolver, filePath, typeName, sourceText } = request;
+  const service = resolver.getProjectSemanticService(filePath);
+  if (sourceText !== undefined) {
+    service.updateFile(filePath, sourceText);
   }
-  traceReachableFiles(request.resolver, root);
-  const rootSyntaxError = root.service.checkSyntax(root.program, root.sourceFile, root.rootFile);
+  const readFailure = service.ensureFile(filePath);
+  if (readFailure) {
+    return emptySchemaResult([readFailure]);
+  }
+  const program = service.getProgram();
+  const sourceFile = program?.getSourceFile(normalizePath(resolvePath(filePath)));
+  if (!program || !sourceFile) {
+    return emptySchemaResult();
+  }
+  const rootFile = normalizePath(filePath);
+  const rootSyntaxError = service.checkSyntax(program, sourceFile, rootFile);
   if (rootSyntaxError) {
-    return { schema: { version: 1, entries: [], related: [] }, diagnostics: [rootSyntaxError] };
+    return emptySchemaResult([rootSyntaxError]);
   }
+  const ts = service.getTypeScript();
+  const checker = program.getTypeChecker();
+  const target = findTargetSymbol({ ts, checker, sourceFile, typeName });
+  if (!target) {
+    return emptySchemaResult();
+  }
+  const root: SemanticRoot = { service, ts, checker, program, sourceFile, rootFile, target };
   const links: SemanticReferenceLinks = {
-    program: root.program,
-    rootSourceFile: root.sourceFile,
-    rootFile: root.rootFile,
+    program,
+    rootSourceFile: sourceFile,
+    rootFile,
     symbols: new Map(),
     missingModules: new Map(),
   };
+  const files = collectReachableFiles(
+    {
+      ts,
+      checker,
+      findModuleCandidates: (specifier, fromFile) =>
+        service.resolveModule(specifier, fromFile).candidates,
+    },
+    target.symbol.declarations ?? [],
+  );
   const primary = buildTargetEntry({ root, config, typeName, links });
   if (!primary.entry) {
-    return { schema: { version: 1, entries: [], related: [] }, diagnostics: [] };
+    return { ...emptySchemaResult(), files: [...files] };
   }
 
-  const diagnostics = [...primary.diagnostics];
+  // TypeScript recovers from syntax errors, so a type reached through a broken file is reported.
+  const diagnostics = [
+    ...primary.diagnostics,
+    ...[...files].flatMap((file) => {
+      const reached = program.getSourceFile(file);
+      const syntaxError = reached && service.checkSyntax(program, reached);
+      return syntaxError ? [syntaxError] : [];
+    }),
+  ];
   const related: DocEntry[] = [];
   const seen = new Set([
-    semanticTargetKey(semanticDeclarationTarget(root.target.declarations[0], links)),
+    semanticTargetKey(semanticDeclarationTarget(target.declarations[0], links)),
   ]);
   const queue = [primary.entry];
   for (const entry of queue) {
-    for (const target of collectReferenceTargets(entry)) {
-      const key = semanticTargetKey(target);
+    for (const reference of collectReferenceTargets(entry)) {
+      const key = semanticTargetKey(reference);
       const symbol = links.symbols.get(key);
       if (seen.has(key) || !symbol) {
         continue;
       }
       seen.add(key);
       const declarations = (symbol.declarations ?? []).filter((candidate) =>
-        isSemanticTargetDeclaration(root.ts, candidate),
+        isSemanticTargetDeclaration(ts, candidate),
       );
       const built = buildTargetEntry({
         root: {
           ...root,
-          rootFile: target.filePath,
+          rootFile: reference.filePath,
           target: { symbol, declarations, declaration: declarations[0] },
         },
         config,
-        typeName: target.name,
+        typeName: reference.name,
         links,
       });
-      const syntaxError = root.service.checkSyntax(
-        root.program,
+      const syntaxError = service.checkSyntax(
+        program,
         declarations[0].getSourceFile(),
-        target.filePath,
+        reference.filePath,
       );
       diagnostics.push(...built.diagnostics, ...(syntaxError ? [syntaxError] : []));
       if (built.entry) {
@@ -162,22 +198,8 @@ export const buildSemanticDocSchema = (
   return {
     schema: { version: 1, entries: [primary.entry], related },
     diagnostics: [...diagnostics, ...links.missingModules.values()],
+    files: [...files],
   };
-};
-
-const traceReachableFiles = (resolver: TypeResolver, root: SemanticRoot): void => {
-  const { ts, checker, service, target } = root;
-  resolver.traceFiles(
-    collectReachableFiles(
-      {
-        ts,
-        checker,
-        findModuleCandidates: (specifier, fromFile) =>
-          service.resolveModule(specifier, fromFile).candidates,
-      },
-      target.symbol.declarations ?? [],
-    ),
-  );
 };
 
 const collectReferenceTargets = (entry: DocEntry): DocTypeReferenceTarget[] => {
@@ -206,37 +228,11 @@ const collectReferenceTargets = (entry: DocEntry): DocTypeReferenceTarget[] => {
   );
 };
 
-const findSemanticRoot = (request: SemanticEntryRequest): SemanticRoot | undefined => {
-  const { resolver, filePath, typeName, sourceText } = request;
-  if (sourceText !== undefined) {
-    resolver.updateSemanticFile(filePath, sourceText);
-  }
-
-  const service = resolver.getSemanticService(filePath);
-  const program = service.getProgram();
-  const checker = program?.getTypeChecker();
-
-  if (!program || !checker) {
-    return undefined;
-  }
-
-  const rootFile = normalizePath(filePath);
-  const sourceFile = program.getSourceFile(rootFile);
-
-  if (!sourceFile) {
-    return undefined;
-  }
-
-  const ts = service.getTypeScript();
-  const target = findTargetSymbol({ ts, checker, sourceFile, typeName });
-  return target && { service, ts, checker, program, sourceFile, rootFile, target };
-};
-
 const buildTargetEntry = (options: {
   root: SemanticRoot;
   config: DocgenConfig;
   typeName: string;
-  links?: SemanticReferenceLinks;
+  links: SemanticReferenceLinks;
 }): SemanticEntryResult => {
   const { root, config, typeName, links } = options;
   const { ts, checker, program, rootFile, target } = root;
@@ -286,16 +282,16 @@ const buildTargetEntry = (options: {
   const unresolved: TypeScript.Node[] = [];
   const toDiagnostics = () =>
     unresolved.map((node) => {
-      if (links) {
-        recordMissingModule(context, links, checker.getSymbolAtLocation(node));
-      }
+      recordMissingModule(context, links, checker.getSymbolAtLocation(node));
       return buildUnresolvedDiagnostic(context, node, typeName);
     });
-  const { properties, inheritedNames } = isSemanticObjectLikeType({ context, type })
-    ? buildEntryProperties(context, type, declarations)
-    : ts.isTypeAliasDeclaration(declaration) && type.flags & ts.TypeFlags.Any
-      ? recoverEntryProperties(context, declaration.type, declarations, unresolved)
-      : { properties: undefined, inheritedNames: undefined };
+  // An interface is a table even when it can be called: its call signatures become rows.
+  const { properties, inheritedNames } =
+    isSemanticObjectLikeType({ context, type }) || ts.isInterfaceDeclaration(declaration)
+      ? buildEntryProperties(context, type, declarations)
+      : ts.isTypeAliasDeclaration(declaration) && type.flags & ts.TypeFlags.Any
+        ? recoverEntryProperties(context, declaration.type, declarations, unresolved)
+        : { properties: undefined, inheritedNames: undefined };
 
   if (ts.isInterfaceDeclaration(declaration)) {
     const heritage = buildHeritageReferences(context, declarations, unresolved);
@@ -438,22 +434,43 @@ const buildEntryProperties = (
   const { ts, config } = context;
   const owners = new Set<TypeScript.Node>(targetDeclarations);
   const ownNames = new Set<string>();
+  const ignoredByLocalName = findIgnoredByLocalName(context, targetDeclarations);
+  const isOwn = (declaration: TypeScript.Node) =>
+    Boolean(ts.findAncestor(declaration, (node) => owners.has(node)));
   const buildMember = (member: TypeScript.Type): DocProperty[] => {
     for (const declaration of member.symbol?.declarations ?? []) {
       owners.add(declaration);
     }
-    return getSemanticPropertyCandidates(context, member)
-      .filter((candidate) => !isIgnoredPropertyContainer(context, candidate))
+    const rows = getSemanticPropertyCandidates(context, member)
+      .filter(
+        (candidate) =>
+          !isIgnoredPropertyContainer(context, candidate.declarations[0], ignoredByLocalName),
+      )
       .map((candidate) => {
-        const isOwn = candidate.declarations.some((declaration) =>
-          ts.findAncestor(declaration, (node) => owners.has(node)),
-        );
-        if (isOwn) {
+        if (candidate.declarations.some(isOwn)) {
           ownNames.add(candidate.symbol.getName());
         }
         return buildSemanticProperty({ context, candidate });
-      })
-      .filter((property) => shouldKeepSemanticProperty(property, config));
+      });
+    // Signatures go where they were written among the members of their declaration.
+    for (const { row, declaration } of buildSignatureRows({ context, type: member, depth: 0 })) {
+      if (isIgnoredPropertyContainer(context, declaration, ignoredByLocalName)) {
+        continue;
+      }
+      if (isOwn(declaration)) {
+        ownNames.add(row.name);
+      }
+      const at = row.source;
+      const next = rows.findIndex(
+        ({ source }) =>
+          source !== undefined &&
+          at !== undefined &&
+          source.filePath === at.filePath &&
+          (source.line > at.line || (source.line === at.line && source.column > at.column)),
+      );
+      rows.splice(next < 0 ? rows.length : next, 0, row);
+    }
+    return rows.filter((property) => shouldKeepSemanticProperty(property, config));
   };
   const properties = type.isUnion()
     ? mergeUnionMembers(getOrderedUnionMembers(context, type).map(buildMember))
@@ -570,37 +587,52 @@ const buildUnresolvedDiagnostic = (
 
 const isIgnoredPropertyContainer = (
   context: SemanticResolverContext,
-  candidate: SemanticPropertyCandidate,
+  declaration: TypeScript.Node | undefined,
+  ignoredByLocalName: ReadonlySet<TypeScript.Node>,
 ): boolean => {
-  const declaration = candidate.declarations[0];
-  const containerName = declaration ? findContainingTypeName({ context, declaration }) : undefined;
-  return containerName
-    ? isIgnoredTypeName({
-        config: context.config,
-        name: containerName,
-        isProjectType: () => isProjectSemanticDeclaration(declaration),
-      })
+  const { ts } = context;
+  const container = ts.findAncestor(
+    declaration,
+    (node) => ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node),
+  ) as TypeScript.InterfaceDeclaration | TypeScript.TypeAliasDeclaration | undefined;
+  return container
+    ? ignoredByLocalName.has(container) ||
+        isIgnoredTypeName({
+          config: context.config,
+          name: container.name.text,
+          file: getPresetDeclarationFile(context.links.program, declaration),
+        })
     : false;
 };
 
-const findContainingTypeName = (options: {
-  context: SemanticResolverContext;
-  declaration: TypeScript.Declaration;
-}): string | undefined => {
-  const { context } = options;
-  let current: TypeScript.Node | undefined = options.declaration;
-
-  while (current) {
-    if (
-      (context.ts.isInterfaceDeclaration(current) || context.ts.isTypeAliasDeclaration(current)) &&
-      current.name
-    ) {
-      return current.name.text;
+/**
+ * The declarations the documented type refers to under a name `ignoreTypes` lists. An import can
+ * rename a type, so the name used here may not be the one it was declared with.
+ */
+const findIgnoredByLocalName = (
+  context: SemanticResolverContext,
+  declarations: readonly TypeScript.Node[],
+): Set<TypeScript.Node> => {
+  const { ts, checker, config } = context;
+  const ignored = new Set<TypeScript.Node>();
+  const visit = (node: TypeScript.Node): void => {
+    const name = ts.isTypeReferenceNode(node)
+      ? node.typeName
+      : ts.isExpressionWithTypeArguments(node)
+        ? node.expression
+        : undefined;
+    if (name && isIgnoredTypeName({ config, name: name.getText(), file: undefined })) {
+      const located = checker.getSymbolAtLocation(name);
+      const symbol =
+        located && located.flags & ts.SymbolFlags.Alias
+          ? checker.getAliasedSymbol(located)
+          : located;
+      symbol?.declarations?.forEach((declaration) => ignored.add(declaration));
     }
-    current = current.parent;
-  }
-
-  return undefined;
+    ts.forEachChild(node, visit);
+  };
+  declarations.forEach(visit);
+  return ignored;
 };
 
 const buildObjectAliasType = (
@@ -671,7 +703,14 @@ const buildHeritageReferences = (
     if (declared && symbol && isLibraryUtilityType(ts, program, symbol, declared)) {
       return;
     }
-    if (isIgnoredTypeName({ config, name, isProjectType: () => isProject })) {
+    const file = getPresetDeclarationFile(program, declared);
+    const declaredName = declared && ts.getNameOfDeclaration(declared as TypeScript.Declaration);
+    if (
+      [name, declaredName?.getText()].some(
+        (candidate) =>
+          candidate !== undefined && isIgnoredTypeName({ config, name: candidate, file }),
+      )
+    ) {
       references.push(reference("ignored"));
       return;
     }

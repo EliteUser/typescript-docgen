@@ -6,7 +6,6 @@ import { normalizePath } from "../utils/path-utils";
 export class ProjectDependencyIndex {
   private readonly keysByFile = new Map<string, Set<string>>();
   private readonly filesByKey = new Map<string, Set<string>>();
-  private readonly configFiles = new Set<string>();
 
   trackBuild(key: string, files: readonly string[]): void {
     this.clearKey(key);
@@ -23,7 +22,7 @@ export class ProjectDependencyIndex {
     return new Set(this.keysByFile.get(normalizePath(filePath)));
   }
 
-  clearKey(key: string): void {
+  private clearKey(key: string): void {
     for (const file of this.filesByKey.get(key) ?? []) {
       const keys = this.keysByFile.get(file);
       keys?.delete(key);
@@ -32,19 +31,5 @@ export class ProjectDependencyIndex {
       }
     }
     this.filesByKey.delete(key);
-  }
-
-  addConfigFile(filePath: string): void {
-    this.configFiles.add(normalizePath(filePath));
-  }
-
-  isConfigFile(filePath: string): boolean {
-    return this.configFiles.has(normalizePath(filePath));
-  }
-
-  clear(): void {
-    this.keysByFile.clear();
-    this.filesByKey.clear();
-    this.configFiles.clear();
   }
 }

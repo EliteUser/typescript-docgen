@@ -8,18 +8,10 @@ import { generateDocsFromSource } from "../../src/index";
 import { createProject, normalize, writeFiles, writeProject } from "../support/project";
 
 /*
- * Safety net for moving to a single checker engine (docs/simplification-plan.md, item 1.1).
- * `it.fails` marks a known defect, and "until N" names the plan item that fixes it. Such a test
- * turns red as soon as the defect is gone: drop `.fails` at that point.
+ * What the checker engine keeps true (docs/simplification-plan.md, item 1.1).
  */
 
 type Files = Record<string, string>;
-
-/**
- * Skips the static path altogether. Goes away with `analysis` in item 1.6, when this is the
- * default.
- */
-const CHECKER: Partial<DocgenConfig> = { analysis: "checker" };
 
 const REACT: Files = {
   "node_modules/react/package.json": '{ "name": "react", "types": "index.d.ts" }',
@@ -60,7 +52,7 @@ const entryOf = (
   config: Partial<DocgenConfig> = {},
 ): DocEntry | undefined => {
   const root = writeProject(files);
-  return createProject(root, config).getSchema({ sourceFile: join(root, sourceFile), typeName })
+  return createProject(config).getSchema({ sourceFile: join(root, sourceFile), typeName })
     ?.entries[0];
 };
 
@@ -73,16 +65,6 @@ const literals = (...values: string[]) => ({
   kind: "union",
   members: values.map((value) => ({ kind: "literal", value })),
 });
-
-/**
- * Routes a declared type through `ReturnType`, which only the checker can evaluate. This is how a
- * test reaches the semantic path until item 1.6 removes the static one.
- */
-const viaChecker = (typeName: string) =>
-  `
-declare function createViaChecker(): ${typeName}
-export type ViaChecker = ReturnType<typeof createViaChecker>
-`;
 
 describe("computed property types", () => {
   const source = [
@@ -103,17 +85,7 @@ describe("computed property types", () => {
     ["m", literals("'x'", "'y'")],
   ] as const;
 
-  it.each(cases)("evaluates %s on the semantic path", (name, expected) => {
-    const entry = entryOf({ "types.ts": source + viaChecker("Target") }, "types.ts", "ViaChecker");
-    expect(propertyOf(entry, name)?.type).toMatchObject(expected);
-  });
-
-  it.each(cases)("evaluates %s with the checker alone", (name, expected) => {
-    const entry = entryOf({ "types.ts": source }, "types.ts", "Target", CHECKER);
-    expect(propertyOf(entry, name)?.type).toMatchObject(expected);
-  });
-
-  it.fails.each(cases)("until 1.6: evaluates %s on the static path", (name, expected) => {
+  it.each(cases)("evaluates %s", (name, expected) => {
     const entry = entryOf({ "types.ts": source }, "types.ts", "Target");
     expect(propertyOf(entry, name)?.type).toMatchObject(expected);
   });
@@ -133,26 +105,8 @@ describe("local types named like global utilities", () => {
     ["LocalOmit", ["omitted"]],
   ];
 
-  it.each(cases)(
-    "does not treat %s as the built-in with the checker alone",
-    (typeName, expected) => {
-      expect(namesOf(entryOf({ "types.ts": source }, "types.ts", typeName, CHECKER))).toEqual(
-        expected,
-      );
-    },
-  );
-
-  it.fails.each(cases)("until 1.6: does not treat %s as the built-in", (typeName, expected) => {
+  it.each(cases)("does not treat %s as the built-in", (typeName, expected) => {
     expect(namesOf(entryOf({ "types.ts": source }, "types.ts", typeName))).toEqual(expected);
-  });
-
-  it("resolves them on the semantic path", () => {
-    const entry = entryOf(
-      { "types.ts": source + viaChecker("LocalPartial") },
-      "types.ts",
-      "ViaChecker",
-    );
-    expect(namesOf(entry)).toEqual(["custom"]);
   });
 });
 
@@ -181,7 +135,7 @@ describe("tsconfig with references", () => {
 
   it("evaluates a conditional type when the owning tsconfig is explicit", () => {
     const root = writeProject(files);
-    const schema = createProject(root, { tsconfig: join(root, "tsconfig.app.json") }).getSchema({
+    const schema = createProject({ tsconfig: join(root, "tsconfig.app.json") }).getSchema({
       sourceFile: join(root, "src/link.ts"),
       typeName: "LinkProps",
     });
@@ -218,15 +172,15 @@ describe("the owning tsconfig", () => {
 
   it("is found through nested references from the nearest and an explicit tsconfig", () => {
     const root = writeProject(nested);
-    for (const config of [CHECKER, { ...CHECKER, tsconfig: join(root, "tsconfig.json") }]) {
-      const schema = createProject(root, config).getSchema(request(root));
+    for (const config of [{}, { tsconfig: join(root, "tsconfig.json") }]) {
+      const schema = createProject(config).getSchema(request(root));
       expect(namesOf(schema?.entries[0])).toEqual(["className", "href"]);
     }
   });
 
   it("is tracked along with the configs searched on the way", () => {
     const root = writeProject(nested);
-    const records = createProject(root, CHECKER).getSchemaBuildResult(request(root))?.dependencies;
+    const records = createProject().getSchemaBuildResult(request(root))?.dependencies;
     expect(records).toEqual(
       expect.arrayContaining(
         ["tsconfig.json", "tsconfig.apps.json", "tsconfig.web.json"].map((file) =>
@@ -238,7 +192,7 @@ describe("the owning tsconfig", () => {
 
   it("is found for a file created after the configs were read", () => {
     const root = writeProject(nested);
-    const project = createProject(root, CHECKER);
+    const project = createProject();
     expect(project.getSchema(request(root))).toBeDefined();
 
     const created = join(root, "src/created.ts");
@@ -256,7 +210,7 @@ describe("the owning tsconfig", () => {
       ...nested,
       "outside.ts": "export interface Outside { own: string }\n",
     });
-    const schema = createProject(root, CHECKER).getSchema(request(root, "outside.ts", "Outside"));
+    const schema = createProject().getSchema(request(root, "outside.ts", "Outside"));
     expect(namesOf(schema?.entries[0])).toEqual(["own"]);
   });
 });
@@ -268,7 +222,7 @@ describe("imports resolved by the checker", () => {
     const path = (file: string) => normalize(join(root, file));
     return {
       path,
-      resolved: createProject(root, CHECKER).resolveImportedType({
+      resolved: createProject().resolveImportedType({
         specifier,
         importedName,
         fromFile,
@@ -317,7 +271,7 @@ describe("imports resolved by the checker", () => {
     expect(resolve(files, "floating", name).resolved.status).toBe("symbolUnexported");
 
     const root = writeProject({ ...files, "consumer.ts": "export interface Consumer {}\n" });
-    const project = createProject(root, { ...CHECKER, externalTypes: "resolve" });
+    const project = createProject({ externalTypes: "resolve" });
     expect(
       project.resolveImportedType({
         specifier: "floating",
@@ -332,7 +286,7 @@ describe("imports resolved by the checker", () => {
       "foo.ts": "export interface Foo { foo: string }\n",
       "consumer.vue": "<script setup lang='ts'></script>\n",
     });
-    const project = createProject(root, CHECKER);
+    const project = createProject();
     expect(
       project.resolveImportedType({
         specifier: "./foo",
@@ -344,7 +298,7 @@ describe("imports resolved by the checker", () => {
   });
 });
 
-describe("recovery on the checker path", () => {
+describe("recovery", () => {
   const importing = "import type { Base } from './base'\n";
 
   it.each([
@@ -352,7 +306,7 @@ describe("recovery on the checker path", () => {
     ["an intersection member", `${importing}export type Target = Base & { own: string }\n`],
   ])("picks up %s when its missing file appears", (_, source) => {
     const root = writeProject({ "target.ts": source });
-    const project = createProject(root, CHECKER);
+    const project = createProject();
     const request = { sourceFile: join(root, "target.ts"), typeName: "Target" };
     const before = project.getSchemaBuildResult(request);
     expect(namesOf(before?.schema?.entries[0])).toEqual(["own"]);
@@ -377,7 +331,7 @@ describe("recovery on the checker path", () => {
         "export type Target = Base & Later & { own: string }",
       ].join("\n"),
     });
-    const project = createProject(root, CHECKER);
+    const project = createProject();
     const request = { sourceFile: join(root, "target.ts"), typeName: "Target" };
     expect(namesOf(project.getSchema(request)?.entries[0])).toEqual(["own"]);
 
@@ -399,7 +353,7 @@ describe("recovery on the checker path", () => {
       "barrel.ts": "export type { B } from './b1'\n",
       "target.ts": "import type { B } from './barrel'\nexport interface Target { b: B }\n",
     });
-    const project = createProject(root, CHECKER);
+    const project = createProject();
     const request = { sourceFile: join(root, "target.ts"), typeName: "Target" };
     const barrel = join(root, "barrel.ts");
     const related = () => project.getSchema(request)?.related?.map(({ name }) => name);
@@ -426,7 +380,7 @@ describe("recovery on the checker path", () => {
         "export interface Target { first: Lost; second: Space.Member }",
       ].join("\n"),
     });
-    const result = createProject(root, CHECKER).getSchemaBuildResult({
+    const result = createProject().getSchemaBuildResult({
       sourceFile: join(root, "target.ts"),
       typeName: "Target",
     });
@@ -438,13 +392,13 @@ describe("recovery on the checker path", () => {
   });
 });
 
-describe("syntax errors on the checker path", () => {
+describe("syntax errors", () => {
   // OXC accepts this one, so it reaches the checker path.
   const BROKEN = "export interface Broken { a: string b: number }\n";
 
   it("rejects the documented file with the same code", () => {
     const root = writeProject({ "target.ts": BROKEN });
-    const result = createProject(root, CHECKER).getSchemaBuildResult({
+    const result = createProject().getSchemaBuildResult({
       sourceFile: join(root, "target.ts"),
       typeName: "Broken",
     });
@@ -463,7 +417,7 @@ describe("syntax errors on the checker path", () => {
       "barrel.ts": "export type { Broken } from './broken'\n",
       "consumer.ts": "export interface Consumer {}\n",
     });
-    const project = createProject(root, CHECKER);
+    const project = createProject();
     expect(
       project.resolveImportedType({
         specifier: "./barrel",
@@ -489,7 +443,7 @@ describe("syntax errors on the checker path", () => {
       "target.ts":
         "import type { Broken } from './broken'\nexport interface Target { broken: Broken }\n",
     });
-    const result = createProject(root, CHECKER).getSchemaBuildResult({
+    const result = createProject().getSchemaBuildResult({
       sourceFile: join(root, "target.ts"),
       typeName: "Target",
     });
@@ -500,6 +454,43 @@ describe("syntax errors on the checker path", () => {
         filePath: normalize(join(root, "broken.ts")),
       }),
     ]);
+  });
+
+  it.each([
+    ["extends", "export interface Target extends Broken { own: string }"],
+    ["an intersection", "export type Target = Broken & { own: string }"],
+  ])("keeps what can be read through %s and reports the broken file", (_name, declaration) => {
+    const root = writeProject({
+      "broken.ts": BROKEN,
+      "target.ts": `import type { Broken } from './broken'\n${declaration}\n`,
+    });
+    const result = createProject().getSchemaBuildResult({
+      sourceFile: join(root, "target.ts"),
+      typeName: "Target",
+    });
+    expect(namesOf(result?.schema?.entries[0])).toEqual(["a", "b", "own"]);
+    expect(result?.diagnostics).toEqual([
+      expect.objectContaining({
+        code: "source-parse-failed",
+        filePath: normalize(join(root, "broken.ts")),
+      }),
+    ]);
+  });
+});
+
+describe("what TypeScript parses without a syntax error", () => {
+  it.each([
+    ["an empty type parameter list", "export interface Target<> { own: string }", ["own"]],
+    ["a numeric enum member", "export enum Target { 1 }", ["1"]],
+    ["a repeated modifier", "export interface Target { readonly readonly own: string }", ["own"]],
+  ])("documents %s: only the type checker objects to it", (_name, source, names) => {
+    const root = writeProject({ "types.ts": source });
+    const result = createProject().getSchemaBuildResult({
+      sourceFile: join(root, "types.ts"),
+      typeName: "Target",
+    });
+    expect(result?.diagnostics).toEqual([]);
+    expect(namesOf(result?.schema?.entries[0])).toEqual(names);
   });
 });
 
@@ -527,31 +518,27 @@ describe("re-exports and default exports", () => {
     ["./default-reexport", "Forwarded", "default-decl.ts", "Declared"],
   ])("resolves %s#%s to its declaration", (specifier, importedName, file, typeName) => {
     const root = writeProject(files);
-    for (const config of [{}, CHECKER]) {
-      const resolved = createProject(root, config).resolveImportedType({
-        specifier,
-        importedName,
-        fromFile: join(root, "consumer.ts"),
-      });
-      expect(resolved).toMatchObject({
-        status: "resolved",
-        filePath: normalize(join(root, file)),
-        typeName,
-      });
-    }
+    const resolved = createProject().resolveImportedType({
+      specifier,
+      importedName,
+      fromFile: join(root, "consumer.ts"),
+    });
+    expect(resolved).toMatchObject({
+      status: "resolved",
+      filePath: normalize(join(root, file)),
+      typeName,
+    });
   });
 
   it("does not expose a declaration under a name it is not exported as", () => {
     const root = writeProject(files);
     const fromFile = join(root, "consumer.ts");
 
-    for (const config of [{}, CHECKER]) {
-      const project = createProject(root, config);
-      for (const importedName of ["Hidden", "Missing"]) {
-        expect(
-          project.resolveImportedType({ specifier: "./foo", importedName, fromFile }),
-        ).toMatchObject({ status: "symbolUnexported", deps: [normalize(join(root, "foo.ts"))] });
-      }
+    const project = createProject();
+    for (const importedName of ["Hidden", "Missing"]) {
+      expect(
+        project.resolveImportedType({ specifier: "./foo", importedName, fromFile }),
+      ).toMatchObject({ status: "symbolUnexported", deps: [normalize(join(root, "foo.ts"))] });
     }
   });
 
@@ -583,7 +570,7 @@ describe("hidden declarations", () => {
 
   it("documents a non-exported parent and a non-exported related type", () => {
     const root = writeProject({ "types.ts": source });
-    const schema = createProject(root).getSchema({
+    const schema = createProject().getSchema({
       sourceFile: join(root, "types.ts"),
       typeName: "Target",
     });
@@ -591,22 +578,7 @@ describe("hidden declarations", () => {
     expect(schema?.related?.map(({ name }) => name)).toEqual(["Nested"]);
   });
 
-  it("documents a namespace member on the semantic path", () => {
-    const entry = entryOf(
-      { "types.ts": source + viaChecker("Space.Inner") },
-      "types.ts",
-      "ViaChecker",
-    );
-    expect(namesOf(entry)).toEqual(["inner"]);
-  });
-
-  it("documents a namespace member through an alias with the checker alone", () => {
-    expect(namesOf(entryOf({ "types.ts": source }, "types.ts", "FromSpace", CHECKER))).toEqual([
-      "inner",
-    ]);
-  });
-
-  it.fails("until 1.6: documents a namespace member through an alias", () => {
+  it("documents a namespace member through an alias", () => {
     expect(namesOf(entryOf({ "types.ts": source }, "types.ts", "FromSpace"))).toEqual(["inner"]);
   });
 });
@@ -626,7 +598,7 @@ describe("a file that affects the result only through a conditional type", () =>
     });
     const request = { sourceFile: join(root, "target.ts"), typeName: "Target" };
     const flag = join(root, "flag.ts");
-    const project = createProject(root);
+    const project = createProject();
     const key = project.getTypeKey({ filePath: request.sourceFile, typeName: "Target" });
     project.getSchema(request);
 
@@ -647,7 +619,7 @@ describe("the files a schema depends on", () => {
       ...Object.fromEntries(Object.entries(files).map(([file, text]) => [`src/${file}`, text])),
     });
     const sourceFile = join(root, "src", "target.ts");
-    const project = createProject(root, CHECKER);
+    const project = createProject();
     const edit = (file: string, text: string | null) => {
       const path = join(root, file);
       if (text === null) {
@@ -657,11 +629,13 @@ describe("the files a schema depends on", () => {
       }
       return project.refreshFile(path);
     };
+    const schema = () => project.getSchema({ sourceFile, typeName: "Target" });
     return {
       project,
       edit,
       key: project.getTypeKey({ filePath: sourceFile, typeName: "Target" }),
-      names: () => namesOf(project.getSchema({ sourceFile, typeName: "Target" })?.entries[0]),
+      schema,
+      names: () => namesOf(schema()?.entries[0]),
     };
   };
 
@@ -781,49 +755,48 @@ describe("the files a schema depends on", () => {
     expect(names()).toEqual(expected);
   });
 
+  // A rebuilt schema is a new object; a cached one is returned as it was.
   it("rebuilds a schema but does not report it when the change does not show", () => {
-    const { edit, key, names } = setup({
+    const { edit, key, schema } = setup({
       "target.ts": IMPORTED,
       "barrel.ts": NAMED("first"),
     });
-    names();
+    const before = schema();
     const refresh = edit("src/barrel.ts", `${NAMED("first")}export type Unrelated = string\n`);
-    expect(refresh.buildResults.map((result) => result.key)).toEqual([key]);
+    expect(schema()).not.toBe(before);
+    expect(schema()).toEqual(before);
     expect(refresh.affectedKeys).not.toContain(key);
   });
 
   it("does not rebuild a schema for a sibling the barrel only passes through", () => {
-    const { edit, key, names } = setup({
+    const { edit, key, schema } = setup({
       "target.ts": IMPORTED,
       "barrel.ts": "export * from './first'\nexport * from './sibling'\n",
       "first.ts": NAMED("first"),
       "sibling.ts": "export interface Sibling { sibling: string }\n",
     });
-    names();
-    expect(
-      edit("src/sibling.ts", "export interface Sibling { changed: string }\n").buildResults,
-    ).toEqual([]);
+    const before = schema();
+    edit("src/sibling.ts", "export interface Sibling { changed: string }\n");
+    expect(schema()).toBe(before);
     expect(edit("src/first.ts", NAMED("changed")).affectedKeys).toContain(key);
   });
 
   it("rebuilds everything for an ambient file but reports what it changed", () => {
-    const { project, edit, key, names } = setup({
+    const { project, edit, key, names, schema } = setup({
       "target.ts": "export interface Target extends Late { own: string }\n",
       "other.ts": "export interface Other { other: string }\n",
     });
-    names();
-    const other = { filePath: "", typeName: "Other" };
+    const before = schema();
     const root = key.slice(key.indexOf(":") + 1, key.indexOf("/target.ts"));
-    other.filePath = `${root}/other.ts`;
-    project.getSchema({ sourceFile: other.filePath, typeName: "Other" });
+    const other = { sourceFile: `${root}/other.ts`, typeName: "Other" };
+    const otherBefore = project.getSchema(other);
 
     const refresh = edit(
       "src/created.ts",
       "declare global { interface Late { late: string } }\nexport {}\n",
     );
-    expect(refresh.buildResults.map((result) => result.key).sort()).toEqual(
-      [key, project.getTypeKey(other)].sort(),
-    );
+    expect(schema()).not.toBe(before);
+    expect(project.getSchema(other)).not.toBe(otherBefore);
     expect(refresh.affectedKeys).toEqual([key]);
     expect(names()).toEqual(["late", "own"]);
   });
@@ -833,10 +806,10 @@ describe("the files a schema depends on", () => {
     ["without declarations", "src/created.ts", "// nothing yet\nexport {}\n"],
     ["that TypeScript does not read", "src/styles.css", ".a { color: red }\n"],
   ])("leaves schemas alone for a new file %s", (_name, file, text) => {
-    const { edit, names } = setup({ "target.ts": "export interface Target { own: string }\n" });
-    names();
+    const { edit, schema } = setup({ "target.ts": "export interface Target { own: string }\n" });
+    const before = schema();
     const refresh = edit(file, text);
-    expect(refresh.buildResults).toEqual([]);
+    expect(schema()).toBe(before);
     expect(refresh.affectedKeys).toEqual([]);
   });
 });
@@ -875,20 +848,9 @@ describe("ambient declarations", () => {
     ],
   ];
 
-  it.each(cases)("sees %s on the semantic path", (_name, files, _added, expected) => {
-    const withChecker = { ...files, "types.ts": files["types.ts"] + viaChecker("Target") };
-    const entry = entryOf({ "tsconfig.json": tsconfig, ...withChecker }, "types.ts", "ViaChecker");
-    expect(namesOf(entry)).toEqual(expect.arrayContaining(expected));
-  });
-
-  it.each(cases)("sees %s with the checker alone", (_name, files, added) => {
-    const entry = entryOf({ "tsconfig.json": tsconfig, ...files }, "types.ts", "Target", CHECKER);
-    expect(namesOf(entry)).toContain(added);
-  });
-
-  it.fails.each(cases)("until 1.6: sees %s on the static path", (_name, files, added) => {
+  it.each(cases)("sees %s", (_name, files, _added, expected) => {
     const entry = entryOf({ "tsconfig.json": tsconfig, ...files }, "types.ts", "Target");
-    expect(namesOf(entry)).toContain(added);
+    expect(namesOf(entry)).toEqual(expect.arrayContaining(expected));
   });
 
   it("rebuilds a schema when an augmentation changes or disappears", () => {
@@ -898,13 +860,12 @@ export {}
 `;
     const root = writeProject({
       "tsconfig.json": tsconfig,
-      "types.ts": `export interface Target { own: string }
-${viaChecker("Target")}`,
+      "types.ts": "export interface Target { own: string }\n",
       "augment.ts": augmentation("added"),
     });
-    const request = { sourceFile: join(root, "types.ts"), typeName: "ViaChecker" };
+    const request = { sourceFile: join(root, "types.ts"), typeName: "Target" };
     const augment = join(root, "augment.ts");
-    const project = createProject(root);
+    const project = createProject();
     const names = () => namesOf(project.getSchema(request)?.entries[0]);
     expect(names()).toContain("added");
 
@@ -931,10 +892,10 @@ ${viaChecker("Target")}`,
   ])("sees a %s file created after the first schema", (_name, types, created) => {
     const root = writeProject({
       "tsconfig.json": tsconfig,
-      "types.ts": types + viaChecker("Target"),
+      "types.ts": types,
     });
-    const request = { sourceFile: join(root, "types.ts"), typeName: "ViaChecker" };
-    const project = createProject(root);
+    const request = { sourceFile: join(root, "types.ts"), typeName: "Target" };
+    const project = createProject();
     expect(namesOf(project.getSchema(request)?.entries[0])).toEqual(["own"]);
 
     writeFiles(root, { "created.ts": created });
@@ -949,37 +910,25 @@ describe("property order and inherited in propFilter", () => {
     "interface Parent extends GrandParent { parent: string }",
     "export interface Target extends Parent { own: string }",
   ].join("\n");
-  const collect = (typeName: string, extra = "") => {
+  it("reports parents as inherited and lists them first", () => {
     const seen: [string, boolean][] = [];
-    const entry = entryOf({ "types.ts": source + extra }, "types.ts", typeName, {
+    const entry = entryOf({ "types.ts": source }, "types.ts", "Target", {
       propFilter: (prop, context) => {
         seen.push([prop.name, context.inherited]);
         return true;
       },
     });
-    return { names: namesOf(entry), inherited: new Map(seen) };
-  };
-  const expectedInherited = new Map([
-    ["grand", true],
-    ["parent", true],
-    ["own", false],
-  ]);
-
-  it("reports parents as inherited and lists them first on the static path", () => {
-    const { names, inherited } = collect("Target");
-    expect(names).toEqual(["grand", "parent", "own"]);
-    expect(inherited).toEqual(expectedInherited);
+    expect(namesOf(entry)).toEqual(["grand", "parent", "own"]);
+    expect(new Map(seen)).toEqual(
+      new Map([
+        ["grand", true],
+        ["parent", true],
+        ["own", false],
+      ]),
+    );
   });
 
-  it("reports parents as inherited on the semantic path", () => {
-    expect(collect("ViaChecker", viaChecker("Target")).inherited).toEqual(expectedInherited);
-  });
-
-  it("lists parents first on the semantic path", () => {
-    expect(collect("ViaChecker", viaChecker("Target")).names).toEqual(["grand", "parent", "own"]);
-  });
-
-  it("keeps the declaration order of intersection members on the semantic path", () => {
+  it("keeps the declaration order of intersection members", () => {
     const entry = entryOf(
       {
         "types.ts": [
@@ -1018,14 +967,14 @@ describe("a schema rebuilt by an empty refresh", () => {
       ].join("\n"),
     });
     const sourceFile = join(root, "types.ts");
-    const project = createProject(root);
+    const project = createProject();
     project.getSchema({ sourceFile, typeName: "OnlySecond" });
     const before = project.getSchema({ sourceFile, typeName });
     project.refreshFile(join(root, "shared.ts"));
     return { before, after: project.getSchema({ sourceFile, typeName }) };
   };
 
-  it("does not change on the static path", () => {
+  it("does not change a plain interface", () => {
     const { before, after } = rebuild("Plain");
     expect(after).not.toBe(before);
     expect(after).toEqual(before);
@@ -1064,9 +1013,9 @@ describe("types from the freyr component library", () => {
     };
     const variants = literals("'body-l-regular'", "'body-m-regular'");
 
-    it("evaluates the alias with the checker alone", () => {
+    it("evaluates the alias as a target and in a related entry", () => {
       const root = writeProject(files);
-      const project = createProject(root, CHECKER);
+      const project = createProject();
       const sourceFile = join(root, "spoiler.ts");
       expect(
         project.getSchema({ sourceFile, typeName: "SpoilerButtonVariant" })?.entries[0].type,
@@ -1075,21 +1024,6 @@ describe("types from the freyr component library", () => {
         project
           .getSchema({ sourceFile, typeName: "SpoilerProps" })
           ?.related?.find(({ name }) => name === "SpoilerButtonVariant")?.type,
-      ).toMatchObject(variants);
-    });
-
-    it.fails("until 1.6: evaluates the alias as a target", () => {
-      expect(entryOf(files, "spoiler.ts", "SpoilerButtonVariant")?.type).toMatchObject(variants);
-    });
-
-    it.fails("until 1.6: evaluates the alias in a related entry", () => {
-      const root = writeProject(files);
-      const schema = createProject(root).getSchema({
-        sourceFile: join(root, "spoiler.ts"),
-        typeName: "SpoilerProps",
-      });
-      expect(
-        schema?.related?.find(({ name }) => name === "SpoilerButtonVariant")?.type,
       ).toMatchObject(variants);
     });
   });
@@ -1147,18 +1081,8 @@ describe("types from the freyr component library", () => {
       expect(namesOf(entry)).not.toContain("id");
     };
 
-    it("takes the project JSDoc on the static path", () => {
+    it("takes the project JSDoc", () => {
       expectProjectDocs(entryOf({ ...REACT, "ratio.ts": source }, "ratio.ts", "AspectRatioProps"));
-    });
-
-    it("takes the project JSDoc on the semantic path", () => {
-      expectProjectDocs(
-        entryOf(
-          { ...REACT, "ratio.ts": source + viaChecker("AspectRatioProps") },
-          "ratio.ts",
-          "ViaChecker",
-        ),
-      );
     });
   });
 
@@ -1222,14 +1146,9 @@ describe("types from the freyr component library", () => {
         optional: true,
       });
     };
-    const checkerFiles = {
-      ...FLOATING,
-      "popover.ts": source + viaChecker("PopoverContentFocusManagerProps"),
-    };
-
     it("hides package props by default and reports no diagnostics", () => {
       const root = writeProject({ ...FLOATING, "popover.ts": source });
-      const result = createProject(root).getSchemaBuildResult({
+      const result = createProject().getSchemaBuildResult({
         sourceFile: join(root, "popover.ts"),
         typeName: "PopoverContentFocusManagerProps",
       });
@@ -1248,16 +1167,6 @@ describe("types from the freyr component library", () => {
         ),
       );
     });
-
-    it("hides package props by default on the semantic path", () => {
-      expect(namesOf(entryOf(checkerFiles, "popover.ts", "ViaChecker"))).toEqual([]);
-    });
-
-    it("shows them when external types resolve on the semantic path", () => {
-      expectResolved(
-        entryOf(checkerFiles, "popover.ts", "ViaChecker", { externalTypes: "resolve" }),
-      );
-    });
   });
 });
 
@@ -1270,35 +1179,18 @@ describe("JSDoc on the same line as the previous token", () => {
     "}",
   ].join("\n");
 
-  it("reads JSDoc on its own line on both paths", () => {
-    const files = { "types.ts": source + viaChecker("NextLine") };
-    expect(propertyOf(entryOf(files, "types.ts", "NextLine"), "a")?.description).toBe("Next line.");
-    expect(propertyOf(entryOf(files, "types.ts", "ViaChecker"), "a")?.description).toBe(
-      "Next line.",
-    );
+  it("reads JSDoc on its own line", () => {
+    const entry = entryOf({ "types.ts": source }, "types.ts", "NextLine");
+    expect(propertyOf(entry, "a")?.description).toBe("Next line.");
   });
 
-  it("follows TypeScript on the semantic path: the comment is not attached", () => {
-    const entry = entryOf(
-      { "types.ts": source + viaChecker("SameLine") },
-      "types.ts",
-      "ViaChecker",
-    );
-    expect(propertyOf(entry, "a")?.description).toBe("");
-  });
-
-  it("follows TypeScript with the checker alone", () => {
-    const entry = entryOf({ "types.ts": source }, "types.ts", "SameLine", CHECKER);
-    expect(propertyOf(entry, "a")?.description).toBe("");
-  });
-
-  it.fails("until 1.6: follows TypeScript on the static path", () => {
+  it("follows TypeScript: a comment on the line of the previous token is not attached", () => {
     const entry = entryOf({ "types.ts": source }, "types.ts", "SameLine");
     expect(propertyOf(entry, "a")?.description).toBe("");
   });
 });
 
-describe("an entry built from the checker alone", () => {
+describe("an entry built from its declarations", () => {
   const files: Files = {
     ...REACT,
     "node_modules/pkg/package.json": '{ "name": "pkg", "types": "index.d.ts" }',
@@ -1333,30 +1225,45 @@ describe("an entry built from the checker alone", () => {
     ].join("\n"),
   };
 
-  it.each(["Color", "Generic", "Broken", "Alias", "Scalar", "Callback"])(
-    "documents %s like the static path",
-    (typeName) => {
-      const root = writeProject(files);
-      const request = { sourceFile: join(root, "types.ts"), typeName };
-      const fields = (entry: DocEntry | undefined) => ({
-        name: entry?.name,
-        kind: entry?.kind,
-        description: entry?.description,
-        tags: entry?.tags,
-        typeParameters: entry?.typeParameters,
-        source: entry?.source,
-        heritage: entry?.heritage,
-        names: namesOf(entry),
-      });
-      expect(fields(createProject(root, CHECKER).getSchema(request)?.entries[0])).toEqual(
-        fields(createProject(root, { analysis: "static" }).getSchema(request)?.entries[0]),
-      );
-    },
-  );
+  it.each([
+    ["Color", "enum", ["Red", "Green", "Blue", "Name", "Shift", "Computed"], []],
+    ["Generic", "interface", ["parent", "value", "items"], ["PkgProps", "HTMLAttributes"]],
+    ["Broken", "interface", ["own"], ["MissingParent"]],
+    ["Alias", "typeAlias", ["value"], []],
+    ["Scalar", "typeAlias", [], []],
+    ["Callback", "typeAlias", [], []],
+  ] as const)("documents %s", (typeName, kind, names, parents) => {
+    const root = writeProject(files);
+    const entry = createProject().getSchema({
+      sourceFile: join(root, "types.ts"),
+      typeName,
+    })?.entries[0];
+    expect(entry).toMatchObject({ name: typeName, kind });
+    expect(namesOf(entry)).toEqual(names);
+    expect((entry?.heritage ?? []).map(({ name }) => name)).toEqual(parents);
+  });
+
+  it("reads the description, tags, source, and type parameters from the declaration", () => {
+    const root = writeProject(files);
+    const sourceFile = join(root, "types.ts");
+    const project = createProject();
+    expect(project.getSchema({ sourceFile, typeName: "Color" })?.entries[0]).toMatchObject({
+      description: "Color docs.",
+      tags: { deprecated: "Use tokens." },
+      source: { filePath: normalize(sourceFile), line: 8 },
+    });
+    expect(project.getSchema({ sourceFile, typeName: "Generic" })?.entries[0]).toMatchObject({
+      description: "Generic docs.",
+      typeParameters: [
+        { name: "T", constraint: { name: "string" }, default: { value: "'a'" } },
+        { name: "U", default: { kind: "array" } },
+      ],
+    });
+  });
 
   it("evaluates enum members with the checker", () => {
     const root = writeProject(files);
-    const entry = createProject(root, CHECKER).getSchema({
+    const entry = createProject().getSchema({
       sourceFile: join(root, "types.ts"),
       typeName: "Color",
     })?.entries[0];
@@ -1372,10 +1279,10 @@ describe("an entry built from the checker alone", () => {
   });
 });
 
-describe("references and related types on the checker path", () => {
+describe("references and related types", () => {
   const schemaOf = (files: Files, typeName = "Target", config: Partial<DocgenConfig> = {}) => {
     const root = writeProject(files);
-    const result = createProject(root, { ...CHECKER, ...config }).getSchemaBuildResult({
+    const result = createProject({ ...config }).getSchemaBuildResult({
       sourceFile: join(root, "target.ts"),
       typeName,
     });
@@ -1499,32 +1406,55 @@ describe("references and related types on the checker path", () => {
     const { entry, related } = schemaOf(
       {
         ...REACT,
+        "shared.ts": "export interface Shared { secret: string }",
         "target.ts": [
           "import type * as React from 'react'",
           "import type { CSSProperties } from 'react'",
+          "import type { Shared as Masked } from './shared'",
           "interface Hidden { secret: string }",
           "export interface Target<T> {",
           "  parameter: T",
           "  library: HTMLElement",
           "  external: CSSProperties",
           "  ignored: Hidden",
+          "  renamed: Masked",
           "  aliased: React.ReactNode",
           "}",
         ].join("\n"),
       },
       "Target",
-      { ignoreTypes: ["Hidden"] },
+      { ignoreTypes: ["Hidden", "Shared"] },
     );
     for (const [name, reference] of [
       ["parameter", "T"],
       ["library", "HTMLElement"],
       ["external", "CSSProperties"],
       ["ignored", "Hidden"],
+      ["renamed", "Masked"],
       ["aliased", "ReactNode"],
     ]) {
       expect(propertyOf(entry, name)?.type).toEqual({ kind: "reference", name: reference });
     }
     expect(related).toEqual([]);
+  });
+
+  it.each(["Shared", "Masked"])("ignores a renamed import by the name %s", (ignored) => {
+    const files = {
+      "shared.ts": "export interface Shared { secret: string }",
+      "target.ts": [
+        "import type { Shared as Masked } from './shared'",
+        "export interface ByHeritage extends Masked { own: string }",
+        "export type ByIntersection = Masked & { own: string }",
+      ].join("\n"),
+    };
+    const byHeritage = schemaOf(files, "ByHeritage", { ignoreTypes: [ignored] }).entry;
+    const byIntersection = schemaOf(files, "ByIntersection", { ignoreTypes: [ignored] }).entry;
+
+    expect(byHeritage?.properties.map((property) => property.name)).toEqual(["own"]);
+    expect(byHeritage?.heritage).toEqual([
+      expect.objectContaining({ name: "Masked", reason: "ignored" }),
+    ]);
+    expect(byIntersection?.properties.map((property) => property.name)).toEqual(["own"]);
   });
 
   it("expands a package type only when external types resolve", () => {
@@ -1582,7 +1512,7 @@ describe("references and related types on the checker path", () => {
       "target.ts":
         "import type { Middle } from './middle'\nexport interface Target { middle: Middle }\n",
     });
-    const project = createProject(root, CHECKER);
+    const project = createProject();
     const request = { sourceFile: join(root, "target.ts"), typeName: "Target" };
     const leaf = () => project.getSchema(request)?.related?.find(({ name }) => name === "Leaf");
     expect(namesOf(leaf())).toEqual(["first"]);
@@ -1597,7 +1527,6 @@ describe("references and related types on the checker path", () => {
       source: "export type Mode = 'a' | 'b'\nexport interface Target { mode: Mode }\n",
       typeName: "Target",
       fileName: "memory.ts",
-      config: CHECKER,
     });
     expect(schema.entries[0].properties[0].type).toEqual({
       kind: "reference",
@@ -1617,8 +1546,8 @@ describe("references and related types on the checker path", () => {
     };
     const root = writeProject(files);
     const request = { sourceFile: join(root, "target.ts"), typeName: "Target" };
-    const fresh = createProject(root, CHECKER).getSchema(request);
-    const project = createProject(root, CHECKER);
+    const fresh = createProject().getSchema(request);
+    const project = createProject();
     project.getSchema({ sourceFile: join(root, "other.ts"), typeName: "Other" });
     expect(project.getSchema(request)).toEqual(fresh);
   });
@@ -1628,7 +1557,7 @@ describe("unresolved members", () => {
   const LABEL = "{\n  /** Label. */\n  label: string\n}";
   const resultOf = (files: Files, typeName = "ButtonProps") => {
     const root = writeProject(files);
-    const result = createProject(root, CHECKER).getSchemaBuildResult({
+    const result = createProject().getSchemaBuildResult({
       sourceFile: join(root, "button.ts"),
       typeName,
     });
@@ -1719,9 +1648,8 @@ describe("unresolved members", () => {
   });
 });
 
-describe("types the checker path converts", () => {
-  const entry = (source: string) =>
-    entryOf({ "types.ts": source + viaChecker("Target") }, "types.ts", "ViaChecker");
+describe("types the checker converts", () => {
+  const entry = (source: string) => entryOf({ "types.ts": source }, "types.ts", "Target");
 
   it("substitutes the type arguments of a generic parent", () => {
     const target = entry(
@@ -1739,7 +1667,6 @@ describe("types the checker path converts", () => {
       { "types.ts": "export interface Target<T> { value: T }" },
       "types.ts",
       "Target",
-      CHECKER,
     );
     expect(propertyOf(target, "value")?.type).toMatchObject({ kind: "reference", name: "T" });
   });
@@ -1986,5 +1913,142 @@ describe("types the checker path converts", () => {
         ["own", false],
       ]),
     );
+  });
+
+  it("keeps the authored names around a part only the checker can compute", () => {
+    const target = entry(
+      [
+        "const SIZES = { sm: 1, md: 2 } as const",
+        "type Id = string",
+        "export interface Target {",
+        "  pair: [Id, keyof typeof SIZES]",
+        "  scalars: [1n, object, never]",
+        "  accessor: { get value(): Id } | Id",
+        "}",
+      ].join("\n"),
+    );
+    expect(propertyOf(target, "pair")?.type).toEqual({
+      kind: "tuple",
+      elements: [
+        expect.objectContaining({ kind: "reference", name: "Id" }),
+        literals("'md'", "'sm'"),
+      ],
+    });
+    expect(propertyOf(target, "scalars")?.type).toMatchObject({
+      kind: "tuple",
+      elements: [
+        { kind: "literal", value: "1n" },
+        { name: "object" },
+        { kind: "intrinsic", name: "never" },
+      ],
+    });
+    expect(propertyOf(target, "accessor")?.type).toMatchObject({
+      kind: "union",
+      members: [
+        { kind: "object", properties: [{ name: "value" }] },
+        { kind: "reference", name: "Id" },
+      ],
+    });
+  });
+
+  it("keeps an inferred type parameter as written", () => {
+    const target = entry(
+      ["export interface Target<T> {", "  awaited: T extends Promise<infer U> ? U : T", "}"].join(
+        "\n",
+      ),
+    );
+    expect(propertyOf(target, "awaited")?.type).toMatchObject({
+      kind: "conditional",
+      extendsType: {
+        kind: "reference",
+        name: "Promise",
+        typeArguments: [{ kind: "infer", name: "U" }],
+      },
+      trueType: { kind: "reference", name: "U" },
+    });
+  });
+
+  it("substitutes a type parameter nested anywhere in a parent's property", () => {
+    const target = entry(
+      [
+        "type Id = string",
+        "interface Box<T> {",
+        "  nested: { value: T }",
+        "  callback: (value: T, extra?: Id) => void",
+        "  method(value: T): void",
+        "  indexed: Box<T>['nested']",
+        "}",
+        "export interface Target extends Box<'a'> {}",
+      ].join("\n"),
+    );
+    const a = { kind: "literal", value: "'a'" };
+    expect(propertyOf(target, "nested")?.type).toMatchObject({
+      kind: "object",
+      properties: [{ name: "value", type: a }],
+    });
+    expect(propertyOf(target, "callback")?.type).toMatchObject({
+      kind: "function",
+      parameters: [
+        { name: "value", type: a, optional: false },
+        { name: "extra", optional: true },
+      ],
+    });
+    expect(propertyOf(target, "method")?.type).toMatchObject({
+      kind: "function",
+      parameters: [{ name: "value", type: a }],
+    });
+    expect(propertyOf(target, "indexed")?.type).toMatchObject({
+      kind: "object",
+      properties: [{ name: "value", type: a }],
+    });
+  });
+
+  it("computes the property of a concrete type, even a scalar one", () => {
+    const target = entry(
+      "interface Field { label: string; self: Field['label'] }\nexport interface Target { label: Field['label']; self: Field['self'] }",
+    );
+    expect(propertyOf(target, "label")?.type).toEqual({ kind: "primitive", name: "string" });
+    expect(propertyOf(target, "self")?.type).toEqual({ kind: "primitive", name: "string" });
+  });
+
+  it("puts project members of a computed union before package ones", () => {
+    const target = entry(
+      [
+        "interface Box<T> { value: T }",
+        "interface Local { a: string }",
+        "export interface Target extends Box<Date | Local> {}",
+      ].join("\n"),
+    );
+    expect(propertyOf(target, "value")?.type).toMatchObject({
+      kind: "union",
+      members: [
+        { kind: "reference", name: "Local" },
+        { kind: "reference", name: "Date" },
+      ],
+    });
+  });
+
+  it("reads a tag named like an Object member as an ordinary tag", () => {
+    const target = entryOf(
+      {
+        "types.ts": [
+          "export interface Target {",
+          "  /**",
+          "   * @constructor",
+          "   * @toString first",
+          "   * @toString second",
+          "   */",
+          "  value: string",
+          "}",
+        ].join("\n"),
+      },
+      "types.ts",
+      "Target",
+      { tags: {} },
+    );
+    expect(propertyOf(target, "value")?.tags).toEqual({
+      constructor: true,
+      tostring: ["first", "second"],
+    });
   });
 });

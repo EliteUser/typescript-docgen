@@ -244,9 +244,8 @@ ${consumerCode("import type { LinkProps } from './types'", "const linkDocs = get
     error?: RegExp;
   }>([
     {
-      name: "fails for malformed scanned source files",
+      name: "ignores a malformed source file no getDocs() call uses",
       files: { "broken.ts": "export interface BrokenProps { label: string\n" },
-      error: /source-parse-failed.*broken\.ts/s,
     },
     {
       name: "fails for a missing explicit tsconfig",
@@ -302,7 +301,6 @@ ${consumerCode("import type { LinkProps } from './types'", "const linkDocs = get
     {
       name: "a malformed imported type source",
       files: { "button.ts": "export interface ButtonProps { label: string\n" },
-      options: { include: ["src/**/*.ts"] },
       code: BUTTON_CONSUMER,
       keepsCode: true,
       warnings: [/source-parse-failed.*button\.ts/s],
@@ -350,7 +348,7 @@ ${consumerCode("import type { LinkProps } from './types'", "const linkDocs = get
         compilerOptions: { baseUrl: ".", paths: { "@shared/*": ["src/shared/*"] } },
       }),
       "src/shared/button.ts":
-        "export interface ButtonProps { /** Root alias label. */ label: string }\n",
+        "export interface ButtonProps {\n  /** Root alias label. */\n  label: string\n}\n",
     });
     const { transform } = setupPlugin(root, { tsconfig: "./tsconfig.json" });
     const transformed = await transform(ALIAS_CONSUMER, join(root, "src", "main.tsx"));

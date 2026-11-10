@@ -4,6 +4,7 @@ Structured TypeScript metadata for custom docs UIs in Vite apps.
 
 ```ts
 import { getDocs } from "@synthfall/oxc-ts-docgen";
+
 import type { ButtonProps } from "./button";
 
 const docs = getDocs<ButtonProps>();
@@ -41,8 +42,9 @@ Published packages support Node.js >=22.13.0.
 
 ```ts
 // vite.config.ts
-import { defineConfig } from "vite";
+
 import { docgenPlugin } from "@synthfall/oxc-ts-docgen-vite";
+import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [
@@ -60,13 +62,19 @@ Create or export the type you want to document:
 ```ts
 // button.ts
 export type ButtonProps = {
-  /** Text shown inside the button. */
+  /**
+   * Text shown inside the button.
+   */
   label: string;
 
-  /** Visual style. */
+  /**
+   * Visual style.
+   */
   variant?: "primary" | "secondary";
 
-  /** Called when the user activates the button. */
+  /**
+   * Called when the user activates the button.
+   */
   onClick?: () => void;
 };
 ```
@@ -76,6 +84,7 @@ Ask for metadata from app code:
 ```ts
 // docs.ts
 import { getDocs } from "@synthfall/oxc-ts-docgen";
+
 import type { ButtonProps } from "./button";
 
 export const buttonDocs = getDocs<ButtonProps>();
@@ -161,6 +170,7 @@ The Vite plugin supports inline `<script>` and
 ```vue
 <script setup lang="ts">
 import { getDocs } from "@synthfall/oxc-ts-docgen";
+
 import type { ButtonProps } from "./button";
 
 const docs = getDocs<ButtonProps>();
@@ -168,7 +178,7 @@ const docs = getDocs<ButtonProps>();
 ```
 
 For best results, keep documented types in exported `.ts` or `.tsx` modules.
-Same-file `.vue` type declarations are not indexed as source targets yet.
+Same-file `.vue` type declarations are not supported as source targets yet.
 
 ## Programmatic API
 
@@ -190,6 +200,10 @@ The package also exports schema/config types, preset names,
 `generateDocsFromSource()`, and `generateDocsResultFromSource()` for a JSON-safe
 result containing `schema`, `dependencies`, and `diagnostics`.
 
+Each of these calls builds a TypeScript program of its own; only the TypeScript
+library files stay parsed between calls. A tool that asks for many types of one
+project, or keeps them up to date, should use `DocgenProject`.
+
 ## CLI
 
 ```bash
@@ -203,17 +217,14 @@ Options may appear before or after the two positional arguments and accept
 either `--name value` or `--name=value`. Run `oxc-ts-docgen --help` for the full
 list. Unknown options, missing values, and invalid `--max-depth` or
 `--external-types` values fail with `[invalid-arguments]`; unreadable or invalid
-config files fail with `[invalid-configuration]`. Both exit with code 1; excluded
-files, unresolved types, and `--fail-on-diagnostics` failures exit with code 2.
+config files fail with `[invalid-configuration]`. Both exit with code 1; unresolved
+types, and `--fail-on-diagnostics` failures exit with code 2.
 
 ## Configuration
 
 ```ts
 docgenPlugin({
-  analysis: "hybrid",
   presets: ["typescript", "react", "dom"],
-  include: ["src/**/*.ts", "src/**/*.tsx"],
-  exclude: ["node_modules/**"],
   ignoreTypes: ["ReactNode"],
   maxDepth: 3,
   tsconfig: "./tsconfig.json",
@@ -224,19 +235,20 @@ docgenPlugin({
 
 Common options:
 
-- `analysis`: `hybrid` or `static`. Hybrid is the default.
-- `presets`: built-in TypeScript, React, and DOM policies. Preset type names such as
-  `ReactNode`, `Node`, or `Promise` stay opaque references only when they are
-  unresolved or declared outside the project; a project type with the same name
-  is documented normally.
-- `include` / `exclude`: positive source-scan globs with braces, character classes,
-  extglobs, `?`, `*`, and `**`. Use `exclude` rather than a leading `!` pattern.
+- `presets`: built-in TypeScript, React, and DOM policies, chosen by where a type is
+  declared: `typescript` covers the TypeScript library files, `dom` the DOM library
+  files, and `react` the `react` and `@types/react` packages, HTML attribute and
+  ARIA interfaces included. Their types stay opaque references even when
+  `externalTypes` is `resolve`, and with `react` a `React.`-qualified name shows
+  unqualified. A project type with the same name, or a type that does not
+  resolve, is not covered.
 - `ignoreTypes`: type names to keep out of expanded output, matched by name wherever
-  they are declared.
-- `maxDepth`: recursive resolution limit.
+  they are declared: the declared name, a qualified one, or the name an import
+  gives the type.
+- `maxDepth`: how deep nested anonymous objects expand; a deeper one shows as text.
+  Named types stay references at any depth.
 - `tsconfig`: TypeScript project config for module and semantic resolution.
 - `externalTypes`: `ignore`, `reference`, or `resolve`.
-- `buildMode`: `indexOnly`, `eagerPublic`, or `eagerAll` startup behavior.
 - `outputMode`: `inline` or `virtual`.
 - `tags`: custom JSDoc tag parsers keyed by tag name.
 - `propFilter`: final callback for including or excluding properties.
@@ -251,22 +263,20 @@ conditionals, references, and other schema containers. For nested callback calls
 property reports `inherited: false` unless its declaration provenance establishes
 inheritance; `sourceFile` and `external` continue to describe the property itself.
 
-Project scanning matches hidden files, always skips `.git`, `node_modules`,
-declaration files, and directory symlinks, and returns normalized absolute paths
-in deterministic order. `include: []` means all `.ts` and `.tsx` source files.
-Unreadable or missing project roots fail with an explicit scan error instead of
-producing a partial index.
+A file is documented when a `getDocs()` call or a generation API asks for one of
+its types: nothing scans the project. JSDoc follows TypeScript, so a comment on
+the same line as the previous token (`{ /** docs */ a: string }`) is not attached
+to `a`; put it on its own line.
 
 ## How It Works
 
 ```txt
-OXC scans and transforms getDocs() calls quickly.
-TypeScript resolves semantic property sets when syntax is not enough.
-Docgen normalizes both paths into one JSON schema.
+OXC finds getDocs() calls and rewrites them.
+The TypeScript checker resolves the types they ask for.
+Docgen turns the result into one JSON schema.
 ```
 
-The output does not expose whether a property came from OXC or TypeScript. Your
-UI only consumes `DocSchema`.
+Your UI only consumes `DocSchema`.
 
 ## More Documentation
 
@@ -284,7 +294,7 @@ compatibility matrix. A `master` push can create a version pull request or
 publish only after all three CI jobs succeed. Publishing requires the `NPM_TOKEN`
 repository secret and emits npm provenance metadata.
 
-Workspace development uses Corepack with pnpm 12.6.0. `pnpm typecheck` covers
+Workspace development uses Corepack with pnpm 12.18.0. `pnpm typecheck` covers
 production code, tests, benchmarks, and performance checks. Package builds use
 TypeScript 6 for semantic analysis and generate ESM and CommonJS entries.
 

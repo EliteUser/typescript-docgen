@@ -8,8 +8,8 @@ describe("resolveConfig", () => {
     expect(() => resolveConfig({ externalTypes: "expand" as unknown as "reference" })).toThrow(
       'Invalid docgen config externalTypes "expand"',
     );
-    expect(() => resolveConfig({ include: ["src/**/*.ts", 1] as unknown as string[] })).toThrow(
-      "Invalid docgen config include. Expected an array of strings.",
+    expect(() => resolveConfig({ ignoreTypes: ["Foo", 1] as unknown as string[] })).toThrow(
+      "Invalid docgen config ignoreTypes. Expected an array of strings.",
     );
     expect(() => resolveConfig({ skipPropsWithoutDoc: "yes" as unknown as boolean })).toThrow(
       "Invalid docgen config skipPropsWithoutDoc. Expected a boolean.",
@@ -23,7 +23,6 @@ describe("resolveConfig", () => {
     const config = resolveConfig({
       maxDepth: 5,
       externalTypes: "resolve",
-      include: ["src/**/*.ts"],
       skipPropsWithName: ["internal"],
       tags: {
         default: (value) => value.trim(),
@@ -32,20 +31,7 @@ describe("resolveConfig", () => {
 
     expect(config.maxDepth).toBe(5);
     expect(config.externalTypes).toBe("resolve");
-    expect(config.include).toEqual(["src/**/*.ts"]);
     expect(config.skipPropsWithName).toEqual(["internal"]);
     expect(config.tags.default(" value ")).toBe("value");
-  });
-
-  it("rejects leading negation patterns and preserves negative extglobs", () => {
-    expect(() => resolveConfig({ include: ["!src/generated/**"] })).toThrow(
-      "Use the exclude option instead of a leading negation pattern.",
-    );
-    expect(() => resolveConfig({ exclude: ["!src/generated/**"] })).toThrow(
-      "Use the exclude option instead of a leading negation pattern.",
-    );
-    expect(resolveConfig({ include: ["src/!(generated)/*.ts"] }).include).toEqual([
-      "src/!(generated)/*.ts",
-    ]);
   });
 });

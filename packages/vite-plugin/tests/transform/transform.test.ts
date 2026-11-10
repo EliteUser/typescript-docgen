@@ -1,9 +1,8 @@
-import type { DocgenConfig, DocgenProjectBuildResult, DocSchema } from "@synthfall/oxc-ts-docgen";
+import type { DocgenConfig, DocSchema } from "@synthfall/oxc-ts-docgen";
 
 import { resolveConfig } from "@synthfall/oxc-ts-docgen";
-import { existsSync } from "node:fs";
 import { SourceMap } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse as parseVueSfc } from "vue/compiler-sfc";
 
@@ -42,10 +41,9 @@ afterEach(() => {
   for (const registry of registries.splice(0)) registry.dispose();
 });
 
-const createRegistry = (root?: string, config: Partial<DocgenConfig> = {}): TypeRegistry => {
-  const registry = new TypeRegistry(resolveConfig(config), { buildMode: "indexOnly" });
+const createRegistry = (config: Partial<DocgenConfig> = {}): TypeRegistry => {
+  const registry = new TypeRegistry(resolveConfig(config));
   registries.push(registry);
-  if (root) registry.initialize(root);
   return registry;
 };
 
@@ -61,7 +59,7 @@ const transform = (code: string, id: string, testOptions: TestOptions = {}) => {
     id,
     options: {
       ...options,
-      compiler: compiler ?? createRegistry(existsSync(id) ? dirname(id) : undefined, config),
+      compiler: compiler ?? createRegistry(config),
     },
   });
 };
@@ -352,7 +350,7 @@ describe("transformGetDocs", () => {
   ])("keeps $name unresolved and recoverable", ({ files, lines, message, watched }) => {
     const { root, consumerFile } = writeConsumerProject(files);
     const code = consumer(...lines);
-    const registry = createRegistry(root);
+    const registry = createRegistry();
     const { messages, onUnresolved } = collectMessages();
     const result = transform(code, consumerFile, { compiler: registry, onUnresolved });
 
@@ -376,7 +374,7 @@ describe("transformGetDocs", () => {
       "broken-docs.ts": "",
       "clean-docs.ts": "",
     });
-    const registry = createRegistry(root);
+    const registry = createRegistry();
     const options = { compiler: registry, failOnUnresolved: true };
 
     expect(() =>
@@ -420,56 +418,6 @@ describe("transformGetDocs", () => {
 
     expect(result?.code).toBe(code);
     expect(result?.deps).toContain(normalize(join(root, "node_modules/local-types/index.ts")));
-  });
-
-  it("surfaces unavailable semantic fallback for registry-backed object targets", () => {
-    const { root, consumerFile } = writeConsumerProject({ "types.ts": "" });
-    const typesFile = normalize(join(root, "types.ts"));
-    const buildResult: DocgenProjectBuildResult = {
-      key: `${typesFile}:BrokenProps`,
-      schema: {
-        version: 1,
-        entries: [
-          {
-            name: "BrokenProps",
-            kind: "typeAlias",
-            description: "",
-            tags: {},
-            typeParameters: [],
-            properties: [],
-            type: { kind: "object", properties: [] },
-            source: { filePath: typesFile, line: 1, column: 0 },
-          },
-        ],
-      },
-      fallbackReason: "semanticFallbackUnavailable",
-      dependencies: [],
-      diagnostics: [],
-      rebuilt: true,
-    };
-    const compiler = {
-      getDiagnostics: () => [],
-      resolveImportedType: () => ({
-        status: "resolved",
-        filePath: typesFile,
-        typeName: "BrokenProps",
-        deps: [typesFile],
-      }),
-      getSchemaBuildResult: () => buildResult,
-      registerFileDependency: () => undefined,
-      registerConsumer: () => undefined,
-      registerConsumerModule: () => undefined,
-    } as unknown as TransformCompiler;
-    const code = consumer("getDocs({ path: './types', symbol: 'BrokenProps' })");
-    const { messages, onUnresolved } = collectMessages();
-    const result = transform(code, consumerFile, { compiler, onUnresolved });
-
-    expect(result!.code).toBe(code);
-    expect(result!.deps).toContain(typesFile);
-    expect(messages.join("\n")).toContain("semantic fallback was unavailable");
-    expect(() => transform(code, consumerFile, { compiler, failOnUnresolved: true })).toThrow(
-      /semantic fallback was unavailable/,
-    );
   });
 
   it("imports virtual schema modules after directives with source maps", () => {
@@ -732,7 +680,7 @@ describe("transformVueSfcGetDocs", () => {
     return transformVueSfcGetDocs({
       code,
       id,
-      options: { ...rest, compiler: compiler ?? createRegistry(undefined, config) },
+      options: { ...rest, compiler: compiler ?? createRegistry(config) },
     });
   };
 
@@ -803,6 +751,18 @@ const linkDocs = getDocs<LinkProps>()
     expect(transformVue(code, "/Skipped.vue", { failOnUnresolved: true })).toBeNull();
   });
 
+  // TypeScript does not read `.vue` files, so a type declared in the SFC itself is not a target.
+  it("leaves a type declared in the SFC itself unresolved", () => {
+    const code = `<script setup lang="ts">\n${IMPORT}\ninterface LocalProps { label: string }\nconst docs = getDocs<LocalProps>()\n</script><template><div /></template>`;
+    const consumerFile = join(writeProject({ "Local.vue": code }), "Local.vue");
+    const { messages, onUnresolved } = collectMessages();
+    const unresolved = /getDocs<LocalProps> could not be resolved from .*Local\.vue/;
+
+    expect(transformVue(code, consumerFile, { onUnresolved })).toBeNull();
+    expect(messages).toEqual([expect.stringMatching(unresolved)]);
+    expect(() => transformVue(code, consumerFile, { failOnUnresolved: true })).toThrow(unresolved);
+  });
+
   it.each(["", ' lang="js"', ' lang="jsx"', ' lang="ts"', ' lang="tsx"'])(
     "transforms a script with language attribute %s",
     (attribute) => {
@@ -826,7 +786,7 @@ const linkDocs = getDocs<LinkProps>()
     const { consumerFile } = writeConsumerProject(
       {
         "types.ts":
-          "export interface ButtonProps { /** closes </script> and <!-- safely */ label: string }\n",
+          "export interface ButtonProps {\n  /** closes </script> and <!-- safely */\n  label: string\n}\n",
       },
       "Hostile.vue",
     );

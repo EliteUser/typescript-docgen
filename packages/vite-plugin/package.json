@@ -52,14 +52,14 @@
   },
   "dependencies": {
     "@synthfall/oxc-ts-docgen": "workspace:*",
-    "@vue/compiler-sfc": "^3.5.43",
-    "magic-string": "^1.4.2",
-    "oxc-parser": "^0.151.0"
+    "@vue/compiler-sfc": "^3.5.45",
+    "magic-string": "^1.4.5",
+    "oxc-parser": "^0.157.0"
   },
   "devDependencies": {
-    "@types/node": "^24.13.6",
+    "@types/node": "^24.19.2",
     "oxc-walker": "^1.1.1",
-    "vite": "^8.3.1"
+    "vite": "^8.3.6"
   },
   "peerDependencies": {
     "vite": "^7.0.0 || ^8.0.0"

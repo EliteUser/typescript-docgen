@@ -2,8 +2,8 @@ import type * as TypeScript from "typescript";
 
 import type { DocgenConfig } from "../public/config";
 import type { DocFnParam, DocProperty, DocType } from "../schema/doc-schema";
-import type { JSDocData } from "../utils/jsdoc";
 import type { SemanticResolverContext } from "./semantic-doc-type-builder";
+import type { JSDocData } from "./semantic-source";
 
 import { normalizeBooleanLiteralUnion, removeIntrinsicUnionMembers } from "../model/doc-type-utils";
 import { isExternalPath } from "../utils/path-utils";
@@ -19,10 +19,7 @@ import {
   isRestParameter,
   semanticSourceLocation,
 } from "./semantic-source";
-import {
-  buildIgnoredTypeAnnotation,
-  buildPropertyTypeAnnotation,
-} from "./semantic-type-annotation";
+import { buildPropertyTypeAnnotation } from "./semantic-type-annotation";
 
 /**
  * Package declarations stay out of semantic output unless external types resolve.
@@ -219,7 +216,7 @@ export const buildSemanticProperty = (options: {
   const type = context.checker.getTypeOfSymbol(symbol);
   const jsdoc = getPropertyJSDoc(context, candidate);
   const optional = Boolean(symbol.flags & context.ts.SymbolFlags.Optional);
-  const annotationType = buildPropertyTypeAnnotation({ context, declarations, type });
+  const annotationType = buildPropertyTypeAnnotation({ context, declarations, type, depth });
   const docType =
     annotationType ??
     buildSemanticDocType({
@@ -284,19 +281,19 @@ export const buildSemanticFnParam = (options: {
     ? context.checker.getTypeOfSymbolAtLocation(symbol, declaration)
     : context.checker.getAnyType();
   const annotationType = declaration
-    ? buildIgnoredTypeAnnotation({ context, declaration })
+    ? buildPropertyTypeAnnotation({ context, declarations: [declaration], type, depth })
     : undefined;
+  const docType = annotationType ?? buildSemanticDocType({ context, type, depth });
+  const optional = Boolean(
+    declaration &&
+    context.ts.isParameter(declaration) &&
+    context.checker.isOptionalParameter(declaration),
+  );
 
   return {
     name: symbol.getName(),
-    type:
-      annotationType ??
-      buildSemanticDocType({
-        context,
-        type,
-        depth,
-      }),
-    optional: Boolean(symbol.flags & context.ts.SymbolFlags.Optional),
+    type: optional ? removeUndefinedFromDocType(docType) : docType,
+    optional,
     rest: isRestParameter(context.ts, declaration),
   };
 };

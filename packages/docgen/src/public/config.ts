@@ -41,34 +41,18 @@ export type PropFilterContext = {
 export type DocTagParser = (value: string) => DocTagValue;
 export type DocgenConfig = {
   /**
-   * Analysis strategy: hybrid uses TypeScript semantic fallback when static extraction is
-   * insufficient. `checker` is a temporary switch for simplification item 1.2 and goes away with
-   * this option in item 1.6.
-   */
-  analysis: "hybrid" | "static" | "checker";
-  /**
    * Built-in ignore/filter/display preset names to apply.
    */
   presets: DocgenPresetName[];
   /**
-   * Positive project scan globs included by adapter-level indexing. Supports standard braces,
-   * character classes, extglobs, question marks, stars, and globstars. Use `exclude` instead of
-   * leading negation patterns.
-   */
-  include: string[];
-  /**
-   * Positive project scan globs excluded by adapter-level indexing. Uses the same standard glob
-   * syntax as `include`.
-   */
-  exclude: string[];
-  /**
    * Type names that should remain references instead of being expanded, matched by name wherever
-   * they are declared. Preset names apply separately and only to types declared outside the
-   * project.
+   * they are declared, including the name an import gives the type. Preset names apply separately
+   * and only to types declared outside the project.
    */
   ignoreTypes: string[];
   /**
-   * Maximum nested type-conversion depth before emitting an unresolved fallback.
+   * How deep nested anonymous objects expand before showing as unresolved text. Named types stay
+   * references at any depth.
    */
   maxDepth: number;
   /**
@@ -102,10 +86,7 @@ export type DocgenConfig = {
   skipPropsFromExternalFiles: boolean;
 };
 export const DEFAULT_CONFIG: DocgenConfig = {
-  analysis: "hybrid",
   presets: [...DEFAULT_PRESETS],
-  include: ["**/*.ts", "**/*.tsx"],
-  exclude: ["**/node_modules/**", "**/*.test.ts", "**/*.spec.ts"],
   ignoreTypes: [],
   maxDepth: 3,
   externalTypes: "reference",
@@ -118,19 +99,12 @@ export const DEFAULT_CONFIG: DocgenConfig = {
 };
 export const resolveConfig = (partial?: Partial<DocgenConfig>): DocgenConfig => {
   const options = partial ?? {};
-  const analysis = normalizeAnalysis(options.analysis);
   const presets = normalizePresets(options.presets ?? DEFAULT_CONFIG.presets);
-  const tags = normalizeTagParsers({
-    ...DEFAULT_CONFIG.tags,
-    ...normalizeTagParserOption(options.tags),
-  });
+  const tags = normalizeTagParsers(options.tags);
   return {
     ...DEFAULT_CONFIG,
     ...options,
-    analysis,
     presets,
-    include: normalizeGlobArrayOption("include", options.include) ?? [...DEFAULT_CONFIG.include],
-    exclude: normalizeGlobArrayOption("exclude", options.exclude) ?? [...DEFAULT_CONFIG.exclude],
     ignoreTypes: [...new Set(normalizeStringArrayOption("ignoreTypes", options.ignoreTypes))],
     maxDepth: normalizeMaxDepth(options.maxDepth),
     externalTypes: normalizeExternalTypes(options.externalTypes),
@@ -148,15 +122,6 @@ export const resolveConfig = (partial?: Partial<DocgenConfig>): DocgenConfig => 
 };
 export const createConfigHash = (config: DocgenConfig): string => {
   return hashString(stableSerialize(config));
-};
-const normalizeAnalysis = (value: unknown): DocgenConfig["analysis"] => {
-  const analysis = value ?? DEFAULT_CONFIG.analysis;
-  if (analysis !== "hybrid" && analysis !== "static" && analysis !== "checker") {
-    throw new Error(
-      `Invalid docgen config analysis "${String(analysis)}". Expected "hybrid" or "static".`,
-    );
-  }
-  return analysis;
 };
 const normalizePresets = (values: unknown): DocgenPresetName[] => {
   if (!Array.isArray(values) || !values.every((value) => typeof value === "string")) {
@@ -198,21 +163,6 @@ const normalizeStringArrayOption = (name: string, value: unknown): string[] | un
   }
   return [...value];
 };
-const normalizeGlobArrayOption = (name: string, value: unknown): string[] | undefined => {
-  const patterns = normalizeStringArrayOption(name, value);
-  if (!patterns) {
-    return undefined;
-  }
-  const negativePattern = patterns.find(
-    (pattern) => pattern.startsWith("!") && !pattern.startsWith("!("),
-  );
-  if (negativePattern) {
-    throw new Error(
-      `Invalid docgen config ${name} pattern "${negativePattern}". Use the exclude option instead of a leading negation pattern.`,
-    );
-  }
-  return patterns;
-};
 const normalizeOptionalStringOption = (name: string, value: unknown): string | undefined => {
   if (value === undefined) {
     return undefined;
@@ -240,9 +190,12 @@ const normalizeOptionalFunctionOption = <T>(name: string, value: T | undefined):
   }
   return value;
 };
-const normalizeTagParserOption = (value: unknown): Record<string, DocTagParser> | undefined => {
+/**
+ * Tag names are matched in lower case.
+ */
+const normalizeTagParsers = (value: unknown): Record<string, DocTagParser> => {
   if (value === undefined) {
-    return undefined;
+    return {};
   }
   if (!isRecord(value)) {
     throw new Error("Invalid docgen config tags. Expected an object of functions.");
@@ -252,16 +205,9 @@ const normalizeTagParserOption = (value: unknown): Record<string, DocTagParser> 
     if (typeof parser !== "function") {
       throw new Error(`Invalid docgen config tags.${name}. Expected a function.`);
     }
-    tags[name] = parser as DocTagParser;
+    tags[name.toLowerCase()] = parser as DocTagParser;
   }
   return tags;
-};
-const normalizeTagParsers = (tags: Record<string, DocTagParser>): Record<string, DocTagParser> => {
-  const normalized: Record<string, DocTagParser> = {};
-  for (const [name, parser] of Object.entries(tags)) {
-    normalized[name.toLowerCase()] = parser;
-  }
-  return normalized;
 };
 const stableSerialize = (value: unknown): string => {
   if (value === null) {

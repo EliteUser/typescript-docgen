@@ -108,7 +108,12 @@ const TypeLink = ({ label, entry, related }: TypeLinkProps) => {
         role="dialog"
         aria-label={`Type ${entry.name}`}
         className={styles.popover}
-        onBeforeToggle={(event) => setOpen(event.newState === "open")}
+        onBeforeToggle={(event) => {
+          // React delivers the event of a nested popover here too.
+          if (event.target === event.currentTarget) {
+            setOpen(event.newState === "open");
+          }
+        }}
       >
         {open && (
           <>

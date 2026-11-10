@@ -1,7 +1,6 @@
 import type {
   DocSchema,
   DocgenConfig,
-  DocgenProjectBuildMode,
   DocgenProjectBuildResult,
   DocgenProjectDiagnostic,
   DocgenProjectImportedType,
@@ -21,8 +20,8 @@ export class TypeRegistry {
   private readonly consumers = new ConsumerGraph();
   private readonly project: DocgenProject;
 
-  constructor(config: DocgenConfig, options: { buildMode?: DocgenProjectBuildMode } = {}) {
-    this.project = new DocgenProject({ config, buildMode: options.buildMode });
+  constructor(config: DocgenConfig) {
+    this.project = new DocgenProject({ config });
   }
   getConfigHash(): string {
     return this.project.getConfigHash();
@@ -32,9 +31,6 @@ export class TypeRegistry {
   }
   dispose(): void {
     this.project.dispose();
-  }
-  initialize(rootDir: string): void {
-    this.project.initialize(rootDir);
   }
   /**
    * Refreshes `filePath` in core and returns every consumer module id affected by the change.

@@ -14,10 +14,9 @@ afterEach(() => {
   for (const registry of registries.splice(0)) registry.dispose();
 });
 
-const createRegistry = (root: string, config: Partial<DocgenConfig> = {}): TypeRegistry => {
-  const registry = new TypeRegistry(resolveConfig(config), { buildMode: "indexOnly" });
+const createRegistry = (config: Partial<DocgenConfig> = {}): TypeRegistry => {
+  const registry = new TypeRegistry(resolveConfig(config));
   registries.push(registry);
-  registry.initialize(root);
   return registry;
 };
 
@@ -29,7 +28,7 @@ describe("TypeRegistry consumer ownership", () => {
     const typesFile = join(root, "types.ts");
     const consumerFile = join(root, "consumer.ts");
 
-    const registry = createRegistry(root);
+    const registry = createRegistry();
     registry.getSchema("Props", typesFile);
     registry.registerConsumer({
       consumerModule: consumerFile,
@@ -52,7 +51,7 @@ describe("TypeRegistry consumer ownership", () => {
     const missingFile = join(root, "missing.ts");
     const consumerFile = join(root, "consumer.ts");
 
-    const registry = createRegistry(root);
+    const registry = createRegistry();
     registry.registerFileDependency(consumerFile, missingFile);
 
     expect(registry.invalidateFile(missingFile)).toEqual([normalize(consumerFile)]);
@@ -67,7 +66,7 @@ describe("TypeRegistry consumer ownership", () => {
     const dependencyFile = join(root, "dependency.ts");
     const consumerFile = join(root, "consumer.ts");
 
-    const registry = createRegistry(root);
+    const registry = createRegistry();
     registry.registerConsumer({
       consumerModule: consumerFile,
       typeName: "Props",
@@ -89,7 +88,7 @@ describe("TypeRegistry consumer ownership", () => {
     const firstConsumer = join(root, "first.ts");
     const secondConsumer = join(root, "second.ts");
 
-    const registry = createRegistry(root, { tsconfig });
+    const registry = createRegistry({ tsconfig });
     registry.registerConsumerModule(firstConsumer);
     registry.registerConsumerModule(secondConsumer);
     writeFileSync(

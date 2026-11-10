@@ -2,7 +2,14 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { generateDocs, generateDocsFromSource, resolveConfig } from "../../src/index";
+import type { DocgenPresetName } from "../../src/index";
+
+import {
+  DEFAULT_CONFIG,
+  generateDocs,
+  generateDocsFromSource,
+  resolveConfig,
+} from "../../src/index";
 import { writeProject } from "../support/project";
 
 const reactPackage = (types: string): Record<string, string> => ({
@@ -11,7 +18,7 @@ const reactPackage = (types: string): Record<string, string> => ({
 });
 
 describe("docgen presets", () => {
-  it("expands project types whose names match preset ignore lists", () => {
+  it("expands project types named like types of a preset", () => {
     const schema = generateDocsFromSource({
       source:
         "export interface Node { label: string }\nexport interface TreeProps extends Node { root: Node; children: ReactNode }",
@@ -125,7 +132,9 @@ describe("docgen presets", () => {
     expect(ignored.related).toEqual([]);
   });
 
-  it("uses React preset fallback triggers for qualified external helper props", () => {
+  // Presets match by where a type is declared, so every type of the React package stays opaque, not
+  // only the ones a name list used to cover.
+  it("resolves props of a React helper only without the react preset", () => {
     const root = writeProject(
       reactPackage(`
         export interface AnchorProps {
@@ -154,20 +163,80 @@ describe("docgen presets", () => {
       `,
     );
 
-    const result = generateDocs({
-      filePath,
-      typeName: "LinkProps",
-      config: { externalTypes: "resolve" },
+    const names = (presets?: DocgenPresetName[]) =>
+      generateDocs({
+        filePath,
+        typeName: "LinkProps",
+        config: { externalTypes: "resolve", presets },
+      }).entries[0].properties.map((prop) => prop.name);
+
+    expect(names()).toEqual(["label"]);
+    expect(names(["typescript", "dom"])).toEqual(["label", "href", "target"]);
+  });
+
+  it.each([
+    [
+      "react",
+      "import type { Extra } from 'react'\nexport interface Target extends Extra {",
+      "extra",
+    ],
+    ["dom", "export interface Target extends HTMLElement {", "title"],
+    ["typescript", "export interface Target extends Array<string> {", "length"],
+  ] as const)(
+    "hides what the %s preset declares when external types resolve",
+    (preset, head, hidden) => {
+      const root = writeProject({
+        "node_modules/@types/react/package.json": JSON.stringify({
+          name: "@types/react",
+          types: "index.d.ts",
+        }),
+        "node_modules/@types/react/index.d.ts": "export interface Extra { extra?: string }",
+        "tsconfig.json": JSON.stringify({ compilerOptions: { lib: ["ES2023", "DOM"] } }),
+        "target.ts": `${head}\n  own: string\n}\n`,
+      });
+      const names = (presets: DocgenPresetName[]) =>
+        generateDocs({
+          filePath: join(root, "target.ts"),
+          typeName: "Target",
+          config: { externalTypes: "resolve", presets },
+        }).entries[0].properties.map((prop) => prop.name);
+
+      expect(names(["typescript", "react", "dom"])).toEqual(["own"]);
+      expect(names(DEFAULT_CONFIG.presets.filter((name) => name !== preset))).toContain(hidden);
+    },
+  );
+
+  it("reports a parent from the React package as ignored", () => {
+    const root = writeProject({
+      ...reactPackage("export interface ButtonHTMLAttributes { disabled?: boolean }"),
+      "button.ts":
+        "import type { ButtonHTMLAttributes } from 'react'\nexport interface ButtonProps extends ButtonHTMLAttributes { label: string }\n",
+    });
+    const reasons = (presets?: DocgenPresetName[]) =>
+      generateDocs({
+        filePath: join(root, "button.ts"),
+        typeName: "ButtonProps",
+        config: { presets },
+      }).entries[0].heritage?.map(({ reason }) => reason);
+
+    expect(reasons()).toEqual(["ignored"]);
+    expect(reasons(["typescript"])).toEqual(["externalReference"]);
+  });
+
+  it("shows any React-qualified name without a target unqualified", () => {
+    const result = generateDocsFromSource({
+      source: "interface PublicProps { element?: React.JSX.Element; handler?: React.UnlistedType }",
+      typeName: "PublicProps",
+      fileName: "preset-alias.ts",
     });
 
-    expect(result.entries[0].properties.map((prop) => prop.name)).toEqual([
-      "label",
-      "href",
-      "target",
+    expect(result.entries[0].properties.map((prop) => prop.type)).toEqual([
+      { kind: "reference", name: "JSX.Element" },
+      { kind: "reference", name: "UnlistedType" },
     ]);
   });
 
-  it("keeps authored display aliases when semantic fallback resolves polymorphic props", () => {
+  it("keeps authored display aliases when the checker resolves polymorphic props", () => {
     const root = writeProject(
       reactPackage(`
         export interface ReactElement<P = unknown, T = unknown> {
@@ -324,7 +393,7 @@ describe("docgen presets", () => {
     ]);
   });
 
-  it("keeps imported Omit heritage props when native attributes trigger semantic fallback", () => {
+  it("keeps imported Omit heritage props next to native attributes", () => {
     const root = writeProject(
       reactPackage(`
         export type ReactNode = string | number | null

@@ -1,14 +1,14 @@
 import type * as TypeScript from "typescript";
 
 import type { DocgenConfig } from "../public/config";
-import type { ResolverDiagnostic } from "../resolver/module-resolver";
 import type { DocType, DocTypeReferenceTarget } from "../schema/doc-schema";
+import type { ResolverDiagnostic } from "../utils/diagnostics";
 
 import { createReferenceDocType } from "../model/doc-type-factory";
 import { resolvePresetDisplayAlias } from "../public/presets";
 import { isIgnoredTypeName } from "../resolver/ignored-types";
 import { normalizePath } from "../utils/path-utils";
-import { isProjectSemanticDeclaration } from "./semantic-source";
+import { getPresetDeclarationFile, isProjectSemanticDeclaration } from "./semantic-source";
 
 export type SemanticTargetDeclaration =
   | TypeScript.InterfaceDeclaration
@@ -40,10 +40,7 @@ type SemanticReferenceContext = {
   ts: typeof TypeScript;
   checker: TypeScript.TypeChecker;
   config: Pick<DocgenConfig, "externalTypes" | "ignoreTypes" | "presets">;
-  /**
-   * Absent on the hybrid path, where `reference-annotation` links references after the fact.
-   */
-  links?: SemanticReferenceLinks;
+  links: SemanticReferenceLinks;
 };
 
 export const isSemanticTargetDeclaration = (
@@ -139,8 +136,12 @@ const linkReferenceTarget = (
     return undefined;
   }
   const isProject = isProjectSemanticDeclaration(declaration);
+  const file = getPresetDeclarationFile(links.program, declaration);
   if (
-    isIgnoredTypeName({ config, name, isProjectType: () => isProject }) ||
+    // An import can rename the type; `ignoreTypes` names what it declares too.
+    [name, declaration.name.text].some((candidate) =>
+      isIgnoredTypeName({ config, name: candidate, file }),
+    ) ||
     (!isProject &&
       (config.externalTypes !== "resolve" ||
         links.program.isSourceFileDefaultLibrary(declaration.getSourceFile())))
@@ -163,9 +164,6 @@ export const buildSemanticReference = (options: {
 }): DocType => {
   const { context, symbol, name, typeArguments } = options;
   const { links, config } = context;
-  if (!links) {
-    return createReferenceDocType({ name, typeArguments });
-  }
   const target = linkReferenceTarget(context, links, symbol, name);
   return createReferenceDocType({
     name: target ? name : resolvePresetDisplayAlias(config.presets, name),

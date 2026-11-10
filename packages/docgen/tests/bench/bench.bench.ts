@@ -1,13 +1,12 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { afterAll, describe, test } from "vitest";
 
 import { DocgenProject, generateDocs, generateDocsFromSource } from "../../src/index";
-import { generateDocsResultWithResolver } from "../../src/public/api";
 import { resolveConfig } from "../../src/public/config";
 import { TypeResolver } from "../../src/resolver/resolver";
-import { TypeScriptSemanticService } from "../../src/semantic/semantic-service";
+import { buildDocSchema } from "../../src/schema/schema-build";
 import { writeScaledProject } from "../support/perf";
 import { writeFiles } from "../support/project";
 
@@ -70,7 +69,7 @@ const semanticFile = join(
   "types.ts",
 );
 
-const hybridLinkRoot = writeRoot({
+const linkRoot = writeRoot({
   "native.ts": [
     "export interface AnchorProps {",
     "  /** Link target URL. */",
@@ -106,7 +105,7 @@ const hmrRoot = writeRoot({
   ].join("\n"),
 });
 
-const largeFallbackFiles: Record<string, string> = {
+const largeSemanticFiles: Record<string, string> = {
   "tsconfig.json": strictTsconfig,
   "src/tokens/index.ts": Array.from(
     { length: 72 },
@@ -178,53 +177,46 @@ const largeFallbackFiles: Record<string, string> = {
   ].join("\n"),
 };
 for (let index = 0; index < 72; index++) {
-  largeFallbackFiles[`src/tokens/token-${index}.ts`] =
+  largeSemanticFiles[`src/tokens/token-${index}.ts`] =
     `export type Token${index} = 'token-${index}' | 'token-${index}-active'\n`;
 }
-const largeFallbackRoot = writeRoot(largeFallbackFiles);
-const largeLinkFile = join(largeFallbackRoot, "src", "components", "link.ts");
+const largeSemanticRoot = writeRoot(largeSemanticFiles);
+const largeLinkFile = join(largeSemanticRoot, "src", "components", "link.ts");
 
 const largeProject = writeScaledProject(180);
 roots.push(largeProject.root);
 
-const repeatedFallbackConfig = resolveConfig();
-const repeatedFallbackResolver = new TypeResolver(repeatedFallbackConfig);
+const repeatedSemanticConfig = resolveConfig();
+const repeatedSemanticResolver = new TypeResolver(repeatedSemanticConfig);
 const buildLargeLink = (resolver: TypeResolver, config = resolver.config) =>
-  generateDocsResultWithResolver({
+  buildDocSchema({
     filePath: largeLinkFile,
     typeName: "LargeLinkProps",
     resolver,
     config,
   });
-buildLargeLink(repeatedFallbackResolver, repeatedFallbackConfig);
-const warmSemanticService = new TypeScriptSemanticService({
-  config: resolveConfig(),
-  rootFiles: [semanticFile],
-  currentDirectory: dirname(semanticFile),
-});
+buildLargeLink(repeatedSemanticResolver, repeatedSemanticConfig);
+const warmResolver = new TypeResolver(resolveConfig());
+const warmSemanticService = warmResolver.getProjectSemanticService(semanticFile);
+warmSemanticService.ensureFile(semanticFile);
 warmSemanticService.getProgram();
-const leafRefreshProject = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
-leafRefreshProject.initialize(largeProject.root);
+const leafRefreshProject = new DocgenProject({ config: resolveConfig() });
 leafRefreshProject.getSchemaBuildResult({
   typeName: "TargetProps",
   sourceFile: largeProject.targetFile,
 });
-const broadRefreshProject = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
-broadRefreshProject.initialize(largeProject.root);
 
 afterAll(() => {
-  warmSemanticService.dispose();
-  repeatedFallbackResolver.dispose();
+  warmResolver.dispose();
+  repeatedSemanticResolver.dispose();
   leafRefreshProject.dispose();
-  broadRefreshProject.dispose();
   for (const root of roots) {
     rmSync(root, { force: true, recursive: true });
   }
 });
 
-const refreshAfterBuild = (root: string, sourceFile: string, typeName: string, file: string) => {
-  const project = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
-  project.initialize(root);
+const refreshAfterBuild = (sourceFile: string, typeName: string, file: string) => {
+  const project = new DocgenProject({ config: resolveConfig() });
   project.getSchemaBuildResult({ typeName, sourceFile });
   project.refreshFile(file);
   project.dispose();
@@ -266,13 +258,11 @@ describe("benchmarks", () => {
 
   test("semantic service cold program creation", async ({ bench }) => {
     await bench("semantic service cold program creation", () => {
-      const service = new TypeScriptSemanticService({
-        config: resolveConfig(),
-        rootFiles: [semanticFile],
-        currentDirectory: dirname(semanticFile),
-      });
+      const resolver = new TypeResolver(resolveConfig());
+      const service = resolver.getProjectSemanticService(semanticFile);
+      service.ensureFile(semanticFile);
       service.getProgram();
-      service.dispose();
+      resolver.dispose();
     }).run();
   });
 
@@ -282,65 +272,45 @@ describe("benchmarks", () => {
     }).run();
   });
 
-  test("hybrid LinkProps semantic fallback", async ({ bench }) => {
-    await bench("hybrid LinkProps semantic fallback", () => {
-      generateDocs({ filePath: join(hybridLinkRoot, "link.ts"), typeName: "LinkProps" });
+  test("conditional LinkProps", async ({ bench }) => {
+    await bench("conditional LinkProps", () => {
+      generateDocs({ filePath: join(linkRoot, "link.ts"), typeName: "LinkProps" });
     }).run();
   });
 
-  test("large static-only schema build baseline", async ({ bench }) => {
-    await bench("large static-only schema build baseline", () => {
-      generateDocs({
-        filePath: join(largeFallbackRoot, "src", "components", "static-card.ts"),
-        typeName: "StaticCardProps",
-        config: { analysis: "static" },
-      });
-    }).run();
-  });
-
-  test("large first semantic fallback schema build", async ({ bench }) => {
-    await bench("large first semantic fallback schema build", () => {
+  test("large first semantic schema build", async ({ bench }) => {
+    await bench("large first semantic schema build", () => {
       const resolver = new TypeResolver(resolveConfig());
       buildLargeLink(resolver);
       resolver.dispose();
     }).run();
   });
 
-  test("large repeated semantic fallback schema build", async ({ bench }) => {
-    await bench("large repeated semantic fallback schema build", () => {
-      buildLargeLink(repeatedFallbackResolver, repeatedFallbackConfig);
+  test("large repeated semantic schema build", async ({ bench }) => {
+    await bench("large repeated semantic schema build", () => {
+      buildLargeLink(repeatedSemanticResolver, repeatedSemanticConfig);
     }).run();
   });
 
   test("project source refresh", async ({ bench }) => {
     await bench("project source refresh", () => {
-      refreshAfterBuild(hmrRoot, join(hmrRoot, "link.ts"), "LinkProps", join(hmrRoot, "native.ts"));
+      refreshAfterBuild(join(hmrRoot, "link.ts"), "LinkProps", join(hmrRoot, "native.ts"));
     }).run();
   });
 
-  test("large semantic fallback project refresh", async ({ bench }) => {
-    await bench("large semantic fallback project refresh", () => {
+  test("large semantic project refresh", async ({ bench }) => {
+    await bench("large semantic project refresh", () => {
       refreshAfterBuild(
-        largeFallbackRoot,
         largeLinkFile,
         "LargeLinkProps",
-        join(largeFallbackRoot, "src", "native", "anchor.ts"),
+        join(largeSemanticRoot, "src", "native", "anchor.ts"),
       );
     }).run();
   });
 
-  test("large project indexOnly startup", async ({ bench }) => {
-    await bench("large project indexOnly startup", () => {
-      const project = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
-      project.initialize(largeProject.root);
-      project.dispose();
-    }).run();
-  });
-
-  test("large project indexOnly startup plus lazy schema build", async ({ bench }) => {
-    await bench("large project indexOnly startup plus lazy schema build", () => {
-      const project = new DocgenProject({ config: resolveConfig(), buildMode: "indexOnly" });
-      project.initialize(largeProject.root);
+  test("large project first schema build", async ({ bench }) => {
+    await bench("large project first schema build", () => {
+      const project = new DocgenProject({ config: resolveConfig() });
       project.getSchemaBuildResult({
         typeName: "TargetProps",
         sourceFile: largeProject.targetFile,
@@ -357,7 +327,7 @@ describe("benchmarks", () => {
 
   test("large project config refresh", async ({ bench }) => {
     await bench("large project config refresh", () => {
-      broadRefreshProject.refreshFile(largeProject.configFile);
+      leafRefreshProject.refreshFile(largeProject.configFile);
     }).run();
   });
 });
