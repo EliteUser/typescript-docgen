@@ -20,8 +20,8 @@ export class TypeRegistry {
   private readonly consumers = new ConsumerGraph();
   private readonly project: DocgenProject;
 
-  constructor(config: DocgenConfig) {
-    this.project = new DocgenProject({ config });
+  constructor(config: DocgenConfig, cacheDir?: string) {
+    this.project = new DocgenProject({ config, cacheDir });
   }
   getConfigHash(): string {
     return this.project.getConfigHash();

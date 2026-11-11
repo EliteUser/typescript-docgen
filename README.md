@@ -250,6 +250,8 @@ Common options:
 - `tsconfig`: TypeScript project config for module and semantic resolution.
 - `externalTypes`: `ignore`, `reference`, or `resolve`.
 - `outputMode`: `inline` or `virtual`.
+- `cache`: keep schemas in Vite's `cacheDir` between dev server runs (default
+  `true`). See [Dev Server Cache](#dev-server-cache).
 - `tags`: custom JSDoc tag parsers keyed by tag name.
 - `propFilter`: final callback for including or excluding properties.
 - `skipPropsWithName`: property names to omit.
@@ -267,6 +269,28 @@ A file is documented when a `getDocs()` call or a generation API asks for one of
 its types: nothing scans the project. JSDoc follows TypeScript, so a comment on
 the same line as the previous token (`{ /** docs */ a: string }`) is not attached
 to `a`; put it on its own line.
+
+## Dev Server Cache
+
+`vite serve` keeps the schemas it built in `node_modules/.vite/oxc-ts-docgen`
+(under Vite's `cacheDir`). The next dev server serves a schema whose files did
+not change without loading TypeScript, so its first page opens as fast as a page
+without `getDocs()`. The first edit that reaches a restored schema loads
+TypeScript, which costs what a cold start does.
+
+- Only `vite serve` uses the cache. `vite build` neither reads nor writes it, and
+  `vite build --watch` keeps its project in memory between rebuilds.
+- The cache is written only in a project with a package manager lockfile, and only
+  successful schemas are kept.
+- A changed tsconfig, lockfile, or file with global declarations discards the whole
+  cache; a changed source file discards the schemas that depend on it. A lockfile
+  change while the server runs also rebuilds every schema, so packages installed
+  meanwhile are read again.
+- A file is considered unchanged while its size and modification time are; when
+  they differ, its content decides.
+- `propFilter` and `tags` are keyed by their source text. Values they read from
+  outside, such as an imported list, are not: after changing one, delete the
+  cache directory or set `cache: false`.
 
 ## How It Works
 

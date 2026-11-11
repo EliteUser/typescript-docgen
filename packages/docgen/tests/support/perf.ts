@@ -20,6 +20,7 @@ export type ScaledProject = {
 export const writeScaledProject = (modelCount: number): ScaledProject => {
   const root = mkdtempSync(join(tmpdir(), "oxc-docgen-scaled-"));
   const files: Record<string, string> = {
+    "pnpm-lock.yaml": "lockfileVersion: '9.0'",
     "tsconfig.json": JSON.stringify({
       compilerOptions: { moduleResolution: "Bundler" },
       include: ["src/**/*.ts"],

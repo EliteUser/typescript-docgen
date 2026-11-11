@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { DocgenProject } from "../../src/index";
 
 import { createProject, normalize, writeFiles, writeProject } from "../support/project";
+import { importCoreWithoutTypeScript, isTypeScriptLoaded } from "../support/typescript-load";
 
 const propertyNames = (project: DocgenProject, sourceFile: string, typeName: string) =>
   project
@@ -349,6 +350,48 @@ describe("DocgenProject", () => {
         }),
       ]),
     );
+  });
+
+  it("resolves an import again once a file it went through changes", () => {
+    const root = writeProject({
+      "a.ts": "export interface AProps { a: string }\n",
+      "b.ts": "export interface AProps { b: string }\n",
+      "index.ts": "export type { AProps } from './a'\n",
+      "consumer.ts": "export {}\n",
+    });
+    const project = createProject();
+    const options = {
+      specifier: "./index",
+      importedName: "AProps",
+      fromFile: join(root, "consumer.ts"),
+    };
+    expect(project.resolveImportedType(options)).toMatchObject({
+      filePath: normalize(join(root, "a.ts")),
+    });
+
+    writeFileSync(join(root, "index.ts"), "export type { AProps } from './b'\n");
+    project.refreshFile(join(root, "index.ts"));
+
+    expect(project.resolveImportedType(options)).toMatchObject({
+      filePath: normalize(join(root, "b.ts")),
+    });
+  });
+
+  it("loads a configured tsconfig only once asked for diagnostics", async () => {
+    const root = writeProject({ "tsconfig.json": JSON.stringify({ include: [123] }) });
+    const core = await importCoreWithoutTypeScript();
+    const project = new core.DocgenProject({
+      config: core.resolveConfig({ tsconfig: join(root, "tsconfig.json") }),
+    });
+    try {
+      expect(isTypeScriptLoaded()).toBe(false);
+      expect(project.getDiagnostics()).toEqual([
+        expect.objectContaining({ code: "tsconfig-invalid" }),
+      ]);
+      expect(isTypeScriptLoaded()).toBe(true);
+    } finally {
+      project.dispose();
+    }
   });
 
   it("tracks custom and extended tsconfig files for atomic project refresh", () => {

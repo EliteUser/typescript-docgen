@@ -209,7 +209,10 @@ const normalizeTagParsers = (value: unknown): Record<string, DocTagParser> => {
   }
   return tags;
 };
-const stableSerialize = (value: unknown): string => {
+/**
+ * Text that is equal for equal configurations; functions are compared by their source.
+ */
+export const stableSerialize = (value: unknown): string => {
   if (value === null) {
     return "null";
   }

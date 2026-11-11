@@ -9,7 +9,7 @@ import { assertMedianUnder, writeScaledProject } from "../support/perf";
 import { writeFiles } from "../support/project";
 
 // Stage 0 scenarios (docs/simplification-plan.md): one-off generation, the first schema of a large
-// project, an edit to it, and a configuration change.
+// project, an edit to it, and a configuration change. Stage 2 adds a start from the disk cache.
 const large = writeScaledProject(1_000);
 const largeTarget = { sourceFile: large.targetFile, typeName: "TargetProps" };
 const crossFileRoot = mkdtempSync(join(tmpdir(), "oxc-docgen-perf-cross-file-"));
@@ -55,6 +55,18 @@ describe("core performance budgets", () => {
     assertMedianUnder("first schema of a large project", 400, 1, 7, () => {
       const project = new DocgenProject({ config: resolveConfig() });
       project.getSchemaBuildResult(largeTarget);
+      project.dispose();
+    });
+  });
+
+  it("keeps a warm start of a 1,000-file project under 30 ms", () => {
+    const cacheDir = join(large.root, "node_modules", ".cache");
+    const cold = new DocgenProject({ config: resolveConfig(), cacheDir });
+    cold.getSchemaBuildResult(largeTarget);
+    cold.dispose();
+    assertMedianUnder("warm start of a large project", 30, 1, 9, () => {
+      const project = new DocgenProject({ config: resolveConfig(), cacheDir });
+      if (!project.getSchemaBuildResult(largeTarget)?.schema) throw new Error("Expected a schema");
       project.dispose();
     });
   });

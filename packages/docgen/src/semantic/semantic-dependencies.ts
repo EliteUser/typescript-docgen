@@ -162,16 +162,13 @@ export const collectReachableFiles = (
  */
 export const declaresAmbientTypes = (
   ts: typeof TypeScript,
-  fileName: string,
-  text: string,
-): boolean => {
-  const sourceFile = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest);
-  return ts.isExternalModule(sourceFile)
+  sourceFile: TypeScript.SourceFile,
+): boolean =>
+  ts.isExternalModule(sourceFile)
     ? sourceFile.statements.some(
         (statement) =>
           ts.isModuleDeclaration(statement) &&
           (ts.isStringLiteral(statement.name) ||
             Boolean(statement.flags & ts.NodeFlags.GlobalAugmentation)),
       )
-    : text.trim().length > 0;
-};
+    : sourceFile.text.trim().length > 0;

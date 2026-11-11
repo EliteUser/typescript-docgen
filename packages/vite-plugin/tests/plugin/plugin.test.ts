@@ -2,12 +2,16 @@ import type { Plugin, ViteDevServer } from "vite";
 
 import vue from "@vitejs/plugin-vue";
 import { EventEmitter } from "node:events";
-import { readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { build, createServer } from "vite";
 import { describe, expect, it, vi } from "vitest";
 
 import { normalize, writeFiles, writeProject } from "../../../docgen/tests/support/project";
+import {
+  forgetTypeScript,
+  isTypeScriptLoaded,
+} from "../../../docgen/tests/support/typescript-load";
 import { docgenPlugin, type DocgenPluginOptions } from "../../src/plugin";
 import { TypeRegistry } from "../../src/registry/type-registry";
 import { consumerCode, parseInlineSchema } from "../support/transform-project-fixture";
@@ -27,6 +31,11 @@ const getHook = (plugin: Plugin, name: keyof Plugin): TestPluginHook => {
 type TransformOutput = { code: string; map: { sources: string[]; sourcesContent: string[] } };
 
 /**
+ * The part of a hook context every build hook reads outside watch mode.
+ */
+const BUILD_CONTEXT = { meta: { watchMode: false } };
+
+/**
  * Resolves and starts a plugin, collecting warnings and watched files from its hook contexts.
  */
 const setupPlugin = (
@@ -38,6 +47,7 @@ const setupPlugin = (
   const warnings: string[] = [];
   const watched: string[] = [];
   const context = {
+    ...BUILD_CONTEXT,
     warn: (message: string) => warnings.push(message),
     addWatchFile: (file: string) => watched.push(normalize(file)),
   };
@@ -85,12 +95,12 @@ const virtualModuleId = (code: string): string => {
   return moduleId;
 };
 
-const startDevServer = async (root: string): Promise<ViteDevServer> => {
+const startDevServer = async (root: string, plugin = docgenPlugin()): Promise<ViteDevServer> => {
   const server = await createServer({
     configFile: false,
     logLevel: "silent",
     root,
-    plugins: [docgenPlugin()],
+    plugins: [plugin],
     resolve: {
       alias: [
         {
@@ -132,6 +142,11 @@ const waitForDevModule = async (
   throw new Error(`Timed out waiting for transformed ${path}. Last code:\n${lastCode}`);
 };
 
+/**
+ * Where the plugin keeps schemas under Vite's default `cacheDir` of a root without `package.json`.
+ */
+const CACHE_DIR = ".vite/oxc-ts-docgen";
+
 const BUTTON_CONSUMER = consumerCode(
   "import type { ButtonProps } from './button'",
   "export const docs = getDocs<ButtonProps>()",
@@ -150,10 +165,12 @@ describe("docgenPlugin lifecycle", () => {
 
     getHook(plugin, "configResolved")({ root: writeProject(), command: "serve" } as never);
     await getHook(plugin, "configureServer").call({} as never, { httpServer } as never);
-    getHook(plugin, "buildStart").call({} as never, {} as never);
+    getHook(plugin, "buildStart").call(BUILD_CONTEXT as never, {} as never);
     httpServer.emit("close");
 
-    expect(() => getHook(plugin, "buildStart").call({} as never, {} as never)).not.toThrow();
+    expect(() =>
+      getHook(plugin, "buildStart").call(BUILD_CONTEXT as never, {} as never),
+    ).not.toThrow();
   });
 
   it("registers schema dependency files with Vite's watcher", async () => {
@@ -237,6 +254,107 @@ ${consumerCode("import type { LinkProps } from './types'", "const linkDocs = get
     expect(output).not.toContain("getDocs(");
   });
 
+  it("keeps the project between vite build --watch rebuilds", async () => {
+    const root = writeProject({
+      "base.ts": "export interface BaseProps { firstProbe?: string }\n",
+      "button.ts":
+        "import type { BaseProps } from './base'\nexport interface ButtonProps extends BaseProps { label: string }\n",
+      "main.ts": BUTTON_CONSUMER,
+    });
+    const dispose = vi.spyOn(TypeRegistry.prototype, "dispose");
+    const outputs: string[] = [];
+    let built: (() => void) | undefined;
+    const nextBuild = () => new Promise<void>((resolve) => (built = resolve));
+    const capture: Plugin = {
+      name: "capture-output",
+      generateBundle(_options, bundle) {
+        outputs.push(
+          Object.values(bundle)
+            .map((output) => (output.type === "chunk" ? output.code : ""))
+            .join("\n"),
+        );
+        built?.();
+      },
+    };
+    const firstBuild = nextBuild();
+    const watcher = (await build({
+      root,
+      configFile: false,
+      logLevel: "silent",
+      plugins: [docgenPlugin(), capture],
+      build: {
+        write: false,
+        minify: false,
+        watch: {},
+        rollupOptions: { input: join(root, "main.ts") },
+      },
+    })) as unknown as { close: () => Promise<void> };
+    try {
+      await firstBuild;
+      const rebuild = nextBuild();
+      writeFileSync(join(root, "base.ts"), "export interface BaseProps { secondProbe?: string }\n");
+      await rebuild;
+      expect(dispose).not.toHaveBeenCalled();
+    } finally {
+      await watcher.close();
+      dispose.mockRestore();
+    }
+
+    expect(outputs[0]).toContain("firstProbe");
+    expect(outputs.at(-1)).toContain("secondProbe");
+    expect(outputs.at(-1)).not.toContain("firstProbe");
+  });
+
+  it("serves a restarted dev server from the cache without loading TypeScript", async () => {
+    const root = writeProject({
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      "src/main.tsx": BUTTON_CONSUMER,
+      "src/button.ts":
+        "export interface ButtonProps {\n  /** Cached label. */\n  label: string\n}\n",
+    });
+    const first = await startDevServer(root);
+    const cold = await fetchDevModule(first, "/src/main.tsx").finally(() => first.close());
+    expect(existsSync(join(root, CACHE_DIR))).toBe(true);
+
+    forgetTypeScript();
+    const fresh = await import("../../src/plugin");
+    const second = await startDevServer(root, fresh.docgenPlugin());
+    const warm = await fetchDevModule(second, "/src/main.tsx").finally(() => second.close());
+
+    expect(cold).toContain("Cached label.");
+    expect(warm).toBe(cold);
+    expect(isTypeScriptLoaded()).toBe(false);
+  }, 15_000);
+
+  it.each<{ name: string; run: (root: string) => Promise<unknown> }>([
+    {
+      name: "with cache: false",
+      run: async (root) => {
+        const server = await startDevServer(root, docgenPlugin({ cache: false }));
+        await fetchDevModule(server, "/main.ts").finally(() => server.close());
+      },
+    },
+    {
+      name: "under vite build",
+      run: (root) =>
+        build({
+          root,
+          configFile: false,
+          logLevel: "silent",
+          plugins: [docgenPlugin()],
+          build: { write: false, rollupOptions: { input: join(root, "main.ts") } },
+        }),
+    },
+  ])("writes no cache $name", async ({ run }) => {
+    const root = writeProject({
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      "main.ts": BUTTON_CONSUMER,
+      "button.ts": "export interface ButtonProps { label: string }\n",
+    });
+    await run(root);
+    expect(existsSync(join(root, CACHE_DIR))).toBe(false);
+  });
+
   it.each<{
     name: string;
     files: Record<string, string>;
@@ -268,7 +386,7 @@ ${consumerCode("import type { LinkProps } from './types'", "const linkDocs = get
       expect(() => setupPlugin(root, options, "build")).toThrow(error);
     } else {
       const { plugin } = setupPlugin(root, options, "build");
-      getHook(plugin, "buildEnd").call({} as never);
+      getHook(plugin, "buildEnd").call(BUILD_CONTEXT as never);
     }
   });
 

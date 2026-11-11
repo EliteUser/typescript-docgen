@@ -3,10 +3,11 @@ import type { TypeResolver } from "../resolver/resolver";
 import type { DocSchema } from "../schema/doc-schema";
 import type { ResolverDiagnostic } from "../utils/diagnostics";
 import type { ProjectDependencyIndex } from "./project-dependency-index";
+import type { ProjectDiskCache } from "./project-disk-cache";
 
 import { buildDocSchema } from "../schema/schema-build";
 
-type SchemaTarget = {
+export type SchemaTarget = {
   /**
    * Source file that owns the type declaration.
    */
@@ -48,6 +49,7 @@ export class ProjectSchemaCache {
   private readonly config: DocgenConfig;
   private readonly resolver: TypeResolver;
   private readonly dependencyIndex: ProjectDependencyIndex;
+  private readonly diskCache: ProjectDiskCache | undefined;
   private readonly entries = new Map<
     string,
     { target: SchemaTarget; result: DocgenProjectBuildResult }
@@ -57,12 +59,14 @@ export class ProjectSchemaCache {
     config: DocgenConfig;
     resolver: TypeResolver;
     dependencyIndex: ProjectDependencyIndex;
+    diskCache?: ProjectDiskCache;
   }) {
-    const { config, resolver, dependencyIndex } = options;
+    const { config, resolver, dependencyIndex, diskCache } = options;
 
     this.config = config;
     this.resolver = resolver;
     this.dependencyIndex = dependencyIndex;
+    this.diskCache = diskCache;
   }
 
   /**
@@ -83,7 +87,16 @@ export class ProjectSchemaCache {
 
   ensureSchema(key: string, target: SchemaTarget): DocgenProjectBuildResult {
     const cached = this.entries.get(key)?.result;
-    return cached?.schema ? cached : this.build(key, target);
+    if (cached?.schema) {
+      return cached;
+    }
+    const restored = this.diskCache?.get(key);
+    if (restored) {
+      this.entries.set(key, restored);
+      this.dependencyIndex.trackBuild(key, restored.result.dependencies);
+      return restored.result;
+    }
+    return this.build(key, target);
   }
 
   /**
@@ -110,6 +123,7 @@ export class ProjectSchemaCache {
     };
     this.entries.set(key, { target, result });
     this.dependencyIndex.trackBuild(key, dependencies);
+    this.diskCache?.recordBuild(key, target, result);
     return result;
   }
 }

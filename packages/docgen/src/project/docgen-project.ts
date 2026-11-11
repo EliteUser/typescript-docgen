@@ -12,6 +12,7 @@ import { resolveSemanticExport } from "../semantic/semantic-exports";
 import { dedupeDiagnostics } from "../utils/diagnostics";
 import { normalizePath } from "../utils/path-utils";
 import { ProjectDependencyIndex } from "./project-dependency-index";
+import { type ImportRecord, ProjectDiskCache } from "./project-disk-cache";
 import { ProjectSchemaCache } from "./project-schema-cache";
 
 export type { DocgenProjectDiagnostic } from "../utils/diagnostics";
@@ -23,6 +24,11 @@ export type DocgenProjectOptions = {
    * Resolved docgen configuration used by all project services.
    */
   config: DocgenConfig;
+  /**
+   * Directory for schemas kept between runs, such as Vite's `cacheDir`. A schema whose files did
+   * not change is then served without loading TypeScript. Without it nothing is kept.
+   */
+  cacheDir?: string;
 };
 
 export type DocgenProjectRefreshResult = {
@@ -86,17 +92,26 @@ export class DocgenProject {
   private readonly resolver: TypeResolver;
   private readonly schemaCache: ProjectSchemaCache;
   private readonly dependencyIndex = new ProjectDependencyIndex();
+  private readonly diskCache: ProjectDiskCache | undefined;
+  /**
+   * Resolved imports, by importing file, specifier and name, until a file they depend on changes.
+   */
+  private readonly imports = new Map<string, ImportRecord>();
 
   constructor(options: DocgenProjectOptions) {
-    const { config } = options;
+    const { config, cacheDir } = options;
 
     this.config = config;
     this.configHash = createConfigHash(config);
     this.resolver = new TypeResolver(config);
+    this.diskCache = cacheDir
+      ? new ProjectDiskCache({ cacheDir, config, resolver: this.resolver })
+      : undefined;
     this.schemaCache = new ProjectSchemaCache({
       config,
       resolver: this.resolver,
       dependencyIndex: this.dependencyIndex,
+      diskCache: this.diskCache,
     });
   }
 
@@ -109,7 +124,7 @@ export class DocgenProject {
    * Diagnostics of an individual schema build are returned with that build's result.
    */
   getDiagnostics(): DocgenProjectDiagnostic[] {
-    return dedupeDiagnostics(this.resolver.getDiagnostics());
+    return dedupeDiagnostics(this.resolver.getDiagnostics(!this.diskCache?.isSetupRestored()));
   }
 
   /**
@@ -131,6 +146,10 @@ export class DocgenProject {
 
   refreshFile(filePath: string): DocgenProjectRefreshResult {
     const normalizedFile = normalizePath(resolvePath(filePath));
+    this.diskCache?.invalidate(normalizedFile);
+    for (const [key, record] of this.imports) {
+      if (record.dependencies.includes(normalizedFile)) this.imports.delete(key);
+    }
     return this.isConfigFile(normalizedFile)
       ? this.refreshConfigFile()
       : this.refreshSourceFile(normalizedFile);
@@ -146,27 +165,64 @@ export class DocgenProject {
    * the ones whose creation or change could make the type resolvable.
    */
   resolveImportedType(options: DocgenProjectResolveImportedTypeOptions): DocgenProjectImportedType {
-    const service = this.resolver.getProjectSemanticService(options.fromFile);
-    return resolveSemanticExport(service, this.config, options);
+    const { specifier, importedName } = options;
+    const fromFile = normalizePath(resolvePath(options.fromFile));
+    const key = JSON.stringify([fromFile, specifier, importedName]);
+    const known = this.imports.get(key) ?? this.diskCache?.getImport(key);
+    if (known) {
+      this.imports.set(key, known);
+      return known.result;
+    }
+    const service = this.resolver.getProjectSemanticService(fromFile);
+    const result = resolveSemanticExport(service, this.config, options);
+    if (result.status === "resolved") {
+      // A resolved import also changes when a path tried before the one found appears.
+      const record: ImportRecord = {
+        fromFile,
+        result,
+        dependencies: [
+          ...new Set([
+            ...result.deps,
+            ...service.resolveModule(specifier, fromFile).candidates,
+            ...this.resolver.getProjectConfigDependencies(fromFile),
+          ]),
+        ],
+      };
+      this.imports.set(key, record);
+      this.diskCache?.recordImport(key, record);
+    }
+    return result;
   }
 
   dispose(): void {
+    this.diskCache?.dispose();
     this.resolver.dispose();
   }
 
   /**
-   * Without a configured tsconfig, a new `tsconfig.json` can become the nearest one of any file.
+   * The configured tsconfig is a configuration file before it is loaded. Without one, a new
+   * `tsconfig.json` can become the nearest one of any file.
    */
   private isConfigFile(filePath: string): boolean {
+    const { tsconfig } = this.config;
     return (
       this.resolver.isProjectConfigFile(filePath) ||
-      (!this.config.tsconfig && basename(filePath) === "tsconfig.json")
+      Boolean(this.diskCache?.isConfigFile(filePath)) ||
+      (tsconfig
+        ? filePath === normalizePath(resolvePath(tsconfig))
+        : basename(filePath) === "tsconfig.json")
     );
   }
 
   private refreshSourceFile(filePath: string): DocgenProjectRefreshResult {
     const dependents = this.dependencyIndex.getDependents(filePath);
-    if (this.resolver.invalidateFile(filePath)) {
+    // A restored session judges ambient files before TypeScript is loaded.
+    if (
+      this.resolver.invalidateFile(filePath) ||
+      Boolean(this.diskCache?.mayDeclareAmbientTypes(filePath))
+    ) {
+      this.diskCache?.clear();
+      this.imports.clear();
       for (const key of this.schemaCache.getAttemptedKeys()) {
         dependents.add(key);
       }
@@ -175,6 +231,8 @@ export class DocgenProject {
   }
 
   private refreshConfigFile(): DocgenProjectRefreshResult {
+    this.diskCache?.clear();
+    this.imports.clear();
     this.resolver.reloadProjectConfig();
     const keys = this.schemaCache.getAttemptedKeys();
     this.rebuild(keys);

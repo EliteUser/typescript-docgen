@@ -7,11 +7,19 @@ import { normalizePath } from "./path-utils";
 export const isFile = (filePath: string): boolean =>
   existsSync(filePath) && statSync(filePath).isFile();
 
-export const findNearestTsconfig = (startDir: string): string | undefined => {
+/**
+ * The first of `fileNames` found in `startDir` or the nearest directory above it.
+ */
+export const findNearestFile = (
+  startDir: string,
+  fileNames: readonly string[],
+): string | undefined => {
   let current = normalizePath(resolve(startDir));
   while (true) {
-    const candidate = normalizePath(resolve(current, "tsconfig.json"));
-    if (isFile(candidate)) {
+    const candidate = fileNames
+      .map((fileName) => normalizePath(resolve(current, fileName)))
+      .find(isFile);
+    if (candidate) {
       return candidate;
     }
     const parent = normalizePath(dirname(current));

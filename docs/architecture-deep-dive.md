@@ -7,7 +7,9 @@ but still useful when changing the checker code, Vite transform, or HMR behavior
 
 `packages/vite-plugin/src/plugin.ts` owns Vite lifecycle state:
 
-- create/dispose `TypeRegistry`, a fresh one in every `buildStart`;
+- create/dispose `TypeRegistry`, a fresh one in every `buildStart` except a
+  `vite build --watch` rebuild, which keeps it current through `watchChange`;
+- pass Vite's `cacheDir` to core under `vite serve` unless `cache: false`;
 - route `transform()` to module or Vue SFC transforms;
 - emit dev warnings or build errors for resolver diagnostics;
 - load virtual schema modules and register each as a consumer of its type;
@@ -121,6 +123,44 @@ file changes version; the service's document registry keeps the parsed files. So
 does the first event for a script file the service has not read yet: it cannot
 tell such a file from a new one.
 
+## Disk Cache
+
+`packages/docgen/src/project/project-disk-cache.ts` keeps successful schema and
+import results of a `DocgenProject` created with `cacheDir`. It never imports
+TypeScript, and `ProjectSchemaCache` stays the only in-memory representation: a
+restored record moves there when it is first asked for.
+
+- **File:** `<cacheDir>/oxc-ts-docgen/<sha256 of cwd and config>.json`. Its
+  identity also covers the format, the TypeScript version from
+  `typescript/package.json`, and a hash of the core module file, because the
+  package version does not change between local builds.
+- **Checks on load:** a different identity or an unreadable file is a miss. Then,
+  for the whole file: the lockfile nearest to `cacheDir`, the tsconfig chain, known
+  files with global declarations, and a walk of the tsconfig include directories
+  (without `node_modules` and dot directories) in which a new or changed script
+  that reads like global declarations is a miss. Then per record: every dependency
+  path, and without an explicit `tsconfig`, the nearest `tsconfig.json` of its
+  file.
+- **Fingerprints:** size and modification time, and a sha256 of the content when
+  they differ. A path that should be missing is fingerprinted as missing. A record
+  takes its fingerprints right after its build.
+- **Global declarations without TypeScript:** a non-empty script without top-level
+  `import`/`export`, or one with `declare global` or `declare module "…"`, may
+  declare global types. `refreshFile()` applies the same rule, so such a change
+  rebuilds every schema even before TypeScript loads.
+- **Lockfile during a session:** `refreshFile()` treats it as configuration.
+  Installing packages changes files nobody watches, so the TypeScript services are
+  reloaded before anything built from those files is kept.
+- **Writing:** one JSON file, after a one-second debounce and synchronously in
+  `dispose()`, through a temporary file and a rename; write errors are ignored.
+  Nothing is written without a lockfile or with `tsconfig-*` setup diagnostics.
+- **Diagnostics:** while the file is valid and no project is loaded,
+  `getDiagnostics()` reports nothing instead of loading the configured tsconfig.
+
+The first edit that reaches a restored schema loads TypeScript and costs what a
+cold start does. Function options are keyed by their source text, not by what
+they close over.
+
 ## Performance
 
 Every one-off generation (`generateDocs*`, the CLI) builds a TypeScript program of
@@ -130,8 +170,8 @@ belongs to the service that read it and is released with it.
 
 `pnpm perf:check` budgets follow the scenarios measured on a real project before
 the move to the checker: a one-off generation from source and across files, and,
-on a generated 1,000-file project, the first schema, an edit to schema, and a
-configuration refresh. Plus a warm Vite transform. A budget leaves about three
+on a generated 1,000-file project, the first schema, a start from the disk cache,
+an edit to schema, and a configuration refresh. Plus a warm Vite transform. A budget leaves about three
 times the median of a development machine.
 
 ## Resolver Rules

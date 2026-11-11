@@ -119,6 +119,11 @@ the default React preset entirely.
 
 - `outputMode` controls whether schemas are emitted inline or through virtual
   modules: `inline` or `virtual`.
+- `cache` (default `true`) keeps schemas in Vite's `cacheDir` between dev server
+  runs, so a schema whose files did not change is served without loading
+  TypeScript. Only `vite serve` uses it, and only in a project with a lockfile.
+  Set `cache: false` when `propFilter` or `tags` read values from outside their
+  own code.
 
 See the [repository README](https://github.com/EliteUser/oxc-ts-docgen#readme)
 for the full configuration and schema reference.

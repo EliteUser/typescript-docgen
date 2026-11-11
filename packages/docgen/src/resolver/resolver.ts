@@ -1,4 +1,5 @@
 import type { DocgenConfig } from "../public/config";
+import type { WildcardDirectory } from "../semantic/semantic-service";
 import type { ResolverDiagnostic } from "../utils/diagnostics";
 
 import {
@@ -16,17 +17,16 @@ export class TypeResolver {
   readonly config: DocgenConfig;
   constructor(config: DocgenConfig) {
     this.config = config;
-    this.loadConfiguredProject();
   }
   /**
-   * A configured tsconfig reports its problems without waiting for the first schema.
+   * Loads a configured tsconfig on first use, so that its problems are reported without waiting for
+   * the first schema while a project nobody asks about never loads TypeScript. Without
+   * `loadConfigured`, reports only the projects already loaded.
    */
-  private loadConfiguredProject(): void {
-    if (this.config.tsconfig) {
+  getDiagnostics(loadConfigured = true): ResolverDiagnostic[] {
+    if (loadConfigured && this.config.tsconfig) {
       this.getProjectSemanticService();
     }
-  }
-  getDiagnostics(): ResolverDiagnostic[] {
     return [...this.semanticServices.values()].flatMap((service) => service.getDiagnostics());
   }
   /**
@@ -40,13 +40,32 @@ export class TypeResolver {
   reloadProjectConfig(): void {
     this.dispose();
     this.semanticProjects = createSemanticProjectCache();
-    this.loadConfiguredProject();
   }
   /**
    * Diagnostics describing the TypeScript project setup, which apply to every build.
    */
-  getSetupDiagnostics(): ResolverDiagnostic[] {
-    return this.getDiagnostics().filter((diagnostic) => diagnostic.code.startsWith("tsconfig-"));
+  getSetupDiagnostics(loadConfigured = true): ResolverDiagnostic[] {
+    return this.getDiagnostics(loadConfigured).filter((diagnostic) =>
+      diagnostic.code.startsWith("tsconfig-"),
+    );
+  }
+  /**
+   * Configuration files of the projects read so far.
+   */
+  getConfigFiles(): string[] {
+    return [...new Set([...this.semanticProjects.projects.values()].flatMap((p) => p.configFiles))];
+  }
+  /**
+   * Directories where a new file joins one of the projects read so far.
+   */
+  getWildcardDirectories(): WildcardDirectory[] {
+    return [...this.semanticProjects.projects.values()].flatMap((p) => p.wildcardDirectories);
+  }
+  /**
+   * Project files declaring ambient types in the programs built so far.
+   */
+  getAmbientFiles(): string[] {
+    return [...new Set([...this.semanticServices.values()].flatMap((s) => s.getAmbientFiles()))];
   }
   dispose(): void {
     for (const service of this.semanticServices.values()) {
@@ -72,9 +91,7 @@ export class TypeResolver {
     return service;
   }
   isProjectConfigFile(filePath: string): boolean {
-    return [...this.semanticProjects.projects.values()].some((project) =>
-      project.configFiles.includes(filePath),
-    );
+    return this.getConfigFiles().includes(filePath);
   }
   getProjectConfigDependencies(filePath?: string): string[] {
     return this.selectSemanticProject(filePath).configFiles;

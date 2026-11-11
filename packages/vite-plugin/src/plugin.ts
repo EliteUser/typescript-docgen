@@ -23,11 +23,20 @@ export type DocgenPluginOptions = Partial<DocgenConfig> & {
    * Emits schema inline or through Vite virtual modules.
    */
   outputMode?: "inline" | "virtual";
+  /**
+   * Keeps schemas in Vite's `cacheDir` between dev server runs, so that a schema whose files did
+   * not change is served without loading TypeScript. Only `vite serve` uses it, and only in a
+   * project with a package manager lockfile.
+   *
+   * @default true
+   */
+  cache?: boolean;
 };
 
 export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
   let registry: TypeRegistry | undefined;
   let rootDir = "";
+  let cacheDir: string | undefined;
   let command: "build" | "serve" = "serve";
   let watcher: ViteDevServer["watcher"] | undefined;
   let lastHotUpdate: { filePath: string; timestamp: number; ids: string[] } | undefined;
@@ -40,7 +49,7 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
     lastHotUpdate = undefined;
   };
   // Hooks that run before buildStart get a lazily created registry.
-  const getRegistry = () => (registry ??= createRegistry(options, rootDir));
+  const getRegistry = () => (registry ??= createRegistry(options, rootDir, cacheDir));
   // The dev server watches its root, and adding a path again makes the watcher scan it again, which
   // can miss a file created meanwhile.
   const watchOutsideRoot = (path: string): void => {
@@ -69,6 +78,7 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
     configResolved(resolved) {
       rootDir = resolved.root;
       command = resolved.command;
+      cacheDir = command === "serve" && options.cache !== false ? resolved.cacheDir : undefined;
     },
     configureServer(server) {
       watcher = server.watcher;
@@ -105,10 +115,13 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
       return `export default ${createInlineSchemaReplacement(schema)};`;
     },
     buildStart() {
-      // Every build, including each `vite build --watch` rebuild, starts from a fresh project.
-      registry?.dispose();
-      lastHotUpdate = undefined;
-      registry = createRegistry(options, rootDir);
+      // A `vite build --watch` rebuild keeps the project, which `watchChange` keeps current; any
+      // other build starts from a fresh one.
+      if (!registry || !this.meta.watchMode) {
+        registry?.dispose();
+        lastHotUpdate = undefined;
+        registry = createRegistry(options, rootDir, cacheDir);
+      }
       const diagnostics = registry.getDiagnostics().map(formatDocgenDiagnostic);
       if (diagnostics.length === 0) {
         return;
@@ -189,7 +202,18 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
         return [...ctx.modules, ...extraModules];
       }
     },
+    watchChange(id) {
+      // The dev server reports changes through `hotUpdate`.
+      if (command === "build") {
+        registry?.invalidateFile(id);
+      }
+    },
     buildEnd() {
+      if (command === "build" && !this.meta.watchMode) {
+        disposeRegistry();
+      }
+    },
+    closeWatcher() {
       if (command === "build") {
         disposeRegistry();
       }
@@ -212,10 +236,14 @@ const formatMessages = (title: string, messages: string[]): string =>
     "\n",
   );
 
-const createRegistry = (options: DocgenPluginOptions, rootDir: string): TypeRegistry => {
-  const { outputMode: _outputMode, ...config } = options;
+const createRegistry = (
+  options: DocgenPluginOptions,
+  rootDir: string,
+  cacheDir: string | undefined,
+): TypeRegistry => {
+  const { outputMode: _outputMode, cache: _cache, ...config } = options;
   if (config.tsconfig && !isAbsolute(config.tsconfig)) {
     config.tsconfig = resolvePath(rootDir, config.tsconfig);
   }
-  return new TypeRegistry(resolveConfig(config));
+  return new TypeRegistry(resolveConfig(config), cacheDir);
 };

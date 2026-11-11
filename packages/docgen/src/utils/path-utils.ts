@@ -7,3 +7,7 @@ export const normalizePath = (path: string): string => {
 export const isExternalPath = (path: string): boolean => {
   return normalizePath(path).includes("/node_modules/");
 };
+/**
+ * What TypeScript reads as source; a dev server reports changes to every other file as well.
+ */
+export const isScriptFile = (path: string): boolean => /\.[cm]?[jt]sx?$/.test(path);

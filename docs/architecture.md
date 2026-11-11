@@ -53,7 +53,8 @@ Core:
 - `packages/docgen/src/cli.ts`: CLI entry.
 - `packages/docgen/src/public`: API, config, and presets.
 - `packages/docgen/src/schema`: schema types and schema build pipeline.
-- `packages/docgen/src/project`: `DocgenProject`, schema cache, dependency index.
+- `packages/docgen/src/project`: `DocgenProject`, schema cache, disk cache,
+  dependency index.
 - `packages/docgen/src/resolver`: the TypeScript services of a configuration and
   ignored type names.
 - `packages/docgen/src/semantic`: language service, module and export resolution,
@@ -75,10 +76,13 @@ Tests mirror the source domains under `packages/*/tests/{public,resolver,...}`.
 
 ## Runtime Flow
 
-1. `docgenPlugin()` creates a fresh `TypeRegistry` in every `buildStart`, so each
-   `vite build --watch` rebuild starts clean; hooks that run earlier create one
-   lazily.
-2. The registry owns a core `DocgenProject` facade.
+1. `docgenPlugin()` creates a fresh `TypeRegistry` in every `buildStart`; hooks
+   that run earlier create one lazily. A `vite build --watch` rebuild keeps the
+   registry, which `watchChange` refreshes like HMR, and closing the watcher
+   disposes it.
+2. The registry owns a core `DocgenProject` facade. Under `vite serve` it gets
+   Vite's `cacheDir` unless `cache: false`, so a restarted dev server serves the
+   schemas whose files did not change without loading TypeScript.
 3. The transform only parses modules, including Vue SFCs, that contain `getDocs`.
 4. OXC scanning finds the imported `getDocs` binding, ignores shadowed local
    bindings, and identifies each generic target's type scope.

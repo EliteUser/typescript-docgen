@@ -48,6 +48,9 @@ integrations. Adapters use `getSchemaBuildResult()` to read cached results and
 `refreshFile()` to atomically refresh source or TypeScript configuration files.
 Its `affectedKeys` lists the schemas whose result changed, so an edit that changes
 no schema reports none.
+With `cacheDir`, a `DocgenProject` keeps successful results there between runs
+and serves those whose files did not change without loading TypeScript; nothing
+is written outside a project with a package manager lockfile.
 Every type requested so far, including explicit `.d.ts` targets, is rebuilt when
 tracked tsconfig files change.
 Adapters can query `resolveImportedType()`. It returns the declaration and the

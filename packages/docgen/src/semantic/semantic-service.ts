@@ -8,8 +8,8 @@ import type { DocgenConfig } from "../public/config";
 import type { ResolverDiagnostic } from "../utils/diagnostics";
 
 import { errorMessage } from "../utils/errors";
-import { isExternalPath, normalizePath } from "../utils/path-utils";
-import { findNearestTsconfig, findUnsupportedTsconfigShape, isFile } from "../utils/tsconfig";
+import { isExternalPath, isScriptFile, normalizePath } from "../utils/path-utils";
+import { findNearestFile, findUnsupportedTsconfigShape, isFile } from "../utils/tsconfig";
 import { declaresAmbientTypes } from "./semantic-dependencies";
 const require = createRequire(import.meta.url);
 let cachedTypeScript: typeof TypeScript | undefined;
@@ -43,10 +43,6 @@ type ScriptContent = {
   readFailure?: ResolverDiagnostic;
 };
 type ScriptState = ScriptContent & { version: number };
-/**
- * What TypeScript reads as source; a dev server reports changes to every other file as well.
- */
-const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
 export const createSemanticProjectCache = (): SemanticProjectCache => ({
   projects: new Map(),
   selections: new Map(),
@@ -59,8 +55,8 @@ export const getSemanticProjectSelection = (options: {
   const { config, cache, filePath } = options;
   const start = config.tsconfig
     ? normalizePath(resolve(config.tsconfig))
-    : filePath && findNearestTsconfig(dirname(resolve(filePath)));
-  const defaultStart = start ?? findNearestTsconfig(process.cwd());
+    : filePath && findNearestFile(dirname(resolve(filePath)), ["tsconfig.json"]);
+  const defaultStart = start ?? findNearestFile(process.cwd(), ["tsconfig.json"]);
   const file = filePath && normalizePath(resolve(filePath));
   const cacheKey = `${defaultStart ?? ""}\0${file ?? ""}`;
   const cached = cache.selections.get(cacheKey);
@@ -203,7 +199,7 @@ export class TypeScriptSemanticService {
   invalidateFile(filePath: string): boolean {
     const normalized = normalizePath(resolve(filePath));
     const previous = this.scripts.get(normalized);
-    const isScript = SCRIPT_FILE.test(normalized);
+    const isScript = isScriptFile(normalized);
     if (!previous && !isScript) {
       return false;
     }
@@ -220,9 +216,30 @@ export class TypeScriptSemanticService {
       (previous !== undefined || this.rootFiles.has(normalized)) &&
       [previous?.snapshot, snapshot].some(
         (state) =>
-          state && declaresAmbientTypes(this.ts, normalized, state.getText(0, state.getLength())),
+          state &&
+          declaresAmbientTypes(
+            this.ts,
+            this.ts.createSourceFile(
+              normalized,
+              state.getText(0, state.getLength()),
+              this.ts.ScriptTarget.Latest,
+            ),
+          ),
       )
     );
+  }
+  /**
+   * Project files of the current program that declare ambient types. Empty before a program exists.
+   */
+  getAmbientFiles(): string[] {
+    const program = this.languageService?.getProgram();
+    return (program?.getSourceFiles() ?? [])
+      .filter(
+        (sourceFile) =>
+          !isExternalPath(normalizePath(sourceFile.fileName)) &&
+          declaresAmbientTypes(this.ts, sourceFile),
+      )
+      .map((sourceFile) => normalizePath(sourceFile.fileName));
   }
   private updateRootFile(filePath: string, exists: boolean): void {
     if (!exists) {
@@ -366,9 +383,14 @@ type ProjectConfig = {
    */
   references: string[];
   configFiles: string[];
+  /**
+   * Directories the `include` patterns search, where a new file joins the program.
+   */
+  wildcardDirectories: WildcardDirectory[];
   diagnostics: ResolverDiagnostic[];
   readAt: number;
 };
+export type WildcardDirectory = { path: string; recursive: boolean };
 const readProjectConfig = (
   ts: typeof TypeScript,
   tsconfigFile: string | undefined,
@@ -382,6 +404,7 @@ const readProjectConfig = (
       fileNames: [],
       references: [],
       configFiles: [],
+      wildcardDirectories: [],
       diagnostics: [],
     };
   }
@@ -392,6 +415,7 @@ const readProjectConfig = (
     fileNames: [],
     references: [],
     configFiles: [tsconfigFile],
+    wildcardDirectories: [],
     diagnostics: [diagnostic],
   });
   if (!isFile(tsconfigFile)) {
@@ -437,6 +461,10 @@ const readProjectConfig = (
       normalizePath(ts.resolveProjectReferencePath(reference)),
     ),
     configFiles: [...configFiles],
+    wildcardDirectories: Object.entries(parsed.wildcardDirectories ?? {}).map(([path, flags]) => ({
+      path: normalizePath(path),
+      recursive: (flags & ts.WatchDirectoryFlags.Recursive) !== 0,
+    })),
     diagnostics: [
       ...(unsupported
         ? [
@@ -543,6 +571,11 @@ const loadTypeScript = (): typeof TypeScript => {
   cachedTypeScript ??= require("typescript") as typeof TypeScript;
   return cachedTypeScript;
 };
+/**
+ * The installed TypeScript version, read without loading the compiler.
+ */
+export const getTypeScriptVersion = (): string =>
+  (require("typescript/package.json") as { version: string }).version;
 const formatTsDiagnostic = (options: {
   ts: typeof TypeScript;
   diagnostic: TypeScript.Diagnostic;

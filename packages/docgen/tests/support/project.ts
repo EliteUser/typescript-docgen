@@ -41,8 +41,11 @@ export const writeProject = (files: Record<string, string> = {}): string => {
 /**
  * Creates a project disposed after the current test.
  */
-export const createProject = (config: Partial<DocgenConfig> = {}): DocgenProject => {
-  const project = new DocgenProject({ config: resolveConfig(config) });
+export const createProject = (
+  config: Partial<DocgenConfig> = {},
+  cacheDir?: string,
+): DocgenProject => {
+  const project = new DocgenProject({ config: resolveConfig(config), cacheDir });
   projects.push(project);
   return project;
 };
