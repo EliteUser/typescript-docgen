@@ -1,25 +1,34 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { runCli } from "../../src/cli";
-import { TypeResolver } from "../../src/resolver/resolver";
-import { writeProject } from "../support/project";
+import { TypeResolver } from "../../src/resolver";
+import { writeProject } from "../support/project.test-utils";
 
 const createIO = (cwd: string) => {
   const stdout: string[] = [];
   const stderr: string[] = [];
+
   return {
     io: {
       cwd,
-      stdout: { log: (message: string) => stdout.push(message) },
-      stderr: { error: (message: string) => stderr.push(message) },
+      stdout: {
+        log: (message: string) => {
+          return stdout.push(message);
+        },
+      },
+      stderr: {
+        error: (message: string) => {
+          return stderr.push(message);
+        },
+      },
     },
     stdout,
     stderr,
   };
 };
 
-const writeCliProject = () =>
-  writeProject({
+const writeCliProject = () => {
+  return writeProject({
     "button.ts": "export interface ButtonProps { label: string }\n",
     "broken.ts": "export interface BrokenProps { label: }\n",
     "src/button.ts": [
@@ -32,13 +41,16 @@ const writeCliProject = () =>
     "docgen.config.json": JSON.stringify({ skipPropsWithName: ["internal"] }),
     "invalid-preset.json": JSON.stringify({ presets: ["vue"] }),
   });
+};
 
-const propertyNames = (output: string): string[] =>
-  JSON.parse(output).entries[0].properties.map((prop: { name: string }) => prop.name);
+const propertyNames = (output: string): string[] => {
+  return JSON.parse(output).entries[0].properties.map((prop: { name: string }) => prop.name);
+};
 
-describe("typescript-docgen CLI", () => {
-  it("can be imported by a stdin entry without treating '-' as a file", async () => {
+describe("[CLI] typescript-docgen", () => {
+  it("Can be imported by a stdin entry without treating '-' as a file", async () => {
     const argv = process.argv;
+
     try {
       process.argv = [process.execPath, "-"];
       vi.resetModules();
@@ -49,21 +61,52 @@ describe("typescript-docgen CLI", () => {
   });
 
   it.each([
-    { name: "successful generation", args: ["button.ts", "ButtonProps"], code: 0, disposals: 1 },
-    { name: "unresolved type", args: ["button.ts", "MissingProps"], code: 2, disposals: 1 },
+    {
+      name: "successful generation",
+      args: ["button.ts", "ButtonProps"],
+      code: 0,
+      disposals: 1,
+    },
+    {
+      name: "unresolved type",
+      args: ["button.ts", "MissingProps"],
+      code: 2,
+      disposals: 1,
+    },
     {
       name: "diagnostic failure",
       args: ["button.ts", "ButtonProps", "--tsconfig", "missing.json", "--fail-on-diagnostics"],
       code: 2,
       disposals: 1,
     },
-    { name: "parse failure", args: ["broken.ts", "BrokenProps"], code: 1, disposals: 1 },
-    { name: "missing file", args: ["missing.ts", "MissingProps"], code: 1, disposals: 1 },
-    { name: "help", args: ["--help"], code: 0, disposals: 0 },
-    { name: "invalid arguments", args: ["button.ts"], code: 1, disposals: 0 },
-  ])("disposes CLI-owned resolvers for $name", ({ args, code, disposals }) => {
+    {
+      name: "parse failure",
+      args: ["broken.ts", "BrokenProps"],
+      code: 1,
+      disposals: 1,
+    },
+    {
+      name: "missing file",
+      args: ["missing.ts", "MissingProps"],
+      code: 1,
+      disposals: 1,
+    },
+    {
+      name: "help",
+      args: ["--help"],
+      code: 0,
+      disposals: 0,
+    },
+    {
+      name: "invalid arguments",
+      args: ["button.ts"],
+      code: 1,
+      disposals: 0,
+    },
+  ])("Disposes CLI-owned resolvers for $name", ({ args, code, disposals }) => {
     const root = writeCliProject();
     const dispose = vi.spyOn(TypeResolver.prototype, "dispose");
+
     try {
       expect(runCli(args, createIO(root).io)).toBe(code);
       expect(dispose).toHaveBeenCalledTimes(disposals);
@@ -73,7 +116,10 @@ describe("typescript-docgen CLI", () => {
   });
 
   it.each([
-    { args: ["src/button.ts", "ButtonProps"], properties: ["label", "internal"] },
+    {
+      args: ["src/button.ts", "ButtonProps"],
+      properties: ["label", "internal"],
+    },
     {
       args: ["src/button.ts", "ButtonProps", "--config", "docgen.config.json"],
       properties: ["label"],
@@ -82,7 +128,7 @@ describe("typescript-docgen CLI", () => {
       args: ["--compact", "src/button.ts", "ButtonProps"],
       properties: ["label", "internal"],
     },
-  ])("prints the schema for $args", ({ args, properties }) => {
+  ])("Prints the schema for $args", ({ args, properties }) => {
     const { io, stdout, stderr } = createIO(writeCliProject());
 
     expect(runCli(args, io)).toBe(0);
@@ -91,8 +137,16 @@ describe("typescript-docgen CLI", () => {
   });
 
   it.each([
-    { args: ["button.ts", "MissingProps"], code: 2, error: "unresolved-type" },
-    { args: ["broken.ts", "BrokenProps"], code: 1, error: "parse-failure" },
+    {
+      args: ["button.ts", "MissingProps"],
+      code: 2,
+      error: "unresolved-type",
+    },
+    {
+      args: ["broken.ts", "BrokenProps"],
+      code: 1,
+      error: "parse-failure",
+    },
     {
       args: ["button.ts", "ButtonProps", "--tsconfig", "missing.json", "--fail-on-diagnostics"],
       code: 2,
@@ -111,8 +165,16 @@ describe("typescript-docgen CLI", () => {
       error: "invalid-configuration",
       message: "Config file does not exist",
     },
-    { args: ["button.ts"], code: 1, error: "invalid-arguments" },
-    { args: ["button.ts", "ButtonProps", "extra"], code: 1, error: "invalid-arguments" },
+    {
+      args: ["button.ts"],
+      code: 1,
+      error: "invalid-arguments",
+    },
+    {
+      args: ["button.ts", "ButtonProps", "extra"],
+      code: 1,
+      error: "invalid-arguments",
+    },
     {
       args: ["button.ts", "ButtonProps", "--unknown"],
       code: 1,
@@ -137,7 +199,7 @@ describe("typescript-docgen CLI", () => {
       error: "invalid-arguments",
       message: "--external-types",
     },
-  ])("reports [$error] for $args", ({ args, code, error, message }) => {
+  ])("Reports [$error] for $args", ({ args, code, error, message }) => {
     const { io, stderr } = createIO(writeCliProject());
 
     expect(runCli(args, io)).toBe(code);
@@ -145,10 +207,13 @@ describe("typescript-docgen CLI", () => {
     expect(stderr.join("\n")).toContain(message ?? "");
   });
 
-  it("resolves tsconfig paths in JSON config files from the config file directory", () => {
+  it("Resolves tsconfig paths in JSON config files from the config file directory", () => {
     const root = writeProject({
       "tsconfig.json": JSON.stringify({
-        compilerOptions: { baseUrl: ".", paths: { "@shared/*": ["src/shared/*"] } },
+        compilerOptions: {
+          baseUrl: ".",
+          paths: { "@shared/*": ["src/shared/*"] },
+        },
       }),
       "config/docgen.config.json": JSON.stringify({ tsconfig: "../tsconfig.json" }),
       "src/shared/base.ts": "export interface BaseProps { base: string }\n",

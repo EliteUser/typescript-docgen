@@ -51,12 +51,12 @@ Core:
 
 - `packages/docgen/src/index.ts`: public package root.
 - `packages/docgen/src/cli.ts`: CLI entry.
-- `packages/docgen/src/public`: API, config, and presets.
+- `packages/docgen/src/public`: generation API.
+- `packages/docgen/src/config`: config, presets, and ignored type names.
 - `packages/docgen/src/schema`: schema types and schema build pipeline.
 - `packages/docgen/src/project`: `DocgenProject`, schema cache, disk cache,
   dependency index.
-- `packages/docgen/src/resolver`: the TypeScript services of a configuration and
-  ignored type names.
+- `packages/docgen/src/resolver`: the TypeScript services of a configuration.
 - `packages/docgen/src/semantic`: language service, module and export resolution,
   dependencies, and property/type/JSDoc/source conversion.
 - `packages/docgen/src/model`, `utils`: `DocType` helpers, path, diagnostics,

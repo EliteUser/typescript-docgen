@@ -1,26 +1,30 @@
-import type { DocgenConfig, PropFilterContext } from "../public/config";
-import type { DocEntry, DocProperty } from "../schema/doc-schema";
+import type { DocgenConfig, PropFilterContext } from "../config";
+import type { DocEntry, DocProperty } from "../schema";
 
-import { mapDocType } from "../model/doc-type-traversal";
+import { mapDocType } from "../model";
 import { isExternalPath, normalizePath } from "./path-utils";
-export const filterEntryProperties = (input: {
+
+type FilterEntryPropertiesOptions = {
   entry: DocEntry;
   config: DocgenConfig;
   rootFile: string;
   inheritedNames?: Set<string>;
-}): DocEntry => {
+};
+
+export const filterEntryProperties = (input: FilterEntryPropertiesOptions): DocEntry => {
   const { entry, config, rootFile: inputRootFile, inheritedNames } = input;
+
   const rootFile = normalizePath(inputRootFile);
-  const mapNestedType = (type: DocProperty["type"]): DocProperty["type"] =>
-    mapDocType(type, (candidate) => {
+  const mapNestedType = (type: DocProperty["type"]): DocProperty["type"] => {
+    return mapDocType(type, (candidate) => {
       if (candidate.kind !== "object") {
         return candidate;
       }
 
       return {
         ...candidate,
-        properties: candidate.properties.filter((prop) =>
-          shouldKeepProperty({
+        properties: candidate.properties.filter((prop) => {
+          return shouldKeepProperty({
             prop,
             config,
             propertyName: prop.name,
@@ -31,13 +35,14 @@ export const filterEntryProperties = (input: {
             inherited: false,
             external: isExternalPath(prop.source.filePath),
             tags: prop.tags,
-          }),
-        ),
+          });
+        }),
       };
     });
+  };
   const properties = entry.properties
-    .filter((prop) =>
-      shouldKeepProperty({
+    .filter((prop) => {
+      return shouldKeepProperty({
         prop,
         config,
         propertyName: prop.name,
@@ -48,17 +53,34 @@ export const filterEntryProperties = (input: {
         inherited: inheritedNames?.has(prop.name) ?? false,
         external: isExternalPath(prop.source.filePath),
         tags: prop.tags,
-      }),
-    )
-    .map((prop) => ({ ...prop, type: mapNestedType(prop.type) }));
+      });
+    })
+    .map((prop) => {
+      return {
+        ...prop,
+        type: mapNestedType(prop.type),
+      };
+    });
   const type =
     entry.type.kind === "object"
-      ? { ...entry.type, properties }
+      ? {
+          ...entry.type,
+          properties,
+        }
       : entry.kind === "enum" && entry.type.kind === "union"
-        ? { ...entry.type, members: properties.map((prop) => prop.type) }
+        ? {
+            ...entry.type,
+            members: properties.map((prop) => prop.type),
+          }
         : mapNestedType(entry.type);
-  return { ...entry, properties, type };
+
+  return {
+    ...entry,
+    properties,
+    type,
+  };
 };
+
 const shouldKeepProperty = (
   input: {
     prop: DocProperty;
@@ -66,9 +88,11 @@ const shouldKeepProperty = (
   } & PropFilterContext,
 ): boolean => {
   const { prop, config, ...context } = input;
+
   if (config.skipPropsWithName.includes(prop.name)) {
     return false;
   }
+
   if (
     config.skipPropsWithoutDoc &&
     prop.description.trim() === "" &&
@@ -76,11 +100,14 @@ const shouldKeepProperty = (
   ) {
     return false;
   }
+
   if (config.skipPropsFromExternalFiles && context.external) {
     return false;
   }
+
   if (config.propFilter && !config.propFilter(prop, context)) {
     return false;
   }
+
   return true;
 };

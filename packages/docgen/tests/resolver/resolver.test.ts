@@ -3,25 +3,34 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { generateDocs } from "../../src/index";
-import { createProject, normalize, writeProject } from "../support/project";
+import { createProject, normalize, writeProject } from "../support/project.test-utils";
+
+type PropertyNamesOptions = {
+  root: string;
+  typeName?: string;
+  config?: {};
+};
 
 const fixturesDir = resolve(__dirname, "..", "fixtures", "cross-file");
 const representativeFixturesDir = resolve(__dirname, "..", "fixtures", "representative");
 
-const propertyNames = (root: string, typeName = "ButtonProps", config = {}): string[] =>
-  generateDocs({
+const propertyNames = (options: PropertyNamesOptions): string[] => {
+  const { root, typeName = "ButtonProps", config = {} } = options;
+
+  return generateDocs({
     filePath: join(root, "src", "button.ts"),
     typeName,
     config,
   }).entries[0].properties.map((property) => property.name);
+};
 
 const EXTERNAL_LIB = {
   "node_modules/external-lib/package.json": JSON.stringify({ types: "index.d.ts" }),
   "node_modules/external-lib/index.d.ts": "export interface ExternalProps { external: string }\n",
 };
 
-describe("generateDocs resolution", () => {
-  it("resolves cross-file heritage with inherited props first and parent JSDoc", () => {
+describe("[Resolver] generateDocs resolution", () => {
+  it("Resolves cross-file heritage with inherited props first and parent JSDoc", () => {
     const button = generateDocs({
       filePath: resolve(fixturesDir, "button.ts"),
       typeName: "ButtonProps",
@@ -50,7 +59,10 @@ describe("generateDocs resolution", () => {
     expect(button.properties[2].type).toEqual({
       kind: "reference",
       name: "ButtonSize",
-      target: { name: "ButtonSize", filePath: normalize(resolve(fixturesDir, "types.ts")) },
+      target: {
+        name: "ButtonSize",
+        filePath: normalize(resolve(fixturesDir, "types.ts")),
+      },
     });
     expect(iconButton.properties.map((property) => property.name)).toEqual([
       "id",
@@ -63,7 +75,7 @@ describe("generateDocs resolution", () => {
     ]);
   });
 
-  it("keeps ignored heritage as a located reference", () => {
+  it("Keeps ignored heritage as a located reference", () => {
     const result = generateDocs({
       filePath: resolve(fixturesDir, "button.ts"),
       typeName: "ButtonProps",
@@ -79,20 +91,30 @@ describe("generateDocs resolution", () => {
       {
         name: "BaseProps",
         reason: "ignored",
-        source: { filePath: normalize(resolve(fixturesDir, "button.ts")), line: 7, column: 37 },
-        target: { name: "BaseProps", filePath: normalize(resolve(fixturesDir, "types.ts")) },
+        source: {
+          filePath: normalize(resolve(fixturesDir, "button.ts")),
+          line: 7,
+          column: 37,
+        },
+        target: {
+          name: "BaseProps",
+          filePath: normalize(resolve(fixturesDir, "types.ts")),
+        },
       },
     ]);
   });
 
-  it("reports and clears module resolution diagnostics when the imported file appears", () => {
+  it("Reports and clears module resolution diagnostics when the imported file appears", () => {
     const root = writeProject({
       "src/public.ts":
         "import type { BaseProps } from './base'\nexport interface PublicProps extends BaseProps { label: string }\n",
     });
     const publicFile = join(root, "src", "public.ts");
     const project = createProject();
-    const request = { sourceFile: publicFile, typeName: "PublicProps" };
+    const request = {
+      sourceFile: publicFile,
+      typeName: "PublicProps",
+    };
 
     expect(project.getSchemaBuildResult(request)?.diagnostics).toEqual([
       expect.objectContaining({
@@ -115,7 +137,7 @@ describe("generateDocs resolution", () => {
     expect(project.getDiagnostics()).toEqual([]);
   });
 
-  it("resolves related entries from inherited property source files", () => {
+  it("Resolves related entries from inherited property source files", () => {
     const root = writeProject({
       "src/tokens.ts": "export type TokenName = 'primary' | 'secondary'\n",
       "src/base.ts": [
@@ -142,12 +164,15 @@ describe("generateDocs resolution", () => {
     expect(token?.type).toMatchObject({
       kind: "reference",
       name: "TokenName",
-      target: { name: "TokenName", filePath: normalize(join(root, "src", "tokens.ts")) },
+      target: {
+        name: "TokenName",
+        filePath: normalize(join(root, "src", "tokens.ts")),
+      },
     });
     expect(result.related?.map((entry) => entry.name)).toEqual(["TokenName"]);
   });
 
-  it("covers representative component props through barrels, aliases, callbacks, enums, tokens, and related links", () => {
+  it("Covers representative component props through barrels, aliases, callbacks, enums, tokens, and related links", () => {
     const result = generateDocs({
       filePath: resolve(representativeFixturesDir, "component.ts"),
       typeName: "LinkProps",
@@ -185,21 +210,44 @@ describe("generateDocs resolution", () => {
 
     const enumEntry = result.related?.find((related) => related.name === "ControlTone");
     expect(enumEntry?.properties.map((property) => [property.name, property.type])).toEqual([
-      ["Neutral", { kind: "literal", value: "0" }],
-      ["Accent", { kind: "literal", value: "4" }],
-      ["Danger", { kind: "literal", value: "'danger'" }],
-      ["Computed", { kind: "literal", value: "3" }],
+      [
+        "Neutral",
+        {
+          kind: "literal",
+          value: "0",
+        },
+      ],
+      [
+        "Accent",
+        {
+          kind: "literal",
+          value: "4",
+        },
+      ],
+      [
+        "Danger",
+        {
+          kind: "literal",
+          value: "'danger'",
+        },
+      ],
+      [
+        "Computed",
+        {
+          kind: "literal",
+          value: "3",
+        },
+      ],
     ]);
 
     const callback = result.related?.find((related) => related.name === "SaveHandler")?.type;
     expect(callback?.kind).toBe("function");
+
     if (callback?.kind === "function") {
       expect(
-        callback.parameters.map((parameter) => [
-          parameter.name,
-          parameter.rest,
-          parameter.type.kind,
-        ]),
+        callback.parameters.map((parameter) => {
+          return [parameter.name, parameter.rest, parameter.type.kind];
+        }),
       ).toEqual([
         ["event", false, "object"],
         ["changes", true, "array"],
@@ -209,18 +257,29 @@ describe("generateDocs resolution", () => {
 
   it.each([
     ["baseUrl", { baseUrl: "." }, "src/shared/base"],
-    ["paths aliases", { baseUrl: ".", paths: { "@shared/*": ["src/shared/*"] } }, "@shared/base"],
-  ])("resolves imports through tsconfig %s", (_name, compilerOptions, specifier) => {
+    [
+      "paths aliases",
+      {
+        baseUrl: ".",
+        paths: { "@shared/*": ["src/shared/*"] },
+      },
+      "@shared/base",
+    ],
+  ])("Resolves imports through tsconfig %s", (_name, compilerOptions, specifier) => {
     const root = writeProject({
       "tsconfig.json": JSON.stringify({ compilerOptions }),
       "src/shared/base.ts": "export interface BaseProps { id?: string }\n",
       "src/button.ts": `import type { BaseProps } from '${specifier}'\nexport interface ButtonProps extends BaseProps { label: string }`,
     });
 
-    expect(propertyNames(root)).toEqual(["id", "label"]);
+    expect(
+      propertyNames({
+        root,
+      }),
+    ).toEqual(["id", "label"]);
   });
 
-  it("accepts POSIX-style and Windows-style file paths", () => {
+  it("Accepts POSIX-style and Windows-style file paths", () => {
     const root = writeProject({
       "src/button.ts": "export interface ButtonProps { label: string }\n",
     });
@@ -229,22 +288,29 @@ describe("generateDocs resolution", () => {
       process.platform === "win32" ? [posixPath, posixPath.replace(/\//g, "\\")] : [posixPath];
 
     for (const filePath of paths) {
-      expect(generateDocs({ filePath, typeName: "ButtonProps" }).entries[0].name).toBe(
-        "ButtonProps",
-      );
+      expect(
+        generateDocs({
+          filePath,
+          typeName: "ButtonProps",
+        }).entries[0].name,
+      ).toBe("ButtonProps");
     }
   });
 
   const BASE = "export interface BaseProps { id?: string }\n";
   const DEFAULT_BASE = "export default interface BaseProps { id?: string }\n";
   const PRIVATE_BASE = "interface PrivateProps { secret: string }\n";
-  const button = (importLine: string, parents: string): string =>
-    `${importLine}\nexport interface ButtonProps extends ${parents} { label: string }`;
+  const button = (importLine: string, parents: string): string => {
+    return `${importLine}\nexport interface ButtonProps extends ${parents} { label: string }`;
+  };
 
   it.each([
     [
       "explicit type re-exports",
-      { "src/base.ts": BASE, "src/index.ts": "export type { BaseProps } from './base'\n" },
+      {
+        "src/base.ts": BASE,
+        "src/index.ts": "export type { BaseProps } from './base'\n",
+      },
       button("import type { BaseProps } from './index'", "BaseProps"),
       ["id", "label"],
     ],
@@ -265,7 +331,10 @@ describe("generateDocs resolution", () => {
     ],
     [
       "default re-exports of named types",
-      { "src/base.ts": BASE, "src/index.ts": "export { BaseProps as default } from './base'\n" },
+      {
+        "src/base.ts": BASE,
+        "src/index.ts": "export { BaseProps as default } from './base'\n",
+      },
       button("import type BaseProps from './index'", "BaseProps"),
       ["id", "label"],
     ],
@@ -290,7 +359,10 @@ describe("generateDocs resolution", () => {
     ],
     [
       "private declarations behind star re-exports",
-      { "src/base.ts": PRIVATE_BASE, "src/index.ts": "export * from './base'\n" },
+      {
+        "src/base.ts": PRIVATE_BASE,
+        "src/index.ts": "export * from './base'\n",
+      },
       button("import type { PrivateProps } from './index'", "PrivateProps"),
       ["label"],
     ],
@@ -324,13 +396,20 @@ describe("generateDocs resolution", () => {
       button("import type Props from './barrel'", "Props"),
       ["label"],
     ],
-  ])("follows export visibility for %s", (_name, files, buttonSource, expected) => {
-    const root = writeProject({ ...files, "src/button.ts": buttonSource });
+  ])("Follows export visibility for %s", (_name, files, buttonSource, expected) => {
+    const root = writeProject({
+      ...files,
+      "src/button.ts": buttonSource,
+    });
 
-    expect(propertyNames(root)).toEqual(expected);
+    expect(
+      propertyNames({
+        root,
+      }),
+    ).toEqual(expected);
   });
 
-  it("keeps same-named related declarations from different files", () => {
+  it("Keeps same-named related declarations from different files", () => {
     const root = writeProject({
       "src/first.ts": "export interface Options { first: string }\n",
       "src/second.ts": "export interface Options { second: number }\n",
@@ -355,11 +434,21 @@ describe("generateDocs resolution", () => {
       ["Options", secondFile],
     ]);
     expect(result.entries[0].properties.map((prop) => prop.type)).toEqual([
-      { kind: "reference", name: "FirstOptions", target: { name: "Options", filePath: firstFile } },
+      {
+        kind: "reference",
+        name: "FirstOptions",
+        target: {
+          name: "Options",
+          filePath: firstFile,
+        },
+      },
       {
         kind: "reference",
         name: "SecondOptions",
-        target: { name: "Options", filePath: secondFile },
+        target: {
+          name: "Options",
+          filePath: secondFile,
+        },
       },
     ]);
   });
@@ -371,7 +460,7 @@ describe("generateDocs resolution", () => {
     ["re-exports", "reference", ["label"], ["externalReference"]],
     ["re-exports", "ignore", ["label"], ["ignored"]],
     ["re-exports", "resolve", ["external", "label"], undefined],
-  ] as const)("handles external %s with externalTypes %s", (via, externalTypes, names, reasons) => {
+  ] as const)("Handles external %s with externalTypes %s", (via, externalTypes, names, reasons) => {
     const specifier = via === "imports" ? "external-lib" : "./external";
     const root = writeProject({
       ...EXTERNAL_LIB,
@@ -386,9 +475,14 @@ describe("generateDocs resolution", () => {
 
     expect(entry.properties.map((property) => property.name)).toEqual(names);
     expect(entry.heritage?.map((heritage) => heritage.reason)).toEqual(reasons);
+
     if (reasons) {
       expect(entry.heritage?.[0]).toMatchObject({
-        source: { filePath: normalize(join(root, "src", "button.ts")), line: 2, column: 37 },
+        source: {
+          filePath: normalize(join(root, "src", "button.ts")),
+          line: 2,
+          column: 37,
+        },
         target: {
           name: "ExternalProps",
           filePath: normalize(join(root, "node_modules", "external-lib", "index.d.ts")),
@@ -402,30 +496,53 @@ describe("generateDocs resolution", () => {
       "unresolved",
       "button.ts",
       "export interface ButtonProps extends MissingProps { label: string }\n",
-      { name: "MissingProps", reason: "unresolved", source: { line: 1, column: 37 } },
+      {
+        name: "MissingProps",
+        reason: "unresolved",
+        source: {
+          line: 1,
+          column: 37,
+        },
+      },
     ],
     [
-      // Presets match by where a type is declared, so a missing React type is just missing.
+      /* Presets match by where a type is declared, so a missing React type is just missing. */
       "unresolved qualified",
       "link.tsx",
       "export interface ButtonProps extends React.HTMLAttributes<HTMLAnchorElement> {\n  label: string\n}",
-      { name: "React.HTMLAttributes", reason: "unresolved", source: { line: 1, column: 37 } },
+      {
+        name: "React.HTMLAttributes",
+        reason: "unresolved",
+        source: {
+          line: 1,
+          column: 37,
+        },
+      },
     ],
   ])(
-    "preserves %s heritage references without expanding them",
+    "Preserves %s heritage references without expanding them",
     (_name, fileName, source, heritage) => {
       const root = writeProject({ [fileName]: source });
       const filePath = join(root, fileName);
-      const entry = generateDocs({ filePath, typeName: "ButtonProps" }).entries[0];
+      const entry = generateDocs({
+        filePath,
+        typeName: "ButtonProps",
+      }).entries[0];
 
       expect(entry.properties.map((property) => property.name)).toEqual(["label"]);
       expect(entry.heritage).toEqual([
-        { ...heritage, source: { ...heritage.source, filePath: normalize(filePath) } },
+        {
+          ...heritage,
+          source: {
+            ...heritage.source,
+            filePath: normalize(filePath),
+          },
+        },
       ]);
     },
   );
 
-  it("resolves cross-file named aliases that wrap supported utility types", () => {
+  it("Resolves cross-file named aliases that wrap supported utility types", () => {
     const root = writeProject({
       "src/base.ts": [
         "export interface BaseButtonProps {",
@@ -450,7 +567,7 @@ describe("generateDocs resolution", () => {
     expect(properties[0].source.filePath).toBe(normalize(join(root, "src", "base.ts")));
   });
 
-  it("resolves object-like union aliases with cross-file object members", () => {
+  it("Resolves object-like union aliases with cross-file object members", () => {
     const root = writeProject({
       "src/shared.ts": [
         "import type { CSSProperties } from 'react'",
@@ -494,8 +611,10 @@ describe("generateDocs resolution", () => {
     });
     const componentFile = join(root, "src", "component.ts");
 
-    const entry = generateDocs({ filePath: componentFile, typeName: "UnionComponentProps" })
-      .entries[0];
+    const entry = generateDocs({
+      filePath: componentFile,
+      typeName: "UnionComponentProps",
+    }).entries[0];
     const names = entry.properties.map((property) => property.name);
     expect(new Set(names)).toEqual(
       new Set(["className", "style", "variant", "multiple", "value", "defaultValue", "onChange"]),

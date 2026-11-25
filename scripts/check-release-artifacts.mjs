@@ -12,9 +12,13 @@ const failures = [];
  */
 const collectFileReferences = (value, references = new Set()) => {
   if (typeof value === "string") {
-    if (value.startsWith("./")) references.add(value.slice(2));
+    if (value.startsWith("./")) {
+      references.add(value.slice(2));
+    }
   } else if (value && typeof value === "object") {
-    for (const nestedValue of Object.values(value)) collectFileReferences(nestedValue, references);
+    for (const nestedValue of Object.values(value)) {
+      collectFileReferences(nestedValue, references);
+    }
   }
   return references;
 };
@@ -67,7 +71,9 @@ const checkPackage = (packageDir, manifest) => {
   }
   const rootExport = exports?.["."];
   for (const filePath of new Set([types, rootExport?.import?.types, rootExport?.require?.types])) {
-    if (!filePath) continue;
+    if (!filePath) {
+      continue;
+    }
     const source = readFileSync(packagePath(filePath), "utf-8");
     if (/\bTypeScript\.\w|from "typescript"/.test(source)) {
       failures.push(`${packageName} declaration ${filePath} exposes internal TypeScript types.`);
@@ -77,10 +83,14 @@ const checkPackage = (packageDir, manifest) => {
 
 const packageDirs = [];
 for (const entry of readdirSync(join(workspaceRoot, "packages"), { withFileTypes: true })) {
-  if (!entry.isDirectory()) continue;
+  if (!entry.isDirectory()) {
+    continue;
+  }
   const packageDir = join("packages", entry.name);
   const manifest = readManifest(join(workspaceRoot, packageDir));
-  if (manifest.private === true) continue;
+  if (manifest.private === true) {
+    continue;
+  }
   packageDirs.push(packageDir);
   checkPackage(packageDir, manifest);
 }

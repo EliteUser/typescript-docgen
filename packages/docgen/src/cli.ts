@@ -3,111 +3,113 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import type { DocgenConfig } from "./public/config";
+import type { CliIO } from "./cli.types";
+import type { DocgenConfig } from "./config";
 
-import { generateDocsResult } from "./public/api";
-import { resolveConfig } from "./public/config";
-import { formatDocgenDiagnostic } from "./utils/diagnostics";
-import { errorMessage } from "./utils/errors";
-import { isRecord } from "./utils/is-record";
+import { CLI, ErrorMessages } from "./cli.constants";
+import { resolveConfig } from "./config";
+import { generateDocsResult } from "./public";
+import { formatDocgenDiagnostic, errorMessage, isRecord } from "./utils";
 
-type CliIO = {
-  cwd: string;
-  stdout: Pick<typeof console, "log">;
-  stderr: Pick<typeof console, "error">;
+type FailOptions = {
+  code: string;
+  message: string;
+  exitCode?: number;
 };
 
-const USAGE = `
-Usage: typescript-docgen <file> <typeName> [options]
-
-Arguments:
-  file         Path to the TypeScript file
-  typeName     Name of the type to document
-
-Options:
-  --config <file>              Load JSON config file
-  --ignore <types>             Comma-separated list of types to ignore
-  --max-depth <n>              Maximum resolution depth (default: 3)
-  --external-types <policy>    ignore, reference, or resolve
-  --tsconfig <file>            Explicit tsconfig path
-  --allow-empty                Print an empty schema for unresolved type names
-  --fail-on-diagnostics        Fail when resolver diagnostics are produced
-  --pretty                     Pretty-print output (default)
-  --compact                    Compact JSON output
-  --help, -h                   Show this help message
-
-Examples:
-  typescript-docgen src/Button.ts ButtonProps
-  typescript-docgen src/Button.ts ButtonProps --config docgen.config.json
-  typescript-docgen src/Button.ts ButtonProps --ignore HTMLAttributes,CSSProperties
-  typescript-docgen src/Button.ts ButtonProps --external-types resolve
-  typescript-docgen src/Button.ts ButtonProps --compact
-`;
-
-const OPTIONS = {
-  config: { type: "string" },
-  ignore: { type: "string" },
-  "max-depth": { type: "string" },
-  "external-types": { type: "string" },
-  tsconfig: { type: "string" },
-  "allow-empty": { type: "boolean" },
-  "fail-on-diagnostics": { type: "boolean" },
-  pretty: { type: "boolean" },
-  compact: { type: "boolean" },
-  help: { type: "boolean", short: "h" },
-} as const;
-
 export const runCli = (args: string[], io: CliIO = defaultIO()): number => {
-  const fail = (code: string, message: string, exitCode = 1): number => {
-    io.stderr.error(`Error [${code}]: ${message}`);
+  const fail = (options: FailOptions): number => {
+    const { code, message, exitCode = CLI.EXIT_CODE.FAILURE } = options;
+
+    io.stderr.error(ErrorMessages.FAILURE(code, message));
+
     return exitCode;
   };
 
   let parsed: ReturnType<typeof parseCliArgs>;
+
   try {
     parsed = parseCliArgs(args, io.cwd);
   } catch (error) {
-    const exitCode = fail("invalid-arguments", errorMessage(error));
-    io.stdout.log(USAGE);
+    const exitCode = fail({
+      code: "invalid-arguments",
+      message: errorMessage(error),
+    });
+
+    io.stdout.log(CLI.USAGE);
+
     return exitCode;
   }
+
   if (!parsed) {
-    io.stdout.log(USAGE);
-    return 0;
+    io.stdout.log(CLI.USAGE);
+
+    return CLI.EXIT_CODE.SUCCESS;
   }
+
   const { file, typeName, flags, overrides } = parsed;
 
   let config: DocgenConfig;
+
   try {
-    config = resolveConfig({ ...loadConfigFile(flags.config, io.cwd), ...overrides });
+    config = resolveConfig({
+      ...loadConfigFile(flags.config, io.cwd),
+      ...overrides,
+    });
   } catch (error) {
-    return fail("invalid-configuration", errorMessage(error));
+    return fail({
+      code: "invalid-configuration",
+      message: errorMessage(error),
+    });
   }
 
   const filePath = resolve(io.cwd, file);
 
   let result: ReturnType<typeof generateDocsResult>;
+
   try {
-    result = generateDocsResult({ filePath, typeName, config });
+    result = generateDocsResult({
+      filePath,
+      typeName,
+      config,
+    });
   } catch (error) {
     const message = errorMessage(error);
-    return fail(message.startsWith("Parse errors") ? "parse-failure" : "docgen-failure", message);
+
+    return fail({
+      code: message.startsWith(CLI.PARSE_ERROR_PREFIX) ? "parse-failure" : "docgen-failure",
+      message,
+    });
   }
+
   if (result.schema.entries.length === 0 && !flags["allow-empty"]) {
-    return fail("unresolved-type", `Could not resolve type "${typeName}" in ${filePath}.`, 2);
+    return fail({
+      code: "unresolved-type",
+      message: ErrorMessages.UNRESOLVED_TYPE(typeName, filePath),
+      exitCode: CLI.EXIT_CODE.INCOMPLETE,
+    });
   }
+
   if (result.diagnostics.length > 0) {
     const message = [
-      "Resolver diagnostics:",
+      ErrorMessages.RESOLVER_DIAGNOSTICS_TITLE,
       ...result.diagnostics.map((diagnostic) => `- ${formatDocgenDiagnostic(diagnostic)}`),
     ].join("\n");
+
     if (flags["fail-on-diagnostics"]) {
-      return fail("resolver-diagnostics", message, 2);
+      return fail({
+        code: "resolver-diagnostics",
+        message,
+        exitCode: CLI.EXIT_CODE.INCOMPLETE,
+      });
     }
+
     io.stderr.error(message);
   }
-  io.stdout.log(JSON.stringify(result.schema, null, flags.compact ? undefined : 2));
-  return 0;
+
+  io.stdout.log(JSON.stringify(result.schema, null, flags.compact ? undefined : CLI.PRETTY_INDENT));
+
+  return CLI.EXIT_CODE.SUCCESS;
 };
 
 /**
@@ -116,47 +118,67 @@ export const runCli = (args: string[], io: CliIO = defaultIO()): number => {
 const parseCliArgs = (args: string[], cwd: string) => {
   const { values: flags, positionals } = parseArgs({
     args,
-    options: OPTIONS,
+    options: CLI.OPTIONS,
     allowPositionals: true,
     strict: true,
   });
+
   if (args.length === 0 || flags.help) {
     return undefined;
   }
+
   const [file, typeName] = positionals;
+
   if (!file || !typeName || positionals.length > 2) {
-    throw new Error("Expected exactly <file> and <typeName> arguments.");
+    throw new Error(ErrorMessages.INVALID_POSITIONALS);
   }
 
   const overrides: Partial<DocgenConfig> = {};
-  const list = (value: string) =>
-    value
+  const list = (value: string): string[] => {
+    return value
       .split(",")
       .map((part) => part.trim())
       .filter(Boolean);
-  if (flags.ignore !== undefined) overrides.ignoreTypes = list(flags.ignore);
+  };
+
+  if (flags.ignore !== undefined) {
+    overrides.ignoreTypes = list(flags.ignore);
+  }
+
   const maxDepth = flags["max-depth"];
+
   if (maxDepth !== undefined) {
     overrides.maxDepth = Number(maxDepth);
+
     if (!Number.isInteger(overrides.maxDepth) || overrides.maxDepth < 0) {
-      throw new Error(`Invalid --max-depth value "${maxDepth}". Expected a non-negative integer.`);
+      throw new Error(ErrorMessages.INVALID_MAX_DEPTH(maxDepth));
     }
   }
+
   const externalTypes = flags["external-types"];
+
   if (externalTypes !== undefined) {
     if (
       externalTypes !== "ignore" &&
       externalTypes !== "reference" &&
       externalTypes !== "resolve"
     ) {
-      throw new Error(
-        `Invalid --external-types value "${externalTypes}". Expected ignore, reference, or resolve.`,
-      );
+      throw new Error(ErrorMessages.INVALID_EXTERNAL_TYPES(externalTypes));
     }
+
     overrides.externalTypes = externalTypes;
   }
-  if (flags.tsconfig !== undefined) overrides.tsconfig = resolve(cwd, flags.tsconfig);
-  return { file, typeName, flags, overrides };
+
+  if (flags.tsconfig !== undefined) {
+    overrides.tsconfig = resolve(cwd, flags.tsconfig);
+  }
+
+  return {
+    file,
+    typeName,
+    flags,
+    overrides,
+  };
 };
 
 /**
@@ -166,31 +188,52 @@ const loadConfigFile = (configPath: string | undefined, cwd: string): Partial<Do
   if (configPath === undefined) {
     return {};
   }
+
   const filePath = resolve(cwd, configPath);
+
   if (!existsSync(filePath)) {
-    throw new Error(`Config file does not exist: ${filePath}`);
+    throw new Error(ErrorMessages.CONFIG_NOT_FOUND(filePath));
   }
+
   let config: unknown;
+
   try {
     config = JSON.parse(readFileSync(filePath, "utf-8"));
   } catch (error) {
-    throw new Error(`Invalid config JSON in ${filePath}: ${errorMessage(error)}`);
+    throw new Error(ErrorMessages.INVALID_CONFIG_JSON(filePath, errorMessage(error)));
   }
+
   if (!isRecord(config)) {
-    throw new Error(`Invalid config in ${filePath}: root value must be an object.`);
+    throw new Error(ErrorMessages.INVALID_CONFIG_ROOT(filePath));
   }
+
   const { tsconfig } = config;
-  return typeof tsconfig === "string" && !isAbsolute(tsconfig)
-    ? { ...config, tsconfig: resolve(dirname(filePath), tsconfig) }
-    : config;
+
+  if (typeof tsconfig === "string" && !isAbsolute(tsconfig)) {
+    return {
+      ...config,
+      tsconfig: resolve(dirname(filePath), tsconfig),
+    };
+  }
+
+  return config;
 };
 
-const defaultIO = (): CliIO => ({ cwd: process.cwd(), stdout: console, stderr: console });
+const defaultIO = (): CliIO => {
+  return {
+    cwd: process.cwd(),
+    stdout: console,
+    stderr: console,
+  };
+};
 
-const isCliEntryPoint = (): boolean =>
-  process.argv[1] && existsSync(process.argv[1])
-    ? realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
-    : false;
+const isCliEntryPoint = (): boolean => {
+  if (!process.argv[1] || !existsSync(process.argv[1])) {
+    return false;
+  }
+
+  return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+};
 
 if (isCliEntryPoint()) {
   process.exitCode = runCli(process.argv.slice(2));

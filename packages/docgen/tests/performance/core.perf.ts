@@ -3,16 +3,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, it } from "vitest";
 
+import { resolveConfig } from "../../src/config";
 import { DocgenProject, generateDocs, generateDocsFromSource } from "../../src/index";
-import { resolveConfig } from "../../src/public/config";
-import { assertMedianUnder, writeScaledProject } from "../support/perf";
-import { writeFiles } from "../support/project";
+import { assertMedianUnder, writeScaledProject } from "../support/perf.test-utils";
+import { writeFiles } from "../support/project.test-utils";
 
-// One-off generation, the first schema of a large project, an edit to it, a configuration change,
-// and a start from the disk cache.
+/*
+ * One-off generation, the first schema of a large project, an edit to it, a configuration change,
+ * and a start from the disk cache.
+ */
 const large = writeScaledProject(1_000);
-const largeTarget = { sourceFile: large.targetFile, typeName: "TargetProps" };
+
+const largeTarget = {
+  sourceFile: large.targetFile,
+  typeName: "TargetProps",
+};
+
 const crossFileRoot = mkdtempSync(join(tmpdir(), "typescript-docgen-perf-cross-file-"));
+
 writeFiles(crossFileRoot, {
   "tsconfig.json": "{}",
   "types.ts": [
@@ -24,68 +32,125 @@ writeFiles(crossFileRoot, {
     "export interface ButtonProps extends BaseProps { /** Size. */ size?: ButtonSize }",
   ].join("\n"),
 });
+
 const editProject = new DocgenProject({ config: resolveConfig() });
 editProject.getSchemaBuildResult(largeTarget);
 let edits = 0;
 
 afterAll(() => {
   editProject.dispose();
-  rmSync(large.root, { force: true, recursive: true });
-  rmSync(crossFileRoot, { force: true, recursive: true });
+  rmSync(large.root, {
+    force: true,
+    recursive: true,
+  });
+  rmSync(crossFileRoot, {
+    force: true,
+    recursive: true,
+  });
 });
 
-describe("core performance budgets", () => {
-  it("keeps a one-off generation from source under 25 ms", () => {
-    assertMedianUnder("one-off source generation", 25, 5, 31, () => {
-      generateDocsFromSource({
-        source: "export interface ButtonProps { /** Label. */ label: string; disabled?: boolean }",
-        fileName: "button.ts",
-        typeName: "ButtonProps",
-      });
+describe("[Performance] Core budgets", () => {
+  it("Keeps a one-off generation from source under 25 ms", () => {
+    assertMedianUnder({
+      label: "one-off source generation",
+      budgetMs: 25,
+      warmups: 5,
+      samples: 31,
+      operation: () => {
+        generateDocsFromSource({
+          source:
+            "export interface ButtonProps { /** Label. */ label: string; disabled?: boolean }",
+          fileName: "button.ts",
+          typeName: "ButtonProps",
+        });
+      },
     });
   });
 
-  it("keeps a one-off cross-file generation under 40 ms", () => {
-    assertMedianUnder("one-off cross-file generation", 40, 3, 15, () => {
-      generateDocs({ filePath: join(crossFileRoot, "button.ts"), typeName: "ButtonProps" });
+  it("Keeps a one-off cross-file generation under 40 ms", () => {
+    assertMedianUnder({
+      label: "one-off cross-file generation",
+      budgetMs: 40,
+      warmups: 3,
+      samples: 15,
+      operation: () => {
+        generateDocs({
+          filePath: join(crossFileRoot, "button.ts"),
+          typeName: "ButtonProps",
+        });
+      },
     });
   });
 
-  it("keeps the first schema of a 1,000-file project under 400 ms", () => {
-    assertMedianUnder("first schema of a large project", 400, 1, 7, () => {
-      const project = new DocgenProject({ config: resolveConfig() });
-      project.getSchemaBuildResult(largeTarget);
-      project.dispose();
+  it("Keeps the first schema of a 1,000-file project under 400 ms", () => {
+    assertMedianUnder({
+      label: "first schema of a large project",
+      budgetMs: 400,
+      warmups: 1,
+      samples: 7,
+      operation: () => {
+        const project = new DocgenProject({ config: resolveConfig() });
+        project.getSchemaBuildResult(largeTarget);
+        project.dispose();
+      },
     });
   });
 
-  it("keeps a warm start of a 1,000-file project under 30 ms", () => {
+  it("Keeps a warm start of a 1,000-file project under 30 ms", () => {
     const cacheDir = join(large.root, "node_modules", ".cache");
-    const cold = new DocgenProject({ config: resolveConfig(), cacheDir });
+    const cold = new DocgenProject({
+      config: resolveConfig(),
+      cacheDir,
+    });
     cold.getSchemaBuildResult(largeTarget);
     cold.dispose();
-    assertMedianUnder("warm start of a large project", 30, 1, 9, () => {
-      const project = new DocgenProject({ config: resolveConfig(), cacheDir });
-      if (!project.getSchemaBuildResult(largeTarget)?.schema) throw new Error("Expected a schema");
-      project.dispose();
+    assertMedianUnder({
+      label: "warm start of a large project",
+      budgetMs: 30,
+      warmups: 1,
+      samples: 9,
+      operation: () => {
+        const project = new DocgenProject({
+          config: resolveConfig(),
+          cacheDir,
+        });
+
+        if (!project.getSchemaBuildResult(largeTarget)?.schema) {
+          throw new Error("Expected a schema");
+        }
+
+        project.dispose();
+      },
     });
   });
 
-  it("keeps edit to schema in a 1,000-file project under 60 ms", () => {
-    assertMedianUnder("edit to schema in a large project", 60, 3, 21, () => {
-      edits += 1;
-      writeFileSync(
-        large.leafFile,
-        `export interface LeafProps { /** Token ${edits}. */ token?: string }\n`,
-      );
-      editProject.refreshFile(large.leafFile);
-      editProject.getSchemaBuildResult(largeTarget);
+  it("Keeps edit to schema in a 1,000-file project under 60 ms", () => {
+    assertMedianUnder({
+      label: "edit to schema in a large project",
+      budgetMs: 60,
+      warmups: 3,
+      samples: 21,
+      operation: () => {
+        edits += 1;
+        writeFileSync(
+          large.leafFile,
+          `export interface LeafProps { /** Token ${edits}. */ token?: string }\n`,
+        );
+        editProject.refreshFile(large.leafFile);
+        editProject.getSchemaBuildResult(largeTarget);
+      },
     });
   });
 
-  it("keeps a configuration refresh of a 1,000-file project under 400 ms", () => {
-    assertMedianUnder("configuration refresh of a large project", 400, 1, 9, () => {
-      editProject.refreshFile(large.configFile);
+  it("Keeps a configuration refresh of a 1,000-file project under 400 ms", () => {
+    assertMedianUnder({
+      label: "configuration refresh of a large project",
+      budgetMs: 400,
+      warmups: 1,
+      samples: 9,
+      operation: () => {
+        editProject.refreshFile(large.configFile);
+      },
     });
   });
 });

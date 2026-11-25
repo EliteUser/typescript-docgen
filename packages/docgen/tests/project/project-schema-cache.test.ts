@@ -4,19 +4,34 @@ import { describe, expect, it } from "vitest";
 
 import type { DocgenProject } from "../../src/index";
 
-import { createProject, normalize, writeFiles, writeProject } from "../support/project";
-import { importCoreWithoutTypeScript, isTypeScriptLoaded } from "../support/typescript-load";
+import { createProject, normalize, writeFiles, writeProject } from "../support/project.test-utils";
+import {
+  importCoreWithoutTypeScript,
+  isTypeScriptLoaded,
+} from "../support/typescript-load.test-utils";
 
-const propertyNames = (project: DocgenProject, sourceFile: string, typeName: string) =>
-  project
-    .getSchemaBuildResult({ sourceFile, typeName })
+type PropertyNamesOptions = {
+  project: DocgenProject;
+  sourceFile: string;
+  typeName: string;
+};
+
+const propertyNames = (options: PropertyNamesOptions) => {
+  const { project, sourceFile, typeName } = options;
+
+  return project
+    .getSchemaBuildResult({
+      sourceFile,
+      typeName,
+    })
     ?.schema?.entries[0].properties.map((property) => property.name);
+};
 
 const BUTTON =
   "import type { BaseProps } from './base'\nexport interface ButtonProps extends BaseProps { label: string }\n";
 
-describe("DocgenProject", () => {
-  it("keeps resolved dependencies separate from missing-module recovery candidates", () => {
+describe("[Integration] DocgenProject", () => {
+  it("Keeps resolved dependencies separate from missing-module recovery candidates", () => {
     const root = writeProject({ "consumer.ts": "export interface Consumer {}" });
     const fromFile = join(root, "consumer.ts");
     const project = createProject();
@@ -30,33 +45,50 @@ describe("DocgenProject", () => {
     expect(missing.deps).toContain(normalize(join(root, "missing.ts")));
   });
 
-  it("builds schemas lazily and returns the cached result until invalidated", () => {
+  it("Builds schemas lazily and returns the cached result until invalidated", () => {
     const root = writeProject({
       "types.ts":
         "export type TokenName = 'primary' | 'secondary'\nexport interface ButtonProps { token: TokenName }",
     });
     const project = createProject();
-    const request = { sourceFile: join(root, "types.ts"), typeName: "ButtonProps" };
+    const request = {
+      sourceFile: join(root, "types.ts"),
+      typeName: "ButtonProps",
+    };
 
     const first = project.getSchemaBuildResult(request);
     expect(first?.schema?.related?.map((entry) => entry.name)).toEqual(["TokenName"]);
     expect(first?.dependencies).toContain(normalize(request.sourceFile));
 
     expect(project.getSchemaBuildResult(request)).toBe(first);
-    expect(project.getSchemaBuildResult({ ...request, typeName: "MissingProps" })).toBeUndefined();
+    expect(
+      project.getSchemaBuildResult({
+        ...request,
+        typeName: "MissingProps",
+      }),
+    ).toBeUndefined();
     expect(project.getSchemaBuildResult(request)).toBe(first);
   });
 
-  it("drops a schema whose source disappears and rebuilds it once repaired", () => {
+  it("Drops a schema whose source disappears and rebuilds it once repaired", () => {
     const root = writeProject({ "types.ts": "export interface ButtonProps { label: string }\n" });
     const typesFile = join(root, "types.ts");
     const project = createProject();
-    expect(propertyNames(project, typesFile, "ButtonProps")).toEqual(["label"]);
+    expect(
+      propertyNames({
+        project,
+        sourceFile: typesFile,
+        typeName: "ButtonProps",
+      }),
+    ).toEqual(["label"]);
 
     unlinkSync(typesFile);
     project.refreshFile(typesFile);
     expect(
-      project.getSchemaBuildResult({ sourceFile: typesFile, typeName: "ButtonProps" })?.schema,
+      project.getSchemaBuildResult({
+        sourceFile: typesFile,
+        typeName: "ButtonProps",
+      })?.schema,
     ).toBeUndefined();
 
     writeFileSync(typesFile, "export interface ButtonProps { repaired: boolean }\n");
@@ -69,92 +101,177 @@ describe("DocgenProject", () => {
       "repaired",
     ]);
     expect(
-      project.getSchemaBuildResult({ sourceFile: typesFile, typeName: "ButtonProps" })?.schema,
+      project.getSchemaBuildResult({
+        sourceFile: typesFile,
+        typeName: "ButtonProps",
+      })?.schema,
     ).toBe(repaired?.schema);
   });
 
-  it("reports source parse diagnostics until the file is repaired", () => {
+  it("Reports source parse diagnostics until the file is repaired", () => {
     const root = writeProject({ "types.ts": "export interface BrokenProps { label: string\n" });
     const typesFile = join(root, "types.ts");
     const project = createProject();
-    const request = { sourceFile: typesFile, typeName: "BrokenProps" };
+    const request = {
+      sourceFile: typesFile,
+      typeName: "BrokenProps",
+    };
 
     expect(project.getDiagnostics()).toEqual([]);
     expect(project.getSchemaBuildResult(request)).toMatchObject({
       schema: undefined,
-      diagnostics: [{ code: "source-parse-failed", filePath: normalize(typesFile) }],
+      diagnostics: [
+        {
+          code: "source-parse-failed",
+          filePath: normalize(typesFile),
+        },
+      ],
     });
     expect(project.getDiagnostics()).toEqual([
-      expect.objectContaining({ code: "source-parse-failed", filePath: normalize(typesFile) }),
+      expect.objectContaining({
+        code: "source-parse-failed",
+        filePath: normalize(typesFile),
+      }),
     ]);
 
     writeFileSync(typesFile, "export interface BrokenProps { label: string }\n");
     project.refreshFile(typesFile);
-    expect(propertyNames(project, typesFile, "BrokenProps")).toEqual(["label"]);
+    expect(
+      propertyNames({
+        project,
+        sourceFile: typesFile,
+        typeName: "BrokenProps",
+      }),
+    ).toEqual(["label"]);
     expect(project.getDiagnostics()).toEqual([]);
   });
 
-  it("reports a source file it cannot read and recovers when the file appears", () => {
+  it("Reports a source file it cannot read and recovers when the file appears", () => {
     const root = writeProject({ "folder.ts/.keep": "" });
     const project = createProject();
     const missingFile = join(root, "missing.ts");
-    const request = { sourceFile: missingFile, typeName: "Props" };
+    const request = {
+      sourceFile: missingFile,
+      typeName: "Props",
+    };
 
     expect(project.getSchemaBuildResult(request)).toMatchObject({
       schema: undefined,
-      diagnostics: [{ code: "source-file-missing", filePath: normalize(missingFile) }],
+      diagnostics: [
+        {
+          code: "source-file-missing",
+          filePath: normalize(missingFile),
+        },
+      ],
     });
     expect(
-      project.getSchemaBuildResult({ sourceFile: join(root, "folder.ts"), typeName: "Props" }),
-    ).toMatchObject({ schema: undefined, diagnostics: [{ code: "source-read-failed" }] });
+      project.getSchemaBuildResult({
+        sourceFile: join(root, "folder.ts"),
+        typeName: "Props",
+      }),
+    ).toMatchObject({
+      schema: undefined,
+      diagnostics: [{ code: "source-read-failed" }],
+    });
 
     writeFileSync(missingFile, "export interface Props { label: string }\n");
     expect(project.refreshFile(missingFile).affectedKeys).toEqual([
-      project.getTypeKey({ filePath: missingFile, typeName: "Props" }),
+      project.getTypeKey({
+        filePath: missingFile,
+        typeName: "Props",
+      }),
     ]);
-    expect(propertyNames(project, missingFile, "Props")).toEqual(["label"]);
+    expect(
+      propertyNames({
+        project,
+        sourceFile: missingFile,
+        typeName: "Props",
+      }),
+    ).toEqual(["label"]);
   });
 
-  it("removes the key of a renamed type and reports a type that appears to those who asked", () => {
+  it("Removes the key of a renamed type and reports a type that appears to those who asked", () => {
     const root = writeProject({ "types.ts": "export interface OldProps { label: string }\n" });
     const typesFile = join(root, "types.ts");
     const project = createProject();
-    const oldKey = project.getTypeKey({ filePath: typesFile, typeName: "OldProps" });
-    const newKey = project.getTypeKey({ filePath: typesFile, typeName: "NewProps" });
-    expect(propertyNames(project, typesFile, "OldProps")).toEqual(["label"]);
-    expect(propertyNames(project, typesFile, "NewProps")).toBeUndefined();
+    const oldKey = project.getTypeKey({
+      filePath: typesFile,
+      typeName: "OldProps",
+    });
+    const newKey = project.getTypeKey({
+      filePath: typesFile,
+      typeName: "NewProps",
+    });
+    expect(
+      propertyNames({
+        project,
+        sourceFile: typesFile,
+        typeName: "OldProps",
+      }),
+    ).toEqual(["label"]);
+    expect(
+      propertyNames({
+        project,
+        sourceFile: typesFile,
+        typeName: "NewProps",
+      }),
+    ).toBeUndefined();
 
     writeFileSync(typesFile, "export interface NewProps { label: string }\n");
     const refresh = project.refreshFile(typesFile);
 
     expect(refresh.affectedKeys).toEqual([newKey, oldKey].sort());
     expect(
-      project.getSchemaBuildResult({ sourceFile: typesFile, typeName: "OldProps" }),
+      project.getSchemaBuildResult({
+        sourceFile: typesFile,
+        typeName: "OldProps",
+      }),
     ).toBeUndefined();
-    expect(propertyNames(project, typesFile, "NewProps")).toEqual(["label"]);
+    expect(
+      propertyNames({
+        project,
+        sourceFile: typesFile,
+        typeName: "NewProps",
+      }),
+    ).toEqual(["label"]);
   });
 
-  it("does not report a type nobody asked for", () => {
+  it("Does not report a type nobody asked for", () => {
     const root = writeProject({ "types.ts": "export interface Props { label: string }\n" });
     const typesFile = join(root, "types.ts");
     const project = createProject();
-    expect(propertyNames(project, typesFile, "Props")).toEqual(["label"]);
+    expect(
+      propertyNames({
+        project,
+        sourceFile: typesFile,
+        typeName: "Props",
+      }),
+    ).toEqual(["label"]);
 
     writeFileSync(
       typesFile,
       "export interface Props { label: string }\nexport interface Other { value: string }\n",
     );
-    expect(project.refreshFile(typesFile)).toEqual({ kind: "source", affectedKeys: [] });
+    expect(project.refreshFile(typesFile)).toEqual({
+      kind: "source",
+      affectedKeys: [],
+    });
   });
 
-  it("reloads the project when a nearest tsconfig appears", () => {
+  it("Reloads the project when a nearest tsconfig appears", () => {
     const root = writeProject({
       "shared/base.ts": "export interface Base { base: string }\n",
       "types.ts": "import type { Base } from '@shared'\nexport interface Props extends Base {}\n",
     });
     const typesFile = join(root, "types.ts");
     const project = createProject();
-    expect(propertyNames(project, typesFile, "Props")).toEqual([]);
+    expect(
+      propertyNames({
+        project,
+        sourceFile: typesFile,
+        typeName: "Props",
+      }),
+    ).toEqual([]);
 
     const tsconfig = join(root, "tsconfig.json");
     writeFileSync(
@@ -162,7 +279,13 @@ describe("DocgenProject", () => {
       JSON.stringify({ compilerOptions: { paths: { "@shared": ["./shared/base.ts"] } } }),
     );
     expect(project.refreshFile(tsconfig).kind).toBe("config");
-    expect(propertyNames(project, typesFile, "Props")).toEqual(["base"]);
+    expect(
+      propertyNames({
+        project,
+        sourceFile: typesFile,
+        typeName: "Props",
+      }),
+    ).toEqual(["base"]);
   });
 
   it.each<{
@@ -173,13 +296,19 @@ describe("DocgenProject", () => {
   }>([
     {
       name: "a source dependency changes",
-      files: { "base.ts": "export interface BaseProps { base: string }\n", "button.ts": BUTTON },
+      files: {
+        "base.ts": "export interface BaseProps { base: string }\n",
+        "button.ts": BUTTON,
+      },
       steps: [["base.ts", "export interface BaseProps { base: string; added: boolean }\n"]],
       expected: ["base", "added", "label"],
     },
     {
       name: "a referenced type is removed and restored",
-      files: { "base.ts": "export interface BaseProps { base: string }\n", "button.ts": BUTTON },
+      files: {
+        "base.ts": "export interface BaseProps { base: string }\n",
+        "button.ts": BUTTON,
+      },
       steps: [
         ["base.ts", null],
         ["base.ts", "export interface BaseProps { restored: boolean }\n"],
@@ -216,23 +345,41 @@ describe("DocgenProject", () => {
       steps: [["base.ts", "export interface BaseProps { base: string }\n"]],
       expected: ["base", "label"],
     },
-  ])("rebuilds a dependent schema when $name", ({ files, steps, expected }) => {
+  ])("Rebuilds a dependent schema when $name", ({ files, steps, expected }) => {
     const root = writeProject(files);
     const buttonFile = join(root, "button.ts");
     const project = createProject();
-    const buttonKey = project.getTypeKey({ filePath: buttonFile, typeName: "ButtonProps" });
-    project.getSchemaBuildResult({ sourceFile: buttonFile, typeName: "ButtonProps" });
+    const buttonKey = project.getTypeKey({
+      filePath: buttonFile,
+      typeName: "ButtonProps",
+    });
+    project.getSchemaBuildResult({
+      sourceFile: buttonFile,
+      typeName: "ButtonProps",
+    });
 
     for (const [fileName, source] of steps) {
       const filePath = join(root, fileName);
-      if (source === null) unlinkSync(filePath);
-      else writeFileSync(filePath, source);
+
+      if (source === null) {
+        unlinkSync(filePath);
+      } else {
+        writeFileSync(filePath, source);
+      }
+
       expect(project.refreshFile(filePath).affectedKeys).toContain(buttonKey);
     }
-    expect(propertyNames(project, buttonFile, "ButtonProps")).toEqual(expected);
+
+    expect(
+      propertyNames({
+        project,
+        sourceFile: buttonFile,
+        typeName: "ButtonProps",
+      }),
+    ).toEqual(expected);
   });
 
-  it("refreshes related entries when an intermediate barrel changes or returns", () => {
+  it("Refreshes related entries when an intermediate barrel changes or returns", () => {
     const root = writeProject({
       "b1.ts": "export interface B { first: string }",
       "b2.ts": "export interface B { second: number }",
@@ -242,15 +389,25 @@ describe("DocgenProject", () => {
       "other.ts": "export interface Other { stable: boolean }",
     });
     const barrel = join(root, "barrel.ts");
-    const rootRequest = { sourceFile: join(root, "root.ts"), typeName: "Root" };
-    const otherRequest = { sourceFile: join(root, "other.ts"), typeName: "Other" };
+    const rootRequest = {
+      sourceFile: join(root, "root.ts"),
+      typeName: "Root",
+    };
+    const otherRequest = {
+      sourceFile: join(root, "other.ts"),
+      typeName: "Other",
+    };
     const project = createProject();
-    const rootKey = project.getTypeKey({ filePath: rootRequest.sourceFile, typeName: "Root" });
-    const relatedB = () =>
-      project
+    const rootKey = project.getTypeKey({
+      filePath: rootRequest.sourceFile,
+      typeName: "Root",
+    });
+    const relatedB = () => {
+      return project
         .getSchema(rootRequest)
         ?.related?.find((entry) => entry.name === "B")
         ?.properties.map((property) => property.name);
+    };
 
     expect(project.getSchemaBuildResult(rootRequest)?.dependencies).toContain(normalize(barrel));
     const otherSchema = project.getSchema(otherRequest);
@@ -267,7 +424,7 @@ describe("DocgenProject", () => {
     expect(relatedB()).toEqual(["first"]);
   });
 
-  it("depends on the files a build went through", () => {
+  it("Depends on the files a build went through", () => {
     const root = writeProject({
       "tokens.ts": "export type TokenName = 'primary' | 'secondary'\n",
       "index.ts": "export type { TokenName } from './tokens'\n",
@@ -288,59 +445,98 @@ describe("DocgenProject", () => {
       sourceFile: join(root, "link.ts"),
       typeName: "LinkProps",
     });
+
     for (const file of ["index.ts", "tokens.ts"]) {
       expect(button?.dependencies).toContain(normalize(join(root, file)));
     }
+
     for (const file of ["helper.ts", "native.ts"]) {
       expect(link?.dependencies).toContain(normalize(join(root, file)));
     }
   });
 
-  it("refreshes semantic results after a source edit", () => {
+  it("Refreshes semantic results after a source edit", () => {
     const root = writeProject({
       "types.ts":
         "declare function create(): { first: string }\nexport type Props = ReturnType<typeof create>\n",
     });
     const typesFile = join(root, "types.ts");
     const project = createProject();
-    expect(propertyNames(project, typesFile, "Props")).toEqual(["first"]);
+    expect(
+      propertyNames({
+        project,
+        sourceFile: typesFile,
+        typeName: "Props",
+      }),
+    ).toEqual(["first"]);
 
     writeFileSync(
       typesFile,
       "declare function create(): { second: number }\nexport type Props = ReturnType<typeof create>\n",
     );
     project.refreshFile(typesFile);
-    expect(propertyNames(project, typesFile, "Props")).toEqual(["second"]);
+    expect(
+      propertyNames({
+        project,
+        sourceFile: typesFile,
+        typeName: "Props",
+      }),
+    ).toEqual(["second"]);
   });
 
-  it("resolves semantic types through the nearest tsconfig of each package", () => {
-    const pkg = (name: string, prop: string) => ({
-      [`${name}/tsconfig.json`]: JSON.stringify({
-        compilerOptions: { baseUrl: ".", paths: { "@model": [`model.ts`] } },
-        include: ["*.ts"],
-      }),
-      [`${name}/model.ts`]: `export interface Model { ${prop}: string }\n`,
-      [`${name}/index.ts`]:
-        'import type { Model } from "@model";\ndeclare const createModel: () => Model;\nexport type Props = ReturnType<typeof createModel>;',
+  it("Resolves semantic types through the nearest tsconfig of each package", () => {
+    const pkg = (name: string, prop: string) => {
+      return {
+        [`${name}/tsconfig.json`]: JSON.stringify({
+          compilerOptions: {
+            baseUrl: ".",
+            paths: { "@model": [`model.ts`] },
+          },
+          include: ["*.ts"],
+        }),
+        [`${name}/model.ts`]: `export interface Model { ${prop}: string }\n`,
+        [`${name}/index.ts`]:
+          'import type { Model } from "@model";\ndeclare const createModel: () => Model;\nexport type Props = ReturnType<typeof createModel>;',
+      };
+    };
+    const root = writeProject({
+      ...pkg("package-a", "a"),
+      ...pkg("package-b", "b"),
     });
-    const root = writeProject({ ...pkg("package-a", "a"), ...pkg("package-b", "b") });
     const project = createProject();
 
-    expect(propertyNames(project, join(root, "package-a", "index.ts"), "Props")).toEqual(["a"]);
-    expect(propertyNames(project, join(root, "package-b", "index.ts"), "Props")).toEqual(["b"]);
+    expect(
+      propertyNames({
+        project,
+        sourceFile: join(root, "package-a", "index.ts"),
+        typeName: "Props",
+      }),
+    ).toEqual(["a"]);
+    expect(
+      propertyNames({
+        project,
+        sourceFile: join(root, "package-b", "index.ts"),
+        typeName: "Props",
+      }),
+    ).toEqual(["b"]);
   });
 
-  it("reports invalid semantic tsconfig settings with the build", () => {
+  it("Reports invalid semantic tsconfig settings with the build", () => {
     const root = writeProject({
-      "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true }, include: [123] }),
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { strict: true },
+        include: [123],
+      }),
       "types.ts":
         "declare function create(): { label: string }\nexport type Props = ReturnType<typeof create>\n",
     });
     const project = createProject();
 
     expect(
-      project.getSchemaBuildResult({ sourceFile: join(root, "types.ts"), typeName: "Props" })
-        ?.diagnostics,
+      project.getSchemaBuildResult({
+        sourceFile: join(root, "types.ts"),
+        typeName: "Props",
+      })?.diagnostics,
     ).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -352,7 +548,7 @@ describe("DocgenProject", () => {
     );
   });
 
-  it("resolves an import again once a file it went through changes", () => {
+  it("Resolves an import again once a file it went through changes", () => {
     const root = writeProject({
       "a.ts": "export interface AProps { a: string }\n",
       "b.ts": "export interface AProps { b: string }\n",
@@ -377,12 +573,13 @@ describe("DocgenProject", () => {
     });
   });
 
-  it("loads a configured tsconfig only once asked for diagnostics", async () => {
+  it("Loads a configured tsconfig only once asked for diagnostics", async () => {
     const root = writeProject({ "tsconfig.json": JSON.stringify({ include: [123] }) });
     const core = await importCoreWithoutTypeScript();
     const project = new core.DocgenProject({
       config: core.resolveConfig({ tsconfig: join(root, "tsconfig.json") }),
     });
+
     try {
       expect(isTypeScriptLoaded()).toBe(false);
       expect(project.getDiagnostics()).toEqual([
@@ -394,17 +591,26 @@ describe("DocgenProject", () => {
     }
   });
 
-  it("tracks custom and extended tsconfig files for atomic project refresh", () => {
+  it("Tracks custom and extended tsconfig files for atomic project refresh", () => {
     const root = writeProject({
       "base.json": JSON.stringify({ compilerOptions: { strict: true } }),
-      "custom.tsconfig.json": JSON.stringify({ extends: "./base.json", include: ["*.ts"] }),
+      "custom.tsconfig.json": JSON.stringify({
+        extends: "./base.json",
+        include: ["*.ts"],
+      }),
       "types.ts": "export interface Props { label: string }\n",
     });
     const baseConfig = join(root, "base.json");
     const typesFile = join(root, "types.ts");
     const project = createProject({ tsconfig: join(root, "custom.tsconfig.json") });
-    const initial = project.getSchemaBuildResult({ sourceFile: typesFile, typeName: "Props" });
-    const key = project.getTypeKey({ filePath: typesFile, typeName: "Props" });
+    const initial = project.getSchemaBuildResult({
+      sourceFile: typesFile,
+      typeName: "Props",
+    });
+    const key = project.getTypeKey({
+      filePath: typesFile,
+      typeName: "Props",
+    });
 
     for (const config of ["custom.tsconfig.json", "base.json"]) {
       expect(initial?.dependencies).toContain(normalize(join(root, config)));
@@ -419,12 +625,15 @@ describe("DocgenProject", () => {
     const refresh = project.refreshFile(baseConfig);
     expect(refresh.kind).toBe("config");
     expect(refresh.affectedKeys).toContain(key);
-    expect(project.getSchemaBuildResult({ sourceFile: typesFile, typeName: "Props" })).not.toBe(
-      initial,
-    );
+    expect(
+      project.getSchemaBuildResult({
+        sourceFile: typesFile,
+        typeName: "Props",
+      }),
+    ).not.toBe(initial);
   });
 
-  it("scopes build diagnostics to the files each schema used", () => {
+  it("Scopes build diagnostics to the files each schema used", () => {
     const root = writeProject({
       "broken.ts": "export interface Broken {\n",
       "consumer.ts":
@@ -436,25 +645,36 @@ describe("DocgenProject", () => {
 
     expect(
       project
-        .getSchemaBuildResult({ sourceFile: consumerFile, typeName: "Consumer" })
+        .getSchemaBuildResult({
+          sourceFile: consumerFile,
+          typeName: "Consumer",
+        })
         ?.diagnostics.map((diagnostic) => diagnostic.code),
     ).toContain("source-parse-failed");
     expect(
-      project.getSchemaBuildResult({ sourceFile: join(root, "clean.ts"), typeName: "Clean" })
-        ?.diagnostics,
+      project.getSchemaBuildResult({
+        sourceFile: join(root, "clean.ts"),
+        typeName: "Clean",
+      })?.diagnostics,
     ).toEqual([]);
 
     writeFileSync(join(root, "broken.ts"), "export interface Broken { fixed: boolean }\n");
     expect(project.refreshFile(join(root, "broken.ts")).affectedKeys).toContain(
-      project.getTypeKey({ filePath: consumerFile, typeName: "Consumer" }),
+      project.getTypeKey({
+        filePath: consumerFile,
+        typeName: "Consumer",
+      }),
     );
     expect(project.getDiagnostics()).toEqual([]);
     expect(
-      project.getSchemaBuildResult({ sourceFile: consumerFile, typeName: "Consumer" })?.diagnostics,
+      project.getSchemaBuildResult({
+        sourceFile: consumerFile,
+        typeName: "Consumer",
+      })?.diagnostics,
     ).toEqual([]);
   });
 
-  it("rebuilds nothing for a script outside the program, however often it changes", () => {
+  it("Rebuilds nothing for a script outside the program, however often it changes", () => {
     const root = writeProject({
       "tsconfig.json": JSON.stringify({ include: ["src"] }),
       "src/a.ts": "export interface A { a: string }\n",
@@ -465,15 +685,18 @@ describe("DocgenProject", () => {
     const project = createProject({
       propFilter: () => {
         builds += 1;
+
         return true;
       },
     });
+
     for (const typeName of ["A", "B"]) {
       project.getSchema({
         sourceFile: join(root, "src", `${typeName.toLowerCase()}.ts`),
         typeName,
       });
     }
+
     builds = 0;
 
     for (const content of [
@@ -484,25 +707,46 @@ describe("DocgenProject", () => {
       writeFileSync(join(root, "tools", "x.cjs"), content);
       expect(project.refreshFile(join(root, "tools", "x.cjs")).affectedKeys).toEqual([]);
     }
+
     expect(builds).toBe(0);
   });
 
-  describe("targets the tsconfig does not list", () => {
+  describe("Targets the tsconfig does not list", () => {
     const outsideProject = (files: Record<string, string>, tsconfig = "{}") => {
-      const root = writeProject({ "src/.keep": "", "tsconfig.json": tsconfig, ...files });
-      return { root, tsconfig: join(root, "tsconfig.json") };
+      const root = writeProject({
+        "src/.keep": "",
+        "tsconfig.json": tsconfig,
+        ...files,
+      });
+
+      return {
+        root,
+        tsconfig: join(root, "tsconfig.json"),
+      };
     };
 
-    it.each(["types.ts", "types.d.ts"])("are preserved across config refresh in %s", (fileName) => {
+    it.each(["types.ts", "types.d.ts"])("Are preserved across config refresh in %s", (fileName) => {
       const { root, tsconfig } = outsideProject(
         { [`extras/${fileName}`]: "export interface OutsideProps { label: string }\n" },
         JSON.stringify({ compilerOptions: { strict: true } }),
       );
       const target = join(root, "extras", fileName);
       const project = createProject({ tsconfig });
-      expect(propertyNames(project, target, "OutsideProps")).toEqual(["label"]);
-      const key = project.getTypeKey({ filePath: target, typeName: "OutsideProps" });
-      const request = { sourceFile: target, typeName: "OutsideProps" };
+      expect(
+        propertyNames({
+          project,
+          sourceFile: target,
+          typeName: "OutsideProps",
+        }),
+      ).toEqual(["label"]);
+      const key = project.getTypeKey({
+        filePath: target,
+        typeName: "OutsideProps",
+      });
+      const request = {
+        sourceFile: target,
+        typeName: "OutsideProps",
+      };
       const before = project.getSchema(request);
 
       writeFileSync(tsconfig, JSON.stringify({ compilerOptions: { strict: false } }));
@@ -511,51 +755,82 @@ describe("DocgenProject", () => {
       expect(refresh.affectedKeys).toContain(key);
       const rebuilt = project.getSchema(request);
       expect(rebuilt).not.toBe(before);
-      expect(propertyNames(project, target, "OutsideProps")).toEqual(["label"]);
+      expect(
+        propertyNames({
+          project,
+          sourceFile: target,
+          typeName: "OutsideProps",
+        }),
+      ).toEqual(["label"]);
       expect(project.getSchema(request)).toBe(rebuilt);
     });
 
-    it("are each rebuilt by a config refresh", () => {
+    it("Are each rebuilt by a config refresh", () => {
       const { root, tsconfig } = outsideProject({
         "extras/types.ts":
           "export interface URLProps { first: string }\nexport interface UrlProps { second: number }\ninterface UnusedProps { unused: boolean }\n",
       });
       const target = join(root, "extras", "types.ts");
       const project = createProject({ tsconfig });
-      const requests = ["URLProps", "UrlProps"].map((typeName) => ({
-        sourceFile: target,
-        typeName,
-      }));
+      const requests = ["URLProps", "UrlProps"].map((typeName) => {
+        return {
+          sourceFile: target,
+          typeName,
+        };
+      });
       const before = requests.map((request) => project.getSchema(request));
       expect(before.every(Boolean)).toBe(true);
 
       expect(project.refreshFile(tsconfig).affectedKeys).toEqual(
-        requests.map(({ typeName }) => project.getTypeKey({ filePath: target, typeName })).sort(),
+        requests
+          .map(({ typeName }) => {
+            return project.getTypeKey({
+              filePath: target,
+              typeName,
+            });
+          })
+          .sort(),
       );
       requests.forEach((request, index) => {
         expect(project.getSchema(request)).not.toBe(before[index]);
       });
     });
 
-    it("are removed when deleted before config refresh", () => {
+    it("Are removed when deleted before config refresh", () => {
       const { root, tsconfig } = outsideProject({
         "extras/types.ts": "export interface OutsideProps { label: string }\n",
       });
       const target = join(root, "extras", "types.ts");
       const project = createProject({ tsconfig });
-      project.getSchemaBuildResult({ sourceFile: target, typeName: "OutsideProps" });
-      const key = project.getTypeKey({ filePath: target, typeName: "OutsideProps" });
+      project.getSchemaBuildResult({
+        sourceFile: target,
+        typeName: "OutsideProps",
+      });
+      const key = project.getTypeKey({
+        filePath: target,
+        typeName: "OutsideProps",
+      });
 
       unlinkSync(target);
       expect(project.refreshFile(tsconfig).affectedKeys).toContain(key);
       expect(
-        project.getSchemaBuildResult({ sourceFile: target, typeName: "OutsideProps" }),
-      ).toMatchObject({ schema: undefined, diagnostics: [{ code: "source-file-missing" }] });
+        project.getSchemaBuildResult({
+          sourceFile: target,
+          typeName: "OutsideProps",
+        }),
+      ).toMatchObject({
+        schema: undefined,
+        diagnostics: [{ code: "source-file-missing" }],
+      });
     });
 
-    it("restore current alias resolution and dependency tracking", () => {
-      const tsconfigFor = (path: string) =>
-        JSON.stringify({ extends: "./base.json", compilerOptions: { paths: { "@base": [path] } } });
+    it("Restore current alias resolution and dependency tracking", () => {
+      const tsconfigFor = (path: string) => {
+        return JSON.stringify({
+          extends: "./base.json",
+          compilerOptions: { paths: { "@base": [path] } },
+        });
+      };
       const { root, tsconfig } = outsideProject(
         {
           "base.json": JSON.stringify({ compilerOptions: { baseUrl: "." } }),
@@ -568,26 +843,58 @@ describe("DocgenProject", () => {
       );
       const target = join(root, "extras", "types.ts");
       const project = createProject({ tsconfig });
-      const key = project.getTypeKey({ filePath: target, typeName: "OutsideProps" });
-      expect(propertyNames(project, target, "OutsideProps")).toEqual(["first", "label"]);
+      const key = project.getTypeKey({
+        filePath: target,
+        typeName: "OutsideProps",
+      });
+      expect(
+        propertyNames({
+          project,
+          sourceFile: target,
+          typeName: "OutsideProps",
+        }),
+      ).toEqual(["first", "label"]);
 
       writeFileSync(tsconfig, tsconfigFor("src/second.ts"));
       const configRefresh = project.refreshFile(tsconfig);
       expect(configRefresh.kind).toBe("config");
       expect(configRefresh.affectedKeys).toContain(key);
-      expect(propertyNames(project, target, "OutsideProps")).toEqual(["second", "label"]);
+      expect(
+        propertyNames({
+          project,
+          sourceFile: target,
+          typeName: "OutsideProps",
+        }),
+      ).toEqual(["second", "label"]);
 
       writeFiles(root, {
         "src/second.ts": "export interface BaseProps { second: number; added: boolean }\n",
       });
       expect(project.refreshFile(join(root, "src", "second.ts")).affectedKeys).toContain(key);
-      expect(propertyNames(project, target, "OutsideProps")).toEqual(["second", "added", "label"]);
+      expect(
+        propertyNames({
+          project,
+          sourceFile: target,
+          typeName: "OutsideProps",
+        }),
+      ).toEqual(["second", "added", "label"]);
 
       writeFiles(root, {
-        "base.json": JSON.stringify({ compilerOptions: { baseUrl: ".", strict: false } }),
+        "base.json": JSON.stringify({
+          compilerOptions: {
+            baseUrl: ".",
+            strict: false,
+          },
+        }),
       });
       expect(project.refreshFile(join(root, "base.json")).kind).toBe("config");
-      expect(propertyNames(project, target, "OutsideProps")).toEqual(["second", "added", "label"]);
+      expect(
+        propertyNames({
+          project,
+          sourceFile: target,
+          typeName: "OutsideProps",
+        }),
+      ).toEqual(["second", "added", "label"]);
     });
   });
 });

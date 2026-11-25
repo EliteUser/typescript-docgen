@@ -7,6 +7,7 @@ export const formatDocType = (type: DocType, depth = 0): string => {
   if (depth > MAX_DEPTH) {
     return "...";
   }
+
   const next = depth + 1;
 
   switch (type.kind) {
@@ -23,6 +24,7 @@ export const formatDocType = (type: DocType, depth = 0): string => {
       return type.members.map((member) => formatDocType(member, next)).join(" & ");
     case "array": {
       const element = formatDocType(type.elementType, next);
+
       return needsArrayWrapper(type.elementType) ? `Array<${element}>` : `${element}[]`;
     }
     case "tuple":
@@ -38,7 +40,11 @@ export const formatDocType = (type: DocType, depth = 0): string => {
     case "indexedAccess":
       return `${formatDocType(type.objectType, next)}[${formatDocType(type.indexType, next)}]`;
     case "templateLiteral":
-      return `\`${type.spans.map((span) => ("text" in span ? span.text : "${...}")).join("")}\``;
+      return `\`${type.spans
+        .map((span) => {
+          return "text" in span ? span.text : "${...}";
+        })
+        .join("")}\``;
     case "keyof":
       return `keyof ${formatDocType(type.type, next)}`;
     case "typeof":
@@ -52,10 +58,11 @@ export const formatDocType = (type: DocType, depth = 0): string => {
   }
 };
 
-const formatReference = (type: Extract<DocType, { kind: "reference" }>, depth: number): string =>
-  type.typeArguments?.length
+const formatReference = (type: Extract<DocType, { kind: "reference" }>, depth: number): string => {
+  return type.typeArguments?.length
     ? `${type.name}<${type.typeArguments.map((arg) => formatDocType(arg, depth)).join(", ")}>`
     : type.name;
+};
 
 const formatObject = (properties: DocProperty[], depth: number): string => {
   if (properties.length === 0) {
@@ -65,6 +72,7 @@ const formatObject = (properties: DocProperty[], depth: number): string => {
   const parts = properties.slice(0, MAX_OBJECT_PROPERTIES).map((prop) => {
     const readonly = prop.readonly ? "readonly " : "";
     const optional = prop.optional ? "?" : "";
+
     return `${readonly}${prop.name}${optional}: ${formatDocType(prop.type, depth)}`;
   });
 
@@ -80,6 +88,7 @@ const formatFunctionParams = (params: DocFnParam[], depth: number): string => {
     .map((param) => {
       const rest = param.rest ? "..." : "";
       const optional = param.optional ? "?" : "";
+
       return `${rest}${param.name}${optional}: ${formatDocType(param.type, depth)}`;
     })
     .join(", ")})`;

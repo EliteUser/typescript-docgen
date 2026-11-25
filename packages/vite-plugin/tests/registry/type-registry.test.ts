@@ -5,25 +5,28 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { normalize, writeProject } from "../../../docgen/tests/support/project";
-import { TypeRegistry } from "../../src/registry/type-registry";
+import { normalize, writeProject } from "../../../docgen/tests/support/project.test-utils";
+import { TypeRegistry } from "../../src/registry";
 
 const registries: TypeRegistry[] = [];
 
 afterEach(() => {
-  for (const registry of registries.splice(0)) registry.dispose();
+  for (const registry of registries.splice(0)) {
+    registry.dispose();
+  }
 });
 
 const createRegistry = (config: Partial<DocgenConfig> = {}): TypeRegistry => {
   const registry = new TypeRegistry(resolveConfig(config));
   registries.push(registry);
+
   return registry;
 };
 
 const PROPS_SOURCE = "export interface Props { label: string }\n";
 
-describe("TypeRegistry consumer ownership", () => {
-  it("returns type consumers affected by a source refresh", () => {
+describe("[Registry] TypeRegistry consumer ownership", () => {
+  it("Returns type consumers affected by a source refresh", () => {
     const root = writeProject({ "types.ts": PROPS_SOURCE });
     const typesFile = join(root, "types.ts");
     const consumerFile = join(root, "consumer.ts");
@@ -46,7 +49,7 @@ describe("TypeRegistry consumer ownership", () => {
     ).toEqual(["label", "count"]);
   });
 
-  it("returns consumers registered against recoverable file dependencies", () => {
+  it("Returns consumers registered against recoverable file dependencies", () => {
     const root = writeProject({ "types.ts": PROPS_SOURCE });
     const missingFile = join(root, "missing.ts");
     const consumerFile = join(root, "consumer.ts");
@@ -57,7 +60,7 @@ describe("TypeRegistry consumer ownership", () => {
     expect(registry.invalidateFile(missingFile)).toEqual([normalize(consumerFile)]);
   });
 
-  it("clears both type and file ownership for a transformed consumer", () => {
+  it("Clears both type and file ownership for a transformed consumer", () => {
     const root = writeProject({
       "types.ts": PROPS_SOURCE,
       "dependency.ts": "export type Dependency = string\n",
@@ -79,7 +82,7 @@ describe("TypeRegistry consumer ownership", () => {
     expect(registry.invalidateFile(dependencyFile)).toEqual([]);
   });
 
-  it("invalidates every registered consumer when project configuration changes", () => {
+  it("Invalidates every registered consumer when project configuration changes", () => {
     const root = writeProject({
       "tsconfig.json": JSON.stringify({ include: ["*.ts"] }),
       "types.ts": PROPS_SOURCE,
@@ -93,7 +96,10 @@ describe("TypeRegistry consumer ownership", () => {
     registry.registerConsumerModule(secondConsumer);
     writeFileSync(
       tsconfig,
-      JSON.stringify({ compilerOptions: { strict: true }, include: ["*.ts"] }),
+      JSON.stringify({
+        compilerOptions: { strict: true },
+        include: ["*.ts"],
+      }),
     );
 
     expect(new Set(registry.invalidateFile(tsconfig))).toEqual(

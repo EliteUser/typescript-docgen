@@ -1,12 +1,12 @@
-import type { DocgenConfig } from "../public/config";
-import type { WildcardDirectory } from "../semantic/semantic-service";
-import type { ResolverDiagnostic } from "../utils/diagnostics";
+import type { DocgenConfig } from "../config";
+import type { WildcardDirectory } from "../semantic";
+import type { ResolverDiagnostic } from "../utils";
 
 import {
   createSemanticProjectCache,
   getSemanticProjectSelection,
   TypeScriptSemanticService,
-} from "../semantic/semantic-service";
+} from "../semantic";
 
 /**
  * The TypeScript projects of one configuration, chosen per file.
@@ -27,6 +27,7 @@ export class TypeResolver {
     if (loadConfigured && this.config.tsconfig) {
       this.getProjectSemanticService();
     }
+
     return [...this.semanticServices.values()].flatMap((service) => service.getDiagnostics());
   }
   /**
@@ -71,6 +72,7 @@ export class TypeResolver {
     for (const service of this.semanticServices.values()) {
       service.dispose();
     }
+
     this.semanticServices.clear();
   }
   /**
@@ -80,14 +82,17 @@ export class TypeResolver {
   getProjectSemanticService(filePath?: string): TypeScriptSemanticService {
     const selection = this.selectSemanticProject(filePath);
     const existing = this.semanticServices.get(selection.key);
+
     if (existing) {
       return existing;
     }
+
     const service = new TypeScriptSemanticService({
       currentDirectory: selection.currentDirectory,
       project: selection.project,
     });
     this.semanticServices.set(selection.key, service);
+
     return service;
   }
   isProjectConfigFile(filePath: string): boolean {

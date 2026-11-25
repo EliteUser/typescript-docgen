@@ -9,8 +9,14 @@ import type {
 
 import { DocgenProject } from "@synthfall/typescript-docgen";
 
-import { ConsumerGraph } from "../graph/consumer-graph";
-import { normalizePath } from "../utils/path-utils";
+import { ConsumerGraph } from "../graph";
+import { normalizePath } from "../utils";
+
+type RegisterConsumerOptions = {
+  consumerModule: string;
+  typeName: string;
+  sourceFile: string;
+};
 
 /**
  * Vite-only: one `DocgenProject` plus the Vite modules that consume its types and files. Standalone
@@ -21,7 +27,10 @@ export class TypeRegistry {
   private readonly project: DocgenProject;
 
   constructor(config: DocgenConfig, cacheDir?: string) {
-    this.project = new DocgenProject({ config, cacheDir });
+    this.project = new DocgenProject({
+      config,
+      cacheDir,
+    });
   }
   getConfigHash(): string {
     return this.project.getConfigHash();
@@ -39,34 +48,40 @@ export class TypeRegistry {
     const normalizedFile = normalizePath(filePath);
     const refresh = this.project.refreshFile(normalizedFile);
     const consumers = new Set(refresh.kind === "config" ? this.consumers.getConsumerModules() : []);
+
     for (const consumer of this.consumers.getFileConsumers(normalizedFile)) {
       consumers.add(consumer);
     }
+
     for (const key of refresh.affectedKeys) {
       for (const consumer of this.consumers.getTypeConsumers(key)) {
         consumers.add(consumer);
       }
     }
+
     return [...consumers];
   }
   getSchema(typeName: string, sourceFile: string): DocSchema | undefined {
     return this.getSchemaBuildResult(typeName, sourceFile)?.schema;
   }
   getSchemaBuildResult(typeName: string, sourceFile: string): DocgenProjectBuildResult | undefined {
-    return this.project.getSchemaBuildResult({ sourceFile, typeName });
+    return this.project.getSchemaBuildResult({
+      sourceFile,
+      typeName,
+    });
   }
   resolveImportedType(options: DocgenProjectResolveImportedTypeOptions): DocgenProjectImportedType {
     return this.project.resolveImportedType(options);
   }
-  registerConsumer(options: {
-    consumerModule: string;
-    typeName: string;
-    sourceFile: string;
-  }): void {
+  registerConsumer(options: RegisterConsumerOptions): void {
     const { consumerModule, typeName, sourceFile } = options;
+
     this.consumers.registerTypeConsumer(
       consumerModule,
-      this.project.getTypeKey({ filePath: sourceFile, typeName }),
+      this.project.getTypeKey({
+        filePath: sourceFile,
+        typeName,
+      }),
     );
   }
   registerConsumerModule(consumerModule: string): void {

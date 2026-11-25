@@ -1,16 +1,24 @@
 import type * as TypeScript from "typescript";
 
-import { isExternalPath, normalizePath } from "../utils/path-utils";
+import { isExternalPath, normalizePath } from "../utils";
 import { findModuleSpecifier } from "./semantic-reference";
 import { isProjectSemanticDeclaration } from "./semantic-source";
 
 type DependencyContext = {
   ts: typeof TypeScript;
   checker: TypeScript.TypeChecker;
+
   /**
    * Source paths whose creation would make a failed import resolve.
    */
   findModuleCandidates: (specifier: string, fromFile: string) => string[];
+};
+
+type AddExportStarFilesOptions = {
+  context: DependencyContext;
+  moduleFile: TypeScript.SourceFile;
+  name: string | undefined;
+  files: Set<string>;
 };
 
 /**
@@ -18,15 +26,13 @@ type DependencyContext = {
  * syntax. With no `name`, or one the module does not export, any of them could start to provide
  * it.
  */
-export const addExportStarFiles = (
-  context: DependencyContext,
-  moduleFile: TypeScript.SourceFile,
-  name: string | undefined,
-  files: Set<string>,
-): void => {
+export const addExportStarFiles = (options: AddExportStarFilesOptions): void => {
+  const { context, moduleFile, name, files } = options;
+
   const { ts, checker, findModuleCandidates } = context;
   const exports = (sourceFile: TypeScript.SourceFile): boolean => {
     const moduleSymbol = checker.getSymbolAtLocation(sourceFile);
+
     return Boolean(name && moduleSymbol && checker.tryGetMemberInModuleExports(name, moduleSymbol));
   };
   const onlyExporting = exports(moduleFile);
@@ -35,8 +41,10 @@ export const addExportStarFiles = (
     if (visited.has(sourceFile)) {
       return;
     }
+
     visited.add(sourceFile);
     const fileName = normalizePath(sourceFile.fileName);
+
     for (const statement of sourceFile.statements) {
       if (
         !ts.isExportDeclaration(statement) ||
@@ -46,7 +54,9 @@ export const addExportStarFiles = (
       ) {
         continue;
       }
+
       const target = checker.getSymbolAtLocation(statement.moduleSpecifier)?.declarations?.[0];
+
       if (!target) {
         for (const candidate of findModuleCandidates(statement.moduleSpecifier.text, fileName)) {
           files.add(candidate);
@@ -70,10 +80,11 @@ export const addExportStarFiles = (
 const getImportedName = (
   ts: typeof TypeScript,
   declaration: TypeScript.Declaration,
-): string | undefined =>
-  ts.isImportSpecifier(declaration) || ts.isExportSpecifier(declaration)
+): string | undefined => {
+  return ts.isImportSpecifier(declaration) || ts.isExportSpecifier(declaration)
     ? (declaration.propertyName ?? declaration.name).text
     : undefined;
+};
 
 /**
  * The files of the project a declaration can take its meaning from: everything its identifiers lead
@@ -99,33 +110,46 @@ export const collectReachableFiles = (
 
   const addModule = (specifier: TypeScript.StringLiteralLike, name: string | undefined): void => {
     const moduleFile = checker.getSymbolAtLocation(specifier)?.declarations?.[0];
+
     if (!moduleFile) {
       const importer = normalizePath(specifier.getSourceFile().fileName);
+
       for (const candidate of findModuleCandidates(specifier.text, importer)) {
         files.add(candidate);
       }
     } else if (ts.isSourceFile(moduleFile) && isProjectSemanticDeclaration(moduleFile)) {
       files.add(normalizePath(moduleFile.fileName));
-      addExportStarFiles(context, moduleFile, name, files);
+      addExportStarFiles({
+        context,
+        moduleFile,
+        name,
+        files,
+      });
     }
   };
 
   const addSymbol = (located: TypeScript.Symbol | undefined): void => {
     let symbol = located;
     const aliases = new Set<TypeScript.Symbol>();
+
     while (symbol && symbol.flags & ts.SymbolFlags.Alias && !aliases.has(symbol)) {
       aliases.add(symbol);
+
       for (const declaration of symbol.declarations ?? []) {
         if (isProjectSemanticDeclaration(declaration)) {
           files.add(normalizePath(declaration.getSourceFile().fileName));
         }
+
         const specifier = findModuleSpecifier(ts, declaration);
+
         if (specifier) {
           addModule(specifier, getImportedName(ts, declaration));
         }
       }
+
       symbol = checker.getImmediateAliasedSymbol(symbol);
     }
+
     for (const declaration of symbol?.declarations ?? []) {
       addDeclaration(declaration);
     }
@@ -135,7 +159,9 @@ export const collectReachableFiles = (
     if (visited.has(node)) {
       return;
     }
+
     visited.add(node);
+
     if (ts.isIdentifier(node)) {
       addSymbol(checker.getSymbolAtLocation(node));
     } else if (
@@ -146,13 +172,16 @@ export const collectReachableFiles = (
       addModule(node.argument.literal, undefined);
       addSymbol(checker.getSymbolAtLocation(node.argument.literal));
     }
+
     ts.forEachChild(node, visit);
   };
 
   roots.forEach(addDeclaration);
+
   for (let next = pending.pop(); next; next = pending.pop()) {
     ts.forEachChild(next, visit);
   }
+
   return files;
 };
 
@@ -163,12 +192,14 @@ export const collectReachableFiles = (
 export const declaresAmbientTypes = (
   ts: typeof TypeScript,
   sourceFile: TypeScript.SourceFile,
-): boolean =>
-  ts.isExternalModule(sourceFile)
-    ? sourceFile.statements.some(
-        (statement) =>
+): boolean => {
+  return ts.isExternalModule(sourceFile)
+    ? sourceFile.statements.some((statement) => {
+        return (
           ts.isModuleDeclaration(statement) &&
           (ts.isStringLiteral(statement.name) ||
-            Boolean(statement.flags & ts.NodeFlags.GlobalAugmentation)),
-      )
+            Boolean(statement.flags & ts.NodeFlags.GlobalAugmentation))
+        );
+      })
     : sourceFile.text.trim().length > 0;
+};

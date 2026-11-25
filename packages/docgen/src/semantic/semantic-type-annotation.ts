@@ -1,8 +1,8 @@
 import type * as TypeScript from "typescript";
 
-import type { DocFnParam, DocProperty, DocType } from "../schema/doc-schema";
-import type { SemanticResolverContext } from "./semantic-doc-type-builder";
-import type { JSDocData } from "./semantic-source";
+import type { DocFnParam, DocProperty, DocType } from "../schema";
+import type { SemanticResolverContext } from "./semantic-doc-type-builder.types";
+import type { JSDocData } from "./semantic-source.types";
 
 import {
   createArrayDocType,
@@ -11,7 +11,7 @@ import {
   createPrimitiveDocType,
   createTupleDocType,
   createUnionDocType,
-} from "../model/doc-type-factory";
+} from "../model";
 import { buildSemanticDocType } from "./semantic-doc-type-builder";
 import { buildSemanticReference } from "./semantic-reference";
 import { getSemanticJSDoc, hasReadonlyModifier, semanticSourceLocation } from "./semantic-source";
@@ -25,15 +25,37 @@ type AnnotationContext = SemanticResolverContext & {
   depth: number;
 };
 
+type BuildTypeNodeAnnotationOptions = {
+  context: SemanticResolverContext;
+  typeNode: TypeScript.TypeNode;
+};
+
+type BuildPropertyTypeAnnotationOptions = {
+  context: SemanticResolverContext;
+  declarations: readonly TypeScript.Declaration[];
+  type: TypeScript.Type;
+  depth: number;
+};
+
+type BuildSignatureRowsOptions = {
+  context: SemanticResolverContext;
+  type: TypeScript.Type;
+  depth: number;
+};
+
 /**
  * Converts an authored type node, keeping its names and member order. The result is `undefined`
  * only when the node mentions a type parameter the checker has substituted.
  */
-export const buildTypeNodeAnnotation = (options: {
-  context: SemanticResolverContext;
-  typeNode: TypeScript.TypeNode;
-}): DocType | undefined => {
-  const context = { ...options.context, resolving: new Set<TypeScript.Declaration>(), depth: 0 };
+export const buildTypeNodeAnnotation = (
+  options: BuildTypeNodeAnnotationOptions,
+): DocType | undefined => {
+  const context = {
+    ...options.context,
+    resolving: new Set<TypeScript.Declaration>(),
+    depth: 0,
+  };
+
   return mentionsSubstitutedParameter(context, options.typeNode)
     ? undefined
     : convertAt(context, options.typeNode);
@@ -44,14 +66,16 @@ export const buildTypeNodeAnnotation = (options: {
  * only the one matching the resulting type speaks for the property. The result is `undefined` when
  * no declaration has anything to add to the checker's type.
  */
-export const buildPropertyTypeAnnotation = (options: {
-  context: SemanticResolverContext;
-  declarations: readonly TypeScript.Declaration[];
-  type: TypeScript.Type;
-  depth: number;
-}): DocType | undefined => {
+export const buildPropertyTypeAnnotation = (
+  options: BuildPropertyTypeAnnotationOptions,
+): DocType | undefined => {
   const { declarations, type, depth } = options;
-  const context = { ...options.context, resolving: new Set<TypeScript.Declaration>(), depth };
+
+  const context = {
+    ...options.context,
+    resolving: new Set<TypeScript.Declaration>(),
+    depth,
+  };
   const { ts, checker } = context;
   const required = checker.getNonNullableType(type);
 
@@ -60,6 +84,7 @@ export const buildPropertyTypeAnnotation = (options: {
       if (!mentionsSubstitutedParameter(context, declaration)) {
         return convertSignature(context, declaration);
       }
+
       continue;
     }
 
@@ -75,6 +100,7 @@ export const buildPropertyTypeAnnotation = (options: {
 
     if (declarations.length > 1) {
       const declared = checker.getTypeFromTypeNode(typeNode);
+
       if (
         !checker.isTypeAssignableTo(required, declared) ||
         !checker.isTypeAssignableTo(declared, type)
@@ -98,31 +124,48 @@ export const buildPropertyTypeAnnotation = (options: {
  * in an authored type literal. A call signature that mentions a substituted type parameter is left
  * out: only its authored form can be shown as a row.
  */
-export const buildSignatureRows = (options: {
-  context: SemanticResolverContext;
-  type: TypeScript.Type;
-  depth: number;
-}): { row: DocProperty; declaration: TypeScript.Declaration }[] => {
+export const buildSignatureRows = (
+  options: BuildSignatureRowsOptions,
+): {
+  row: DocProperty;
+  declaration: TypeScript.Declaration;
+}[] => {
   const { type, depth } = options;
-  const context = { ...options.context, resolving: new Set<TypeScript.Declaration>(), depth };
+
+  const context = {
+    ...options.context,
+    resolving: new Set<TypeScript.Declaration>(),
+    depth,
+  };
   const { checker } = context;
   const indexRows = checker.getIndexInfosOfType(type).flatMap((info) => {
     const { declaration } = info;
     const row = declaration && convertTypeElement(context, declaration);
+
     if (!declaration || !row) {
       return [];
     }
+
     return mentionsSubstitutedParameter(context, declaration)
       ? [
           {
             row: {
               ...row,
-              type: buildSemanticDocType({ context, type: info.type, depth: depth + 1 }),
+              type: buildSemanticDocType({
+                context,
+                type: info.type,
+                depth: depth + 1,
+              }),
             },
             declaration,
           },
         ]
-      : [{ row, declaration }];
+      : [
+          {
+            row,
+            declaration,
+          },
+        ];
   });
   const callRows = type.getCallSignatures().flatMap((signature) => {
     const { declaration } = signature;
@@ -132,29 +175,50 @@ export const buildSignatureRows = (options: {
       !mentionsSubstitutedParameter(context, declaration)
         ? convertTypeElement(context, declaration)
         : undefined;
-    return declaration && row ? [{ row, declaration }] : [];
+
+    return declaration && row
+      ? [
+          {
+            row,
+            declaration,
+          },
+        ]
+      : [];
   });
+
   return [...indexRows, ...callRows];
 };
 
-const convertAt = (context: AnnotationContext, typeNode: TypeScript.TypeNode): DocType =>
-  convertAuthored(context, typeNode) ??
-  buildSemanticDocType({
-    context,
-    type: context.checker.getTypeFromTypeNode(typeNode),
-    depth: context.depth,
-  });
+const convertAt = (context: AnnotationContext, typeNode: TypeScript.TypeNode): DocType => {
+  return (
+    convertAuthored(context, typeNode) ??
+    buildSemanticDocType({
+      context,
+      type: context.checker.getTypeFromTypeNode(typeNode),
+      depth: context.depth,
+    })
+  );
+};
 
 /**
  * Converts a node nested in the current one.
  */
-const convert = (context: AnnotationContext, typeNode: TypeScript.TypeNode): DocType =>
-  convertAt({ ...context, depth: context.depth + 1 }, typeNode);
+const convert = (context: AnnotationContext, typeNode: TypeScript.TypeNode): DocType => {
+  return convertAt(
+    {
+      ...context,
+      depth: context.depth + 1,
+    },
+    typeNode,
+  );
+};
 
 const convertAll = (
   context: AnnotationContext,
   typeNodes: readonly TypeScript.TypeNode[],
-): DocType[] => typeNodes.map((typeNode) => convert(context, typeNode));
+): DocType[] => {
+  return typeNodes.map((typeNode) => convert(context, typeNode));
+};
 
 /**
  * The shapes whose authored form says more than the checker's type. Anything else is left to the
@@ -169,35 +233,48 @@ const convertAuthored = (
   if (ts.isTypeReferenceNode(typeNode)) {
     return convertReference(context, typeNode);
   }
+
   if (ts.isFunctionTypeNode(typeNode)) {
     return convertSignature(context, typeNode);
   }
+
   if (ts.isParenthesizedTypeNode(typeNode)) {
     return convertAuthored(context, typeNode.type);
   }
+
   if (ts.isArrayTypeNode(typeNode)) {
     return createArrayDocType(convert(context, typeNode.elementType));
   }
+
   if (ts.isUnionTypeNode(typeNode)) {
     return createUnionDocType(convertAll(context, typeNode.types));
   }
+
   if (ts.isIntersectionTypeNode(typeNode)) {
     return createIntersectionDocType(convertAll(context, typeNode.types));
   }
+
   if (ts.isTypeLiteralNode(typeNode)) {
     return convertTypeLiteral(context, typeNode);
   }
+
   if (ts.isTupleTypeNode(typeNode)) {
     return createTupleDocType(
       typeNode.elements.map((element) => convertTupleElement(context, element)),
     );
   }
+
   if (ts.isTypeQueryNode(typeNode)) {
-    return { kind: "typeof", name: typeNode.exprName.getText(typeNode.getSourceFile()) };
+    return {
+      kind: "typeof",
+      name: typeNode.exprName.getText(typeNode.getSourceFile()),
+    };
   }
+
   if (ts.isTypeOperatorNode(typeNode)) {
     return convertTypeOperator(context, typeNode);
   }
+
   if (ts.isConditionalTypeNode(typeNode)) {
     return {
       kind: "conditional",
@@ -207,14 +284,21 @@ const convertAuthored = (
       falseType: convert(context, typeNode.falseType),
     };
   }
+
   if (ts.isInferTypeNode(typeNode)) {
-    return { kind: "infer", name: typeNode.typeParameter.name.text };
+    return {
+      kind: "infer",
+      name: typeNode.typeParameter.name.text,
+    };
   }
+
   if (ts.isIndexedAccessTypeNode(typeNode)) {
     return convertIndexedAccess(context, typeNode);
   }
+
   if (ts.isMappedTypeNode(typeNode)) {
     const constraint = typeNode.typeParameter.constraint;
+
     return constraint && typeNode.type
       ? {
           kind: "mapped",
@@ -224,18 +308,19 @@ const convertAuthored = (
         }
       : undefined;
   }
+
   if (ts.isTemplateLiteralTypeNode(typeNode)) {
     return {
       kind: "templateLiteral",
       spans: [
         { text: typeNode.head.text },
-        ...typeNode.templateSpans.flatMap((span) => [
-          { type: convert(context, span.type) },
-          { text: span.literal.text },
-        ]),
+        ...typeNode.templateSpans.flatMap((span) => {
+          return [{ type: convert(context, span.type) }, { text: span.literal.text }];
+        }),
       ],
     };
   }
+
   return undefined;
 };
 
@@ -262,17 +347,23 @@ const convertReference = (
  * A member of a namespace import that failed has no symbol of its own, but the import does.
  */
 const getReferenceSymbol = (
-  { ts, checker }: AnnotationContext,
+  context: AnnotationContext,
   typeName: TypeScript.EntityName,
 ): TypeScript.Symbol | undefined => {
+  const { ts, checker } = context;
+
   const located = checker.getSymbolAtLocation(typeName);
+
   if (located?.declarations?.length || ts.isIdentifier(typeName)) {
     return located;
   }
+
   let left: TypeScript.EntityName = typeName;
+
   while (ts.isQualifiedName(left)) {
     left = left.left;
   }
+
   return checker.getSymbolAtLocation(left);
 };
 
@@ -285,10 +376,13 @@ const mentionsSubstitutedParameter = (
   node: TypeScript.Node,
 ): boolean => {
   const { ts, checker, targetDeclarations } = context;
+
   if (ts.isTypeReferenceNode(node)) {
     const declaration = checker.getSymbolAtLocation(node.typeName)?.declarations?.[0];
+
     if (declaration && ts.isTypeParameterDeclaration(declaration)) {
       const owner = declaration.parent;
+
       if (
         (ts.isInterfaceDeclaration(owner) ||
           ts.isTypeAliasDeclaration(owner) ||
@@ -299,6 +393,7 @@ const mentionsSubstitutedParameter = (
       }
     }
   }
+
   return Boolean(ts.forEachChild(node, (child) => mentionsSubstitutedParameter(context, child)));
 };
 
@@ -308,21 +403,25 @@ const convertSignature = (
     | TypeScript.FunctionTypeNode
     | TypeScript.MethodSignature
     | TypeScript.CallSignatureDeclaration,
-): DocType => ({
-  kind: "function",
-  parameters: signature.parameters.map((parameter) => convertParameter(context, parameter)),
-  returnType: signature.type ? convert(context, signature.type) : createIntrinsicDocType("void"),
-});
+): DocType => {
+  return {
+    kind: "function",
+    parameters: signature.parameters.map((parameter) => convertParameter(context, parameter)),
+    returnType: signature.type ? convert(context, signature.type) : createIntrinsicDocType("void"),
+  };
+};
 
 const convertParameter = (
   context: AnnotationContext,
   parameter: TypeScript.ParameterDeclaration,
-): DocFnParam => ({
-  name: parameter.name.getText(parameter.getSourceFile()),
-  type: parameter.type ? convert(context, parameter.type) : createIntrinsicDocType("any"),
-  optional: Boolean(parameter.questionToken),
-  rest: Boolean(parameter.dotDotDotToken),
-});
+): DocFnParam => {
+  return {
+    name: parameter.name.getText(parameter.getSourceFile()),
+    type: parameter.type ? convert(context, parameter.type) : createIntrinsicDocType("any"),
+    optional: Boolean(parameter.questionToken),
+    rest: Boolean(parameter.dotDotDotToken),
+  };
+};
 
 /**
  * A member with no row of its own, such as an accessor, leaves the whole literal to the checker,
@@ -336,9 +435,14 @@ const convertTypeLiteral = (
   if (context.depth > context.config.maxDepth) {
     return undefined;
   }
+
   const properties = typeNode.members.map((member) => convertTypeElement(context, member));
+
   return properties.every((property) => property !== undefined)
-    ? { kind: "object", properties }
+    ? {
+        kind: "object",
+        properties,
+      }
     : undefined;
 };
 
@@ -371,6 +475,7 @@ const convertTypeElement = (
     const keyType = parameter.type
       ? convert(context, parameter.type)
       : createPrimitiveDocType("string");
+
     return {
       name: `[${parameter.name.getText(parameter.getSourceFile())}: ${
         keyType.kind === "primitive" ? keyType.name : "key"
@@ -400,23 +505,43 @@ const convertTypeElement = (
 const readJSDoc = (
   context: AnnotationContext,
   subject: TypeScript.Symbol | TypeScript.Signature | undefined,
-): JSDocData =>
-  subject
-    ? getSemanticJSDoc({ context, subject })
-    : { description: "", tags: {}, defaultValue: undefined };
+): JSDocData => {
+  return subject
+    ? getSemanticJSDoc({
+        context,
+        subject,
+      })
+    : {
+        description: "",
+        tags: {},
+        defaultValue: undefined,
+      };
+};
 
 const convertTupleElement = (
   context: AnnotationContext,
   element: TypeScript.TypeNode | TypeScript.NamedTupleMember,
 ): DocType => {
   const { ts } = context;
+
   if (ts.isNamedTupleMember(element)) {
     const type = convertTupleElement(context, element.type);
-    return element.dotDotDotToken ? { kind: "rest", type } : type;
+
+    return element.dotDotDotToken
+      ? {
+          kind: "rest",
+          type,
+        }
+      : type;
   }
+
   if (ts.isRestTypeNode(element)) {
-    return { kind: "rest", type: convert(context, element.type) };
+    return {
+      kind: "rest",
+      type: convert(context, element.type),
+    };
   }
+
   return convert(context, ts.isOptionalTypeNode(element) ? element.type : element);
 };
 
@@ -424,21 +549,30 @@ const convertTupleElement = (
  * `keyof typeof X` and `(typeof X)["k"]` say nothing without their value, so the checker computes
  * them.
  */
-const containsTypeQuery = (ts: typeof TypeScript, node: TypeScript.Node): boolean =>
-  ts.isTypeQueryNode(node) ||
-  Boolean(ts.forEachChild(node, (child) => containsTypeQuery(ts, child)));
+const containsTypeQuery = (ts: typeof TypeScript, node: TypeScript.Node): boolean => {
+  return (
+    ts.isTypeQueryNode(node) ||
+    Boolean(ts.forEachChild(node, (child) => containsTypeQuery(ts, child)))
+  );
+};
 
 const convertTypeOperator = (
   context: AnnotationContext,
   typeNode: TypeScript.TypeOperatorNode,
 ): DocType | undefined => {
   const { ts } = context;
+
   if (containsTypeQuery(ts, typeNode.type)) {
     return undefined;
   }
+
   if (typeNode.operator === ts.SyntaxKind.KeyOfKeyword) {
-    return { kind: "keyof", type: convert(context, typeNode.type) };
+    return {
+      kind: "keyof",
+      type: convert(context, typeNode.type),
+    };
   }
+
   return typeNode.operator === ts.SyntaxKind.ReadonlyKeyword
     ? convert(context, typeNode.type)
     : undefined;
@@ -456,8 +590,10 @@ const convertIndexedAccess = (
 
   if (ts.isLiteralTypeNode(indexType) && ts.isStringLiteral(indexType.literal)) {
     const property = checker.getTypeAtLocation(objectType).getProperty(indexType.literal.text);
+
     for (const declaration of property?.declarations ?? []) {
       const propertyTypeNode = getDeclarationTypeNode(ts, declaration);
+
       if (
         !propertyTypeNode ||
         propertyTypeNode.kind === ts.SyntaxKind.NeverKeyword ||
@@ -466,13 +602,16 @@ const convertIndexedAccess = (
       ) {
         continue;
       }
+
       resolving.add(declaration);
       const annotation = convertAuthored(context, propertyTypeNode);
       resolving.delete(declaration);
+
       if (annotation) {
         return annotation;
       }
     }
+
     if (property) {
       return undefined;
     }
@@ -490,9 +629,10 @@ const convertIndexedAccess = (
 const getDeclarationTypeNode = (
   ts: typeof TypeScript,
   declaration: TypeScript.Declaration,
-): TypeScript.TypeNode | undefined =>
-  ts.isPropertySignature(declaration) ||
-  ts.isPropertyDeclaration(declaration) ||
-  ts.isParameter(declaration)
+): TypeScript.TypeNode | undefined => {
+  return ts.isPropertySignature(declaration) ||
+    ts.isPropertyDeclaration(declaration) ||
+    ts.isParameter(declaration)
     ? declaration.type
     : undefined;
+};

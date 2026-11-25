@@ -1,41 +1,20 @@
-import type { DocgenConfig } from "../public/config";
-import type { TypeResolver } from "../resolver/resolver";
-import type { DocSchema } from "../schema/doc-schema";
-import type { ResolverDiagnostic } from "../utils/diagnostics";
+import type { DocgenConfig } from "../config";
+import type { TypeResolver } from "../resolver";
 import type { ProjectDependencyIndex } from "./project-dependency-index";
 import type { ProjectDiskCache } from "./project-disk-cache";
+import type {
+  DocgenProjectBuildResult,
+  SchemaEntry,
+  SchemaTarget,
+} from "./project-schema-cache.types";
 
-import { buildDocSchema } from "../schema/schema-build";
+import { buildDocSchema } from "../schema";
 
-export type SchemaTarget = {
-  /**
-   * Source file that owns the type declaration.
-   */
-  filePath: string;
-  /**
-   * Type declaration name.
-   */
-  typeName: string;
-};
-
-export type DocgenProjectBuildResult = {
-  /**
-   * Registry/cache key that was requested.
-   */
-  key: string;
-  /**
-   * Built full doc schema when resolution succeeds.
-   */
-  schema?: DocSchema;
-  /**
-   * Files a change in which can change this result, including missing ones it looked for and the
-   * TypeScript configuration.
-   */
-  dependencies: string[];
-  /**
-   * Resolver and semantic setup diagnostics collected during the build.
-   */
-  diagnostics: ResolverDiagnostic[];
+type ProjectSchemaCacheOptions = {
+  config: DocgenConfig;
+  resolver: TypeResolver;
+  dependencyIndex: ProjectDependencyIndex;
+  diskCache?: ProjectDiskCache;
 };
 
 /**
@@ -50,17 +29,9 @@ export class ProjectSchemaCache {
   private readonly resolver: TypeResolver;
   private readonly dependencyIndex: ProjectDependencyIndex;
   private readonly diskCache: ProjectDiskCache | undefined;
-  private readonly entries = new Map<
-    string,
-    { target: SchemaTarget; result: DocgenProjectBuildResult }
-  >();
+  private readonly entries = new Map<string, SchemaEntry>();
 
-  constructor(options: {
-    config: DocgenConfig;
-    resolver: TypeResolver;
-    dependencyIndex: ProjectDependencyIndex;
-    diskCache?: ProjectDiskCache;
-  }) {
+  constructor(options: ProjectSchemaCacheOptions) {
     const { config, resolver, dependencyIndex, diskCache } = options;
 
     this.config = config;
@@ -82,20 +53,26 @@ export class ProjectSchemaCache {
    */
   getOutcome(key: string): string | undefined {
     const result = this.entries.get(key)?.result;
+
     return result && JSON.stringify([result.schema, result.diagnostics]);
   }
 
   ensureSchema(key: string, target: SchemaTarget): DocgenProjectBuildResult {
     const cached = this.entries.get(key)?.result;
+
     if (cached?.schema) {
       return cached;
     }
+
     const restored = this.diskCache?.get(key);
+
     if (restored) {
       this.entries.set(key, restored);
       this.dependencyIndex.trackBuild(key, restored.result.dependencies);
+
       return restored.result;
     }
+
     return this.build(key, target);
   }
 
@@ -104,6 +81,7 @@ export class ProjectSchemaCache {
    */
   rebuildEntry(key: string): void {
     const cached = this.entries.get(key);
+
     if (cached) {
       this.build(key, cached.target);
     }
@@ -121,9 +99,17 @@ export class ProjectSchemaCache {
       dependencies,
       diagnostics,
     };
-    this.entries.set(key, { target, result });
+    this.entries.set(key, {
+      target,
+      result,
+    });
     this.dependencyIndex.trackBuild(key, dependencies);
-    this.diskCache?.recordBuild(key, target, result);
+    this.diskCache?.recordBuild({
+      key,
+      target,
+      result,
+    });
+
     return result;
   }
 }

@@ -82,7 +82,7 @@ core once per file and timestamp. Virtual schema modules are always addressed as
 
 Generation steps:
 
-1. Resolve config from `packages/docgen/src/public/config.ts`.
+1. Resolve config from `packages/docgen/src/config/config.ts`.
 2. Select the tsconfig that owns the file and its `TypeScriptSemanticService`.
 3. Read the file: a failure is `source-file-missing` or `source-read-failed`, a
    syntax error in it is `source-parse-failed`. `generateDocs*` throws for these.

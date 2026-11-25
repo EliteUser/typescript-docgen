@@ -1,12 +1,12 @@
 import { StrictMode, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 
-import { ArgTable } from "./components/arg-table/ArgTable";
-import { buildRelatedIndex } from "./components/doc-type/related-index";
+import { ArgTable } from "./components/arg-table";
+import { buildRelatedIndex } from "./components/doc-type";
 import { examples } from "./docs";
 import styles from "./styles.module.css";
 
-function App() {
+const App = () => {
   const [selectedTitle, setSelectedTitle] = useState<string>(examples[0].title);
   const selectedExample =
     examples.find((example) => example.title === selectedTitle) ?? examples[0];
@@ -27,14 +27,15 @@ function App() {
           </div>
           <nav className={styles.nav} aria-label="Doc examples">
             {examples.map(({ title }) => {
-              const selected = title === selectedExample.title;
+              const isSelected = title === selectedExample.title;
+
               return (
                 <button
                   key={title}
                   type="button"
                   onClick={() => setSelectedTitle(title)}
-                  aria-current={selected ? "page" : undefined}
-                  className={`${styles.navItem} ${selected ? styles.navItemSelected : ""}`}
+                  aria-current={isSelected ? "page" : undefined}
+                  className={`${styles.navItem} ${isSelected ? styles.navItemSelected : ""}`}
                 >
                   {title}
                 </button>
@@ -73,7 +74,7 @@ function App() {
       </main>
     </div>
   );
-}
+};
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

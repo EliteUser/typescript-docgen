@@ -2,8 +2,8 @@ import type * as TypeScript from "typescript";
 
 import { resolve as resolvePath } from "node:path";
 
-import type { DocgenConfig } from "../public/config";
-import type { TypeResolver } from "../resolver/resolver";
+import type { DocgenConfig } from "../config";
+import type { TypeResolver } from "../resolver";
 import type {
   DocEntry,
   DocHeritageReference,
@@ -12,19 +12,24 @@ import type {
   DocType,
   DocTypeParam,
   DocTypeReferenceTarget,
-} from "../schema/doc-schema";
-import type { ResolverDiagnostic } from "../utils/diagnostics";
-import type { SemanticResolverContext } from "./semantic-doc-type-builder";
-import type { SemanticReferenceLinks, SemanticTargetDeclaration } from "./semantic-reference";
+} from "../schema";
+import type { ResolverDiagnostic } from "../utils";
+import type { SemanticResolverContext } from "./semantic-doc-type-builder.types";
+import type { SemanticReferenceLinks, SemanticTargetDeclaration } from "./semantic-reference.types";
 import type { TypeScriptSemanticService } from "./semantic-service";
 
-import { createUnionDocType, uniqueDocTypesBy } from "../model/doc-type-factory";
-import { visitDocTypeChildren } from "../model/doc-type-traversal";
-import { flattenUnion, mergeUnionProperties, unionOrFallback } from "../model/doc-type-utils";
-import { isIgnoredTypeName } from "../resolver/ignored-types";
-import { normalizePath } from "../utils/path-utils";
-import { filterEntryProperties } from "../utils/prop-filter";
+import { isIgnoredTypeName } from "../config";
+import {
+  createUnionDocType,
+  uniqueDocTypesBy,
+  visitDocTypeChildren,
+  flattenUnion,
+  mergeUnionProperties,
+  unionOrFallback,
+} from "../model";
+import { normalizePath, filterEntryProperties } from "../utils";
 import { collectReachableFiles } from "./semantic-dependencies";
+import { DiagnosticMessages } from "./semantic-doc-schema.constants";
 import {
   buildSemanticDocType,
   getOrderedUnionMembers,
@@ -64,7 +69,10 @@ type SemanticEntryRequest = {
   sourceText?: string;
 };
 
-type SemanticEntryResult = { entry: DocEntry; diagnostics: ResolverDiagnostic[] };
+type SemanticEntryResult = {
+  entry: DocEntry;
+  diagnostics: ResolverDiagnostic[];
+};
 
 type SemanticTarget = {
   symbol: TypeScript.Symbol;
@@ -85,17 +93,101 @@ type SemanticRoot = {
 type SemanticSchemaResult = {
   schema: DocSchema;
   diagnostics: ResolverDiagnostic[];
+
   /**
    * Files reached from the target, including missing ones its imports looked for.
    */
   files: string[];
 };
 
-const emptySchemaResult = (diagnostics: ResolverDiagnostic[] = []): SemanticSchemaResult => ({
-  schema: { version: 1, entries: [], related: [] },
-  diagnostics,
-  files: [],
-});
+type BuildEnumMemberTypeOptions = {
+  checker: TypeScript.TypeChecker;
+  member: TypeScript.EnumMember;
+  name: string;
+  sourceFile: TypeScript.SourceFile;
+};
+
+type BuildEntryPropertiesOptions = {
+  context: SemanticResolverContext;
+  type: TypeScript.Type;
+  targetDeclarations: TargetDeclaration[];
+};
+
+type RecoverEntryPropertiesOptions = {
+  context: SemanticResolverContext;
+  typeNode: TypeScript.TypeNode;
+  targetDeclarations: TargetDeclaration[];
+  unresolved: TypeScript.Node[];
+};
+
+type IsIgnoredPropertyContainerOptions = {
+  context: SemanticResolverContext;
+  declaration: TypeScript.Node | undefined;
+  ignoredByLocalName: ReadonlySet<TypeScript.Node>;
+};
+
+type BuildObjectAliasTypeOptions = {
+  context: SemanticResolverContext;
+  declaration: TypeScript.TypeAliasDeclaration;
+  properties: DocProperty[];
+};
+
+type BuildScalarAliasTypeOptions = {
+  context: SemanticResolverContext;
+  declaration: TypeScript.TypeAliasDeclaration;
+  type: TypeScript.Type;
+};
+
+type BuildHeritageReferencesOptions = {
+  context: EntryContext;
+  declarations: readonly TargetDeclaration[];
+  unresolved: TypeScript.Node[];
+};
+
+type IsLibraryUtilityTypeOptions = {
+  ts: typeof TypeScript;
+  program: TypeScript.Program;
+  symbol: TypeScript.Symbol;
+  declaration: TypeScript.Declaration;
+};
+
+type BuildReferenceTargetOptions = {
+  context: EntryContext;
+  symbol: TypeScript.Symbol | undefined;
+  declaration: TypeScript.Declaration | undefined;
+};
+
+type BuildTargetEntryOptions = {
+  root: SemanticRoot;
+  config: DocgenConfig;
+  typeName: string;
+  links: SemanticReferenceLinks;
+};
+
+type FindTargetSymbolOptions = {
+  ts: typeof TypeScript;
+  checker: TypeScript.TypeChecker;
+  sourceFile: TypeScript.SourceFile;
+  typeName: string;
+};
+
+type BuildUnresolvedDiagnosticOptions = {
+  context: SemanticResolverContext;
+  node: TypeScript.Node;
+  typeName: string;
+};
+
+const emptySchemaResult = (diagnostics: ResolverDiagnostic[] = []): SemanticSchemaResult => {
+  return {
+    schema: {
+      version: 1,
+      entries: [],
+      related: [],
+    },
+    diagnostics,
+    files: [],
+  };
+};
 
 /**
  * Builds a schema from one program: related types come from the symbols the surviving references
@@ -104,30 +196,57 @@ const emptySchemaResult = (diagnostics: ResolverDiagnostic[] = []): SemanticSche
 export const buildSemanticDocSchema = (request: SemanticEntryRequest): SemanticSchemaResult => {
   const { config, resolver, filePath, typeName, sourceText } = request;
   const service = resolver.getProjectSemanticService(filePath);
+
   if (sourceText !== undefined) {
     service.updateFile(filePath, sourceText);
   }
+
   const readFailure = service.ensureFile(filePath);
+
   if (readFailure) {
     return emptySchemaResult([readFailure]);
   }
+
   const program = service.getProgram();
   const sourceFile = program?.getSourceFile(normalizePath(resolvePath(filePath)));
+
   if (!program || !sourceFile) {
     return emptySchemaResult();
   }
+
   const rootFile = normalizePath(filePath);
-  const rootSyntaxError = service.checkSyntax(program, sourceFile, rootFile);
+  const rootSyntaxError = service.checkSyntax({
+    program,
+    sourceFile,
+    filePath: rootFile,
+  });
+
   if (rootSyntaxError) {
     return emptySchemaResult([rootSyntaxError]);
   }
+
   const ts = service.getTypeScript();
   const checker = program.getTypeChecker();
-  const target = findTargetSymbol({ ts, checker, sourceFile, typeName });
+  const target = findTargetSymbol({
+    ts,
+    checker,
+    sourceFile,
+    typeName,
+  });
+
   if (!target) {
     return emptySchemaResult();
   }
-  const root: SemanticRoot = { service, ts, checker, program, sourceFile, rootFile, target };
+
+  const root: SemanticRoot = {
+    service,
+    ts,
+    checker,
+    program,
+    sourceFile,
+    rootFile,
+    target,
+  };
   const links: SemanticReferenceLinks = {
     program,
     rootSourceFile: sourceFile,
@@ -139,19 +258,31 @@ export const buildSemanticDocSchema = (request: SemanticEntryRequest): SemanticS
     {
       ts,
       checker,
-      findModuleCandidates: (specifier, fromFile) =>
-        service.resolveModule(specifier, fromFile).candidates,
+      findModuleCandidates: (specifier, fromFile) => {
+        return service.resolveModule(specifier, fromFile).candidates;
+      },
     },
     target.symbol.declarations ?? [],
   );
-  const primary = buildTargetEntry({ root, config, typeName, links });
+  const primary = buildTargetEntry({
+    root,
+    config,
+    typeName,
+    links,
+  });
 
-  // TypeScript recovers from syntax errors, so a type reached through a broken file is reported.
+  /* TypeScript recovers from syntax errors, so a type reached through a broken file is reported. */
   const diagnostics = [
     ...primary.diagnostics,
     ...[...files].flatMap((file) => {
       const reached = program.getSourceFile(file);
-      const syntaxError = reached && service.checkSyntax(program, reached);
+      const syntaxError =
+        reached &&
+        service.checkSyntax({
+          program,
+          sourceFile: reached,
+        });
+
       return syntaxError ? [syntaxError] : [];
     }),
   ];
@@ -160,13 +291,16 @@ export const buildSemanticDocSchema = (request: SemanticEntryRequest): SemanticS
     semanticTargetKey(semanticDeclarationTarget(target.declarations[0], links)),
   ]);
   const queue = [primary.entry];
+
   for (const entry of queue) {
     for (const reference of collectReferenceTargets(entry)) {
       const key = semanticTargetKey(reference);
       const symbol = links.symbols.get(key);
+
       if (seen.has(key) || !symbol) {
         continue;
       }
+
       seen.add(key);
       const declarations = (symbol.declarations ?? []).filter((candidate) =>
         isSemanticTargetDeclaration(ts, candidate),
@@ -175,24 +309,33 @@ export const buildSemanticDocSchema = (request: SemanticEntryRequest): SemanticS
         root: {
           ...root,
           rootFile: reference.filePath,
-          target: { symbol, declarations, declaration: declarations[0] },
+          target: {
+            symbol,
+            declarations,
+            declaration: declarations[0],
+          },
         },
         config,
         typeName: reference.name,
         links,
       });
-      const syntaxError = service.checkSyntax(
+      const syntaxError = service.checkSyntax({
         program,
-        declarations[0].getSourceFile(),
-        reference.filePath,
-      );
+        sourceFile: declarations[0].getSourceFile(),
+        filePath: reference.filePath,
+      });
       diagnostics.push(...built.diagnostics, ...(syntaxError ? [syntaxError] : []));
       related.push(built.entry);
       queue.push(built.entry);
     }
   }
+
   return {
-    schema: { version: 1, entries: [primary.entry], related },
+    schema: {
+      version: 1,
+      entries: [primary.entry],
+      related,
+    },
     diagnostics: [...diagnostics, ...links.missingModules.values()],
     files: [...files],
   };
@@ -204,33 +347,33 @@ const collectReferenceTargets = (entry: DocEntry): DocTypeReferenceTarget[] => {
     if (type.kind === "reference" && type.target) {
       targets.push(type.target);
     }
+
     visitDocTypeChildren(type, visit);
   };
   visit(entry.type);
+
   for (const property of entry.properties) {
     visit(property.type);
   }
+
   for (const { constraint, default: defaultType } of entry.typeParameters) {
     if (constraint) {
       visit(constraint);
     }
+
     if (defaultType) {
       visit(defaultType);
     }
   }
-  return targets.sort(
-    (first, second) =>
-      first.name.localeCompare(second.name) || first.filePath.localeCompare(second.filePath),
-  );
+
+  return targets.sort((first, second) => {
+    return first.name.localeCompare(second.name) || first.filePath.localeCompare(second.filePath);
+  });
 };
 
-const buildTargetEntry = (options: {
-  root: SemanticRoot;
-  config: DocgenConfig;
-  typeName: string;
-  links: SemanticReferenceLinks;
-}): SemanticEntryResult => {
+const buildTargetEntry = (options: BuildTargetEntryOptions): SemanticEntryResult => {
   const { root, config, typeName, links } = options;
+
   const { ts, checker, program, rootFile, target } = root;
   const { symbol, declarations, declaration } = target;
   const context: EntryContext = {
@@ -242,7 +385,10 @@ const buildTargetEntry = (options: {
     targetDeclarations: new Set(declarations),
     links,
   };
-  const jsdoc = getSemanticJSDoc({ context, subject: symbol });
+  const jsdoc = getSemanticJSDoc({
+    context,
+    subject: symbol,
+  });
   const common = {
     name: typeName,
     description: jsdoc.description,
@@ -257,6 +403,7 @@ const buildTargetEntry = (options: {
   if (ts.isEnumDeclaration(declaration)) {
     const properties = buildEnumMembers(context, declarations);
     const members = properties.map((property) => property.type);
+
     return {
       entry: filterEntryProperties({
         entry: {
@@ -265,7 +412,15 @@ const buildTargetEntry = (options: {
           typeParameters: [],
           properties,
           type:
-            members.length > 0 ? { kind: "union", members } : { kind: "intrinsic", name: "never" },
+            members.length > 0
+              ? {
+                  kind: "union",
+                  members,
+                }
+              : {
+                  kind: "intrinsic",
+                  name: "never",
+                },
         },
         config,
         rootFile,
@@ -276,28 +431,61 @@ const buildTargetEntry = (options: {
 
   const type = checker.getDeclaredTypeOfSymbol(symbol);
   const unresolved: TypeScript.Node[] = [];
-  const toDiagnostics = () =>
-    unresolved.map((node) => {
-      recordMissingModule(context, links, checker.getSymbolAtLocation(node));
-      return buildUnresolvedDiagnostic(context, node, typeName);
+  const toDiagnostics = () => {
+    return unresolved.map((node) => {
+      recordMissingModule({
+        context,
+        links,
+        located: checker.getSymbolAtLocation(node),
+      });
+
+      return buildUnresolvedDiagnostic({
+        context,
+        node,
+        typeName,
+      });
     });
-  // An interface is a table even when it can be called: its call signatures become rows.
+  };
+  /* An interface is a table even when it can be called: its call signatures become rows. */
   const { properties, inheritedNames } =
-    isSemanticObjectLikeType({ context, type }) || ts.isInterfaceDeclaration(declaration)
-      ? buildEntryProperties(context, type, declarations)
+    isSemanticObjectLikeType({
+      context,
+      type,
+    }) || ts.isInterfaceDeclaration(declaration)
+      ? buildEntryProperties({
+          context,
+          type,
+          targetDeclarations: declarations,
+        })
       : ts.isTypeAliasDeclaration(declaration) && type.flags & ts.TypeFlags.Any
-        ? recoverEntryProperties(context, declaration.type, declarations, unresolved)
-        : { properties: undefined, inheritedNames: undefined };
+        ? recoverEntryProperties({
+            context,
+            typeNode: declaration.type,
+            targetDeclarations: declarations,
+            unresolved,
+          })
+        : {
+            properties: undefined,
+            inheritedNames: undefined,
+          };
 
   if (ts.isInterfaceDeclaration(declaration)) {
-    const heritage = buildHeritageReferences(context, declarations, unresolved);
+    const heritage = buildHeritageReferences({
+      context,
+      declarations,
+      unresolved,
+    });
+
     return {
       entry: filterEntryProperties({
         entry: {
           ...common,
           kind: "interface",
           properties: properties ?? [],
-          type: { kind: "object", properties: properties ?? [] },
+          type: {
+            kind: "object",
+            properties: properties ?? [],
+          },
           ...(heritage.length > 0 ? { heritage } : {}),
         },
         config,
@@ -308,7 +496,6 @@ const buildTargetEntry = (options: {
     };
   }
 
-  const aliasDeclaration = declaration as TypeScript.TypeAliasDeclaration;
   return {
     entry: filterEntryProperties({
       entry: {
@@ -316,8 +503,16 @@ const buildTargetEntry = (options: {
         kind: "typeAlias",
         properties: properties ?? [],
         type: properties
-          ? buildObjectAliasType(context, aliasDeclaration, properties)
-          : buildScalarAliasType(context, aliasDeclaration, type),
+          ? buildObjectAliasType({
+              context,
+              declaration,
+              properties,
+            })
+          : buildScalarAliasType({
+              context,
+              declaration,
+              type,
+            }),
       },
       config,
       rootFile,
@@ -327,33 +522,36 @@ const buildTargetEntry = (options: {
   };
 };
 
-const findTargetSymbol = (options: {
-  ts: typeof TypeScript;
-  checker: TypeScript.TypeChecker;
-  sourceFile: TypeScript.SourceFile;
-  typeName: string;
-}): SemanticTarget | undefined => {
+const findTargetSymbol = (options: FindTargetSymbolOptions): SemanticTarget | undefined => {
   const { ts, checker, sourceFile, typeName } = options;
+
   const symbol = checker.resolveName(typeName, sourceFile, ts.SymbolFlags.Type, false);
   const declarations = (symbol?.declarations ?? []).filter((candidate) =>
     isSemanticTargetDeclaration(ts, candidate),
   );
   const declaration = declarations.find((candidate) => candidate.getSourceFile() === sourceFile);
-  return symbol && declaration ? { symbol, declarations, declaration } : undefined;
+
+  return symbol && declaration
+    ? {
+        symbol,
+        declarations,
+        declaration,
+      }
+    : undefined;
 };
 
 const findDeclarationKeyword = (
   ts: typeof TypeScript,
   declaration: TargetDeclaration,
-): TypeScript.Node | undefined =>
-  declaration
-    .getChildren(declaration.getSourceFile())
-    .find(
-      (child) =>
-        child.kind === ts.SyntaxKind.InterfaceKeyword ||
-        child.kind === ts.SyntaxKind.TypeKeyword ||
-        child.kind === ts.SyntaxKind.EnumKeyword,
+): TypeScript.Node | undefined => {
+  return declaration.getChildren(declaration.getSourceFile()).find((child) => {
+    return (
+      child.kind === ts.SyntaxKind.InterfaceKeyword ||
+      child.kind === ts.SyntaxKind.TypeKeyword ||
+      child.kind === ts.SyntaxKind.EnumKeyword
     );
+  });
+};
 
 const buildTypeParameters = (
   context: SemanticResolverContext,
@@ -362,19 +560,29 @@ const buildTypeParameters = (
   if (context.ts.isEnumDeclaration(declaration)) {
     return [];
   }
-  const convert = (typeNode: TypeScript.TypeNode | undefined): DocType | undefined =>
-    typeNode &&
-    (buildTypeNodeAnnotation({ context, typeNode }) ??
-      buildSemanticDocType({
+
+  const convert = (typeNode: TypeScript.TypeNode | undefined): DocType | undefined => {
+    return (
+      typeNode &&
+      (buildTypeNodeAnnotation({
         context,
-        type: context.checker.getTypeFromTypeNode(typeNode),
-        depth: 0,
-      }));
-  return (declaration.typeParameters ?? []).map((parameter) => ({
-    name: parameter.name.text,
-    constraint: convert(parameter.constraint),
-    default: convert(parameter.default),
-  }));
+        typeNode,
+      }) ??
+        buildSemanticDocType({
+          context,
+          type: context.checker.getTypeFromTypeNode(typeNode),
+          depth: 0,
+        }))
+    );
+  };
+
+  return (declaration.typeParameters ?? []).map((parameter) => {
+    return {
+      name: parameter.name.text,
+      constraint: convert(parameter.constraint),
+      default: convert(parameter.default),
+    };
+  });
 };
 
 const buildEnumMembers = (
@@ -382,17 +590,31 @@ const buildEnumMembers = (
   declarations: TargetDeclaration[],
 ): DocProperty[] => {
   const { ts, checker } = context;
-  return declarations.filter(ts.isEnumDeclaration).flatMap((declaration) =>
-    declaration.members.map((member) => {
+
+  return declarations.filter(ts.isEnumDeclaration).flatMap((declaration) => {
+    return declaration.members.map((member) => {
       const sourceFile = member.getSourceFile();
       const name = member.name.getText(sourceFile).replace(/^['"]|['"]$/g, "");
       const symbol = checker.getSymbolAtLocation(member.name);
       const jsdoc = symbol
-        ? getSemanticJSDoc({ context, subject: symbol })
-        : { description: "", tags: {}, defaultValue: undefined };
+        ? getSemanticJSDoc({
+            context,
+            subject: symbol,
+          })
+        : {
+            description: "",
+            tags: {},
+            defaultValue: undefined,
+          };
+
       return {
         name,
-        type: buildEnumMemberType(checker, member, name, sourceFile),
+        type: buildEnumMemberType({
+          checker,
+          member,
+          name,
+          sourceFile,
+        }),
         optional: false,
         readonly: true,
         description: jsdoc.description,
@@ -400,77 +622,117 @@ const buildEnumMembers = (
         defaultValue: jsdoc.defaultValue,
         source: semanticSourceLocation(member),
       };
-    }),
-  );
+    });
+  });
 };
 
-const buildEnumMemberType = (
-  checker: TypeScript.TypeChecker,
-  member: TypeScript.EnumMember,
-  name: string,
-  sourceFile: TypeScript.SourceFile,
-): DocType => {
+const buildEnumMemberType = (options: BuildEnumMemberTypeOptions): DocType => {
+  const { checker, member, name, sourceFile } = options;
+
   const value = checker.getConstantValue(member);
+
   if (typeof value === "string") {
-    return { kind: "literal", value: `'${value}'` };
+    return {
+      kind: "literal",
+      value: `'${value}'`,
+    };
   }
+
   if (typeof value === "number") {
-    return { kind: "literal", value: String(value) };
+    return {
+      kind: "literal",
+      value: String(value),
+    };
   }
+
   return member.initializer
-    ? { kind: "unresolved", text: member.initializer.getText(sourceFile) }
-    : { kind: "literal", value: name };
+    ? {
+        kind: "unresolved",
+        text: member.initializer.getText(sourceFile),
+      }
+    : {
+        kind: "literal",
+        value: name,
+      };
 };
 
 const buildEntryProperties = (
-  context: SemanticResolverContext,
-  type: TypeScript.Type,
-  targetDeclarations: TargetDeclaration[],
-): { properties: DocProperty[]; inheritedNames: Set<string> } => {
+  options: BuildEntryPropertiesOptions,
+): {
+  properties: DocProperty[];
+  inheritedNames: Set<string>;
+} => {
+  const { context, type, targetDeclarations } = options;
+
   const { ts, config } = context;
   const owners = new Set<TypeScript.Node>(targetDeclarations);
   const ownNames = new Set<string>();
   const ignoredByLocalName = findIgnoredByLocalName(context, targetDeclarations);
-  const isOwn = (declaration: TypeScript.Node) =>
-    Boolean(ts.findAncestor(declaration, (node) => owners.has(node)));
+  const isOwn = (declaration: TypeScript.Node) => {
+    return Boolean(ts.findAncestor(declaration, (node) => owners.has(node)));
+  };
   const buildMember = (member: TypeScript.Type): DocProperty[] => {
     for (const declaration of member.symbol?.declarations ?? []) {
       owners.add(declaration);
     }
+
     const rows = getSemanticPropertyCandidates(context, member)
-      .filter(
-        (candidate) =>
-          !isIgnoredPropertyContainer(context, candidate.declarations[0], ignoredByLocalName),
-      )
+      .filter((candidate) => {
+        return !isIgnoredPropertyContainer({
+          context,
+          declaration: candidate.declarations[0],
+          ignoredByLocalName,
+        });
+      })
       .map((candidate) => {
         if (candidate.declarations.some(isOwn)) {
           ownNames.add(getSemanticPropertyName(ts, candidate.symbol));
         }
-        return buildSemanticProperty({ context, candidate });
+
+        return buildSemanticProperty({
+          context,
+          candidate,
+        });
       });
-    // Signatures go where they were written among the members of their declaration.
-    for (const { row, declaration } of buildSignatureRows({ context, type: member, depth: 0 })) {
-      if (isIgnoredPropertyContainer(context, declaration, ignoredByLocalName)) {
+
+    /* Signatures go where they were written among the members of their declaration. */
+    for (const { row, declaration } of buildSignatureRows({
+      context,
+      type: member,
+      depth: 0,
+    })) {
+      if (
+        isIgnoredPropertyContainer({
+          context,
+          declaration,
+          ignoredByLocalName,
+        })
+      ) {
         continue;
       }
+
       if (isOwn(declaration)) {
         ownNames.add(row.name);
       }
+
       const at = row.source;
-      const next = rows.findIndex(
-        ({ source }) =>
+      const next = rows.findIndex(({ source }) => {
+        return (
           source !== undefined &&
           at !== undefined &&
           source.filePath === at.filePath &&
-          (source.line > at.line || (source.line === at.line && source.column > at.column)),
-      );
+          (source.line > at.line || (source.line === at.line && source.column > at.column))
+        );
+      });
       rows.splice(next < 0 ? rows.length : next, 0, row);
     }
+
     return rows.filter((property) => shouldKeepSemanticProperty(property, config));
   };
   const properties = type.isUnion()
     ? mergeUnionMembers(getOrderedUnionMembers(context, type).map(buildMember))
     : buildMember(type);
+
   return {
     properties,
     inheritedNames: new Set(
@@ -481,16 +743,25 @@ const buildEntryProperties = (
 
 const mergeUnionMembers = (members: DocProperty[][]): DocProperty[] => {
   const merged: DocProperty[] = [];
+
   for (const properties of members) {
-    mergeUnionProperties(merged, properties, normalizeUnionPropertyType);
+    mergeUnionProperties({
+      target: merged,
+      additions: properties,
+      normalize: normalizeUnionPropertyType,
+    });
   }
-  return merged.map((property) =>
-    normalizeUnionPropertyType(
+
+  return merged.map((property) => {
+    return normalizeUnionPropertyType(
       members.every((properties) => properties.some(({ name }) => name === property.name))
         ? property
-        : { ...property, optional: true },
-    ),
-  );
+        : {
+            ...property,
+            optional: true,
+          },
+    );
+  });
 };
 
 /**
@@ -499,11 +770,13 @@ const mergeUnionMembers = (members: DocProperty[][]): DocProperty[] => {
  * what it is.
  */
 const recoverEntryProperties = (
-  context: SemanticResolverContext,
-  typeNode: TypeScript.TypeNode,
-  targetDeclarations: TargetDeclaration[],
-  unresolved: TypeScript.Node[],
-): { properties?: DocProperty[]; inheritedNames?: Set<string> } => {
+  options: RecoverEntryPropertiesOptions,
+): {
+  properties?: DocProperty[];
+  inheritedNames?: Set<string>;
+} => {
+  const { context, typeNode, targetDeclarations, unresolved } = options;
+
   const { ts, checker } = context;
   const inheritedNames = new Set<string>();
   const expanding = new Set<TypeScript.Node>();
@@ -512,85 +785,122 @@ const recoverEntryProperties = (
     if (ts.isParenthesizedTypeNode(node)) {
       return visitMember(node.type);
     }
+
     if (ts.isIntersectionTypeNode(node)) {
       const merged = new Map<string, DocProperty>();
+
       for (const property of node.types.flatMap(visitMember)) {
         merged.set(property.name, property);
       }
+
       return [...merged.values()];
     }
+
     if (ts.isUnionTypeNode(node)) {
       return mergeUnionMembers(node.types.map(visitMember));
     }
+
     const type = checker.getTypeFromTypeNode(node);
+
     if (type.flags & ts.TypeFlags.Any) {
       return ts.isTypeReferenceNode(node) ? visitAnyReference(node) : [];
     }
-    if (!isSemanticObjectLikeType({ context, type })) {
+
+    if (
+      !isSemanticObjectLikeType({
+        context,
+        type,
+      })
+    ) {
       return [];
     }
-    const member = buildEntryProperties(context, type, targetDeclarations);
+
+    const member = buildEntryProperties({
+      context,
+      type,
+      targetDeclarations,
+    });
     member.inheritedNames.forEach((name) => inheritedNames.add(name));
+
     return member.properties;
   };
 
   const visitAnyReference = (node: TypeScript.TypeReferenceNode): DocProperty[] => {
     const declaration = resolveSymbol(context, node.typeName)?.declarations?.[0];
+
     if (!declaration) {
       unresolved.push(node.typeName);
+
       return [];
     }
+
     if (!ts.isTypeAliasDeclaration(declaration) || expanding.has(declaration)) {
       return [];
     }
+
     expanding.add(declaration);
     const properties = visitMember(declaration.type);
     expanding.delete(declaration);
+
     return properties;
   };
 
   const properties = visitMember(typeNode);
-  return unresolved.length > 0 ? { properties, inheritedNames } : {};
+
+  return unresolved.length > 0
+    ? {
+        properties,
+        inheritedNames,
+      }
+    : {};
 };
 
 const resolveSymbol = (
-  { ts, checker }: SemanticResolverContext,
+  context: SemanticResolverContext,
   node: TypeScript.Node,
 ): TypeScript.Symbol | undefined => {
+  const { ts, checker } = context;
+
   const located = checker.getSymbolAtLocation(node);
+
   return located && located.flags & ts.SymbolFlags.Alias
     ? checker.getAliasedSymbol(located)
     : located;
 };
 
 const buildUnresolvedDiagnostic = (
-  { ts, checker }: SemanticResolverContext,
-  node: TypeScript.Node,
-  typeName: string,
+  options: BuildUnresolvedDiagnosticOptions,
 ): ResolverDiagnostic => {
+  const { context, node, typeName } = options;
+
+  const { ts, checker } = context;
+
   const filePath = normalizePath(node.getSourceFile().fileName);
   const declaration = checker.getSymbolAtLocation(node)?.declarations?.[0];
   const specifier = declaration && findModuleSpecifier(ts, declaration);
+
   if (specifier && !checker.getSymbolAtLocation(specifier)) {
     return buildMissingModuleDiagnostic(specifier.text, filePath);
   }
+
   return {
     code: "type-resolution-failed",
-    message: `Could not resolve type "${node.getText()}", so "${typeName}" lacks the properties it adds.`,
+    message: DiagnosticMessages.UNRESOLVED_HERITAGE(node.getText(), typeName),
     filePath,
   };
 };
 
-const isIgnoredPropertyContainer = (
-  context: SemanticResolverContext,
-  declaration: TypeScript.Node | undefined,
-  ignoredByLocalName: ReadonlySet<TypeScript.Node>,
-): boolean => {
+const isIgnoredPropertyContainer = (options: IsIgnoredPropertyContainerOptions): boolean => {
+  const { context, declaration, ignoredByLocalName } = options;
+
   const { ts } = context;
   const container = ts.findAncestor(
     declaration,
-    (node) => ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node),
-  ) as TypeScript.InterfaceDeclaration | TypeScript.TypeAliasDeclaration | undefined;
+    (node): node is TypeScript.InterfaceDeclaration | TypeScript.TypeAliasDeclaration => {
+      return ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node);
+    },
+  );
+
   return container
     ? ignoredByLocalName.has(container) ||
         isIgnoredTypeName({
@@ -617,7 +927,15 @@ const findIgnoredByLocalName = (
       : ts.isExpressionWithTypeArguments(node)
         ? node.expression
         : undefined;
-    if (name && isIgnoredTypeName({ config, name: name.getText(), file: undefined })) {
+
+    if (
+      name &&
+      isIgnoredTypeName({
+        config,
+        name: name.getText(),
+        file: undefined,
+      })
+    ) {
       const located = checker.getSymbolAtLocation(name);
       const symbol =
         located && located.flags & ts.SymbolFlags.Alias
@@ -625,45 +943,62 @@ const findIgnoredByLocalName = (
           : located;
       symbol?.declarations?.forEach((declaration) => ignored.add(declaration));
     }
+
     ts.forEachChild(node, visit);
   };
   declarations.forEach(visit);
+
   return ignored;
 };
 
-const buildObjectAliasType = (
-  context: SemanticResolverContext,
-  declaration: TypeScript.TypeAliasDeclaration,
-  properties: DocProperty[],
-): DocType => {
+const buildObjectAliasType = (options: BuildObjectAliasTypeOptions): DocType => {
+  const { context, declaration, properties } = options;
+
   const { ts } = context;
   let typeNode: TypeScript.TypeNode = declaration.type;
+
   while (ts.isParenthesizedTypeNode(typeNode)) {
     typeNode = typeNode.type;
   }
+
   const annotation =
     ts.isUnionTypeNode(typeNode) || properties.length === 0
-      ? buildTypeNodeAnnotation({ context, typeNode })
+      ? buildTypeNodeAnnotation({
+          context,
+          typeNode,
+        })
       : undefined;
-  return annotation ?? { kind: "object", properties };
+
+  return (
+    annotation ?? {
+      kind: "object",
+      properties,
+    }
+  );
 };
 
-const buildScalarAliasType = (
-  context: SemanticResolverContext,
-  declaration: TypeScript.TypeAliasDeclaration,
-  type: TypeScript.Type,
-): DocType => {
-  const annotation = buildTypeNodeAnnotation({ context, typeNode: declaration.type });
+const buildScalarAliasType = (options: BuildScalarAliasTypeOptions): DocType => {
+  const { context, declaration, type } = options;
+
+  const annotation = buildTypeNodeAnnotation({
+    context,
+    typeNode: declaration.type,
+  });
+
   return annotation?.kind === "union"
     ? annotation
-    : buildSemanticDocType({ context, type, depth: 0 });
+    : buildSemanticDocType({
+        context,
+        type,
+        depth: 0,
+      });
 };
 
 const buildHeritageReferences = (
-  context: EntryContext,
-  declarations: readonly TargetDeclaration[],
-  unresolved: TypeScript.Node[],
+  options: BuildHeritageReferencesOptions,
 ): DocHeritageReference[] => {
+  const { context, declarations, unresolved } = options;
+
   const { ts, program, config } = context;
   const references: DocHeritageReference[] = [];
   const visited = new Set<TypeScript.Declaration>();
@@ -672,7 +1007,9 @@ const buildHeritageReferences = (
     if (visited.has(declaration)) {
       return;
     }
+
     visited.add(declaration);
+
     for (const clause of declaration.heritageClauses ?? []) {
       for (const parent of clause.types) {
         visitParent(parent);
@@ -687,7 +1024,12 @@ const buildHeritageReferences = (
     const declared = symbol?.declarations?.[0];
     const isProject = isProjectSemanticDeclaration(declared);
     const reference = (reason: DocHeritageReference["reason"]): DocHeritageReference => {
-      const target = buildReferenceTarget(context, symbol, declared);
+      const target = buildReferenceTarget({
+        context,
+        symbol,
+        declaration: declared,
+      });
+
       return {
         name,
         reason,
@@ -696,33 +1038,56 @@ const buildHeritageReferences = (
       };
     };
 
-    if (declared && symbol && isLibraryUtilityType(ts, program, symbol, declared)) {
+    if (
+      declared &&
+      symbol &&
+      isLibraryUtilityType({
+        ts,
+        program,
+        symbol,
+        declaration: declared,
+      })
+    ) {
       return;
     }
+
     const file = getPresetDeclarationFile(program, declared);
-    const declaredName = declared && ts.getNameOfDeclaration(declared as TypeScript.Declaration);
+    const declaredName = declared && ts.getNameOfDeclaration(declared);
+
     if (
-      [name, declaredName?.getText()].some(
-        (candidate) =>
-          candidate !== undefined && isIgnoredTypeName({ config, name: candidate, file }),
-      )
+      [name, declaredName?.getText()].some((candidate) => {
+        return (
+          candidate !== undefined &&
+          isIgnoredTypeName({
+            config,
+            name: candidate,
+            file,
+          })
+        );
+      })
     ) {
       references.push(reference("ignored"));
+
       return;
     }
+
     if (!declared) {
       unresolved.push(expression);
       references.push(reference("unresolved"));
+
       return;
     }
+
     if (!isProject) {
       if (config.externalTypes !== "resolve") {
         references.push(
           reference(config.externalTypes === "ignore" ? "ignored" : "externalReference"),
         );
       }
+
       return;
     }
+
     for (const candidate of symbol?.declarations ?? []) {
       if (ts.isInterfaceDeclaration(candidate)) {
         visit(candidate);
@@ -735,29 +1100,36 @@ const buildHeritageReferences = (
       visit(declaration);
     }
   }
+
   return references;
 };
 
 /**
  * `Partial<T>` and its kind only describe `T`, so a clause using them is not a parent of its own.
  */
-const isLibraryUtilityType = (
-  ts: typeof TypeScript,
-  program: TypeScript.Program,
-  symbol: TypeScript.Symbol,
-  declaration: TypeScript.Declaration,
-): boolean =>
-  Boolean(symbol.flags & ts.SymbolFlags.TypeAlias) &&
-  program.isSourceFileDefaultLibrary(declaration.getSourceFile());
+const isLibraryUtilityType = (options: IsLibraryUtilityTypeOptions): boolean => {
+  const { ts, program, symbol, declaration } = options;
+
+  return (
+    Boolean(symbol.flags & ts.SymbolFlags.TypeAlias) &&
+    program.isSourceFileDefaultLibrary(declaration.getSourceFile())
+  );
+};
 
 const buildReferenceTarget = (
-  context: EntryContext,
-  symbol: TypeScript.Symbol | undefined,
-  declaration: TypeScript.Declaration | undefined,
-): DocTypeReferenceTarget | undefined =>
-  symbol && declaration && !context.program.isSourceFileDefaultLibrary(declaration.getSourceFile())
-    ? { name: symbol.getName(), filePath: normalizePath(declaration.getSourceFile().fileName) }
+  options: BuildReferenceTargetOptions,
+): DocTypeReferenceTarget | undefined => {
+  const { context, symbol, declaration } = options;
+
+  return symbol &&
+    declaration &&
+    !context.program.isSourceFileDefaultLibrary(declaration.getSourceFile())
+    ? {
+        name: symbol.getName(),
+        filePath: normalizePath(declaration.getSourceFile().fileName),
+      }
     : undefined;
+};
 
 const normalizeUnionPropertyType = (property: DocProperty): DocProperty => {
   return {
@@ -771,14 +1143,14 @@ const normalizeMergedUnionDocType = (type: DocType, optional: boolean): DocType 
     return type;
   }
 
-  const kept = type.members.filter(
-    (member) =>
-      !(
-        member.kind === "intrinsic" &&
-        (member.name === "never" || (optional && member.name === "undefined"))
-      ),
-  );
+  const kept = type.members.filter((member) => {
+    return !(
+      member.kind === "intrinsic" &&
+      (member.name === "never" || (optional && member.name === "undefined"))
+    );
+  });
   const members = uniqueDocTypesBy(kept, structuralDocTypeFingerprint);
+
   return unionOrFallback(flattenUnion(createUnionDocType(members)), type);
 };
 
@@ -793,6 +1165,7 @@ const structuralDocTypeFingerprint = (type: DocType): string => {
     ) {
       return undefined;
     }
+
     return value;
   });
 };

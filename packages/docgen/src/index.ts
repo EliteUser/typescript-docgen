@@ -10,16 +10,19 @@ export type {
   DocTypeReferenceTarget,
   DocHeritageReference,
   DocHeritageReferenceReason,
-} from "./schema/doc-schema";
-export type { DocgenConfig, DocTagParser, PropFilterContext } from "./public/config";
-export { resolveConfig, DEFAULT_CONFIG } from "./public/config";
-export { formatDocgenDiagnostic } from "./utils/diagnostics";
+} from "./schema";
+
+export type { DocgenConfig, DocTagParser, PropFilterContext } from "./config";
+export { resolveConfig, DEFAULT_CONFIG } from "./config";
+export { formatDocgenDiagnostic } from "./utils";
+
 export {
   generateDocsFromSource,
   generateDocsResultFromSource,
   generateDocs,
   getDocs,
-} from "./public/api";
+} from "./public";
+
 export type {
   DocGenerationResult,
   GenerateDocsFromSourceOptions,
@@ -27,8 +30,9 @@ export type {
   GetDocsBatchEntry,
   GetDocsBatchResult,
   GetDocsTarget,
-} from "./public/api";
-export type { DocgenPresetName } from "./public/presets";
+} from "./public";
+
+export type { DocgenPresetName } from "./config";
 
 /**
  * Plugin-facing API for official bundler adapters.
@@ -38,12 +42,13 @@ export type { DocgenPresetName } from "./public/presets";
  */
 export type {
   DocgenProjectBuildResult,
-  DocgenProjectDiagnostic,
   DocgenProjectOptions,
   DocgenProjectRefreshResult,
   DocgenProjectImportedType,
   DocgenProjectResolveImportedTypeOptions,
   DocgenProjectSchemaOptions,
   DocgenProjectTypeKeyOptions,
-} from "./project/docgen-project";
-export { DocgenProject } from "./project/docgen-project";
+} from "./project";
+
+export type { DocgenProjectDiagnostic } from "./utils";
+export { DocgenProject } from "./project";

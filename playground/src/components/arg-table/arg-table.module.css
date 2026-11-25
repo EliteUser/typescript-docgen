@@ -45,36 +45,3 @@
 .optionalCell {
   color: #4ade80;
 }
-
-.descriptionStack {
-  display: grid;
-  gap: 8px;
-}
-
-.descriptionText {
-  margin: 0;
-}
-
-.descriptionTag {
-  background: rgba(250, 204, 21, 0.12);
-  border: 1px solid rgba(250, 204, 21, 0.34);
-  border-radius: 6px;
-  color: #fde68a;
-  display: grid;
-  gap: 3px;
-  line-height: 1.4;
-  max-width: 48rem;
-  padding: 8px 10px;
-}
-
-.descriptionTagLabel {
-  color: #facc15;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.descriptionTagBody {
-  color: #fef3c7;
-}

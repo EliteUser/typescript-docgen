@@ -1,8 +1,7 @@
 import type * as TypeScript from "typescript";
 
-import type { DocgenConfig } from "../public/config";
-import type { DocType } from "../schema/doc-schema";
-import type { SemanticReferenceLinks } from "./semantic-reference";
+import type { DocType } from "../schema";
+import type { SemanticResolverContext } from "./semantic-doc-type-builder.types";
 
 import {
   createArrayDocType,
@@ -14,40 +13,37 @@ import {
   createTupleDocType,
   createUnionDocType,
   createUnresolvedDocType,
-} from "../model/doc-type-factory";
-import { isExternalPath } from "../utils/path-utils";
+} from "../model";
+import { isExternalPath } from "../utils";
 import { buildSemanticFnParam, buildSemanticObjectProperties } from "./semantic-property-builder";
 import { buildSemanticReference } from "./semantic-reference";
 import { isProjectSemanticDeclaration } from "./semantic-source";
 
-export type SemanticResolverContext = {
-  /**
-   * TypeScript namespace used for checker and syntax guards.
-   */
-  ts: typeof TypeScript;
-  /**
-   * Active checker bound to the semantic program.
-   */
-  checker: TypeScript.TypeChecker;
-  /**
-   * Source root used as a fallback provenance location.
-   */
-  rootFile: string;
-  /**
-   * Effective docgen config used by semantic conversion.
-   */
-  config: DocgenConfig;
-  /**
-   * Declarations of the documented type.
-   */
-  targetDeclarations: ReadonlySet<TypeScript.Node>;
-  links: SemanticReferenceLinks;
-};
-
-export const isSemanticObjectLikeType = (options: {
+type IsSemanticObjectLikeTypeOptions = {
   context: SemanticResolverContext;
   type: TypeScript.Type;
-}): boolean => {
+};
+
+type BuildSemanticDocTypeOptions = {
+  context: SemanticResolverContext;
+  type: TypeScript.Type;
+  depth: number;
+};
+
+type BuildNamedDocTypeOptions = {
+  context: SemanticResolverContext;
+  type: TypeScript.Type;
+  depth: number;
+  symbol: TypeScript.Symbol | undefined;
+  name: string;
+};
+
+type GetSemanticTypeArgumentsOptions = {
+  context: SemanticResolverContext;
+  type: TypeScript.Type;
+};
+
+export const isSemanticObjectLikeType = (options: IsSemanticObjectLikeTypeOptions): boolean => {
   const { context, type } = options;
 
   if (type.flags & context.ts.TypeFlags.NonPrimitive) {
@@ -63,21 +59,27 @@ export const isSemanticObjectLikeType = (options: {
   }
 
   if (type.isIntersection()) {
-    return type.types.some((member) => isSemanticObjectLikeType({ context, type: member }));
+    return type.types.some((member) => {
+      return isSemanticObjectLikeType({
+        context,
+        type: member,
+      });
+    });
   }
 
   if (type.isUnion()) {
-    return type.types.every((member) => isSemanticObjectLikeType({ context, type: member }));
+    return type.types.every((member) => {
+      return isSemanticObjectLikeType({
+        context,
+        type: member,
+      });
+    });
   }
 
   return false;
 };
 
-export const buildSemanticDocType = (options: {
-  context: SemanticResolverContext;
-  type: TypeScript.Type;
-  depth: number;
-}): DocType => {
+export const buildSemanticDocType = (options: BuildSemanticDocTypeOptions): DocType => {
   const { context, type, depth } = options;
 
   const flags = context.ts.TypeFlags;
@@ -96,6 +98,7 @@ export const buildSemanticDocType = (options: {
     [flags.Undefined, "undefined"],
   ];
   const scalarName = scalars.find(([flag]) => type.flags & flag)?.[1];
+
   if (scalarName) {
     return createScalarDocType(scalarName);
   }
@@ -117,16 +120,25 @@ export const buildSemanticDocType = (options: {
   }
 
   if (depth > context.config.maxDepth) {
-    // Past the limit a named type stays a reference; anything that would expand, which a cyclic type
-    // would do forever, becomes text.
+    /*
+     * Past the limit a named type stays a reference; anything that would expand, which a cyclic type
+     * would do forever, becomes text.
+     */
     const named =
       type.aliasSymbol ??
       (context.checker.isArrayType(type) || context.checker.isTupleType(type)
         ? undefined
         : type.symbol);
     const name = named?.getName();
+
     return name && !name.startsWith("__")
-      ? buildNamedDocType({ context, type, depth, symbol: named, name })
+      ? buildNamedDocType({
+          context,
+          type,
+          depth,
+          symbol: named,
+          name,
+        })
       : createUnresolvedDocType(context.checker.typeToString(type));
   }
 
@@ -141,25 +153,25 @@ export const buildSemanticDocType = (options: {
   }
 
   if (type.isUnion()) {
-    const members = getOrderedUnionMembers(context, type).map((member) =>
-      buildSemanticDocType({
+    const members = getOrderedUnionMembers(context, type).map((member) => {
+      return buildSemanticDocType({
         context,
         type: member,
         depth: depth + 1,
-      }),
-    );
+      });
+    });
 
     return createUnionDocType(members);
   }
 
   if (type.isIntersection()) {
-    const members = type.types.map((member) =>
-      buildSemanticDocType({
+    const members = type.types.map((member) => {
+      return buildSemanticDocType({
         context,
         type: member,
         depth: depth + 1,
-      }),
-    );
+      });
+    });
 
     return createIntersectionDocType(members);
   }
@@ -167,13 +179,13 @@ export const buildSemanticDocType = (options: {
   if (context.checker.isTupleType(type)) {
     const elements = context.checker
       .getTypeArguments(type as TypeScript.TypeReference)
-      .map((element) =>
-        buildSemanticDocType({
+      .map((element) => {
+        return buildSemanticDocType({
           context,
           type: element,
           depth: depth + 1,
-        }),
-      );
+        });
+      });
 
     return createTupleDocType(elements);
   }
@@ -197,13 +209,13 @@ export const buildSemanticDocType = (options: {
   if (callSignature) {
     return {
       kind: "function",
-      parameters: callSignature.parameters.map((parameter) =>
-        buildSemanticFnParam({
+      parameters: callSignature.parameters.map((parameter) => {
+        return buildSemanticFnParam({
           context,
           symbol: parameter,
           depth: depth + 1,
-        }),
-      ),
+        });
+      }),
       returnType: buildSemanticDocType({
         context,
         type: context.checker.getReturnTypeOfSignature(callSignature),
@@ -216,7 +228,13 @@ export const buildSemanticDocType = (options: {
   const name = symbol?.getName();
 
   if (name && !name.startsWith("__")) {
-    return buildNamedDocType({ context, type, depth, symbol, name });
+    return buildNamedDocType({
+      context,
+      type,
+      depth,
+      symbol,
+      name,
+    });
   }
 
   const properties = context.checker.getPropertiesOfType(type);
@@ -229,7 +247,10 @@ export const buildSemanticDocType = (options: {
     });
 
     if (objectProperties) {
-      return { kind: "object", properties: objectProperties };
+      return {
+        kind: "object",
+        properties: objectProperties,
+      };
     }
   }
 
@@ -245,25 +266,36 @@ export const getOrderedUnionMembers = (
   type: TypeScript.UnionType,
 ): TypeScript.Type[] => {
   const authored = getAuthoredUnionMembers(context, type);
+
   if (authored) {
     return authored;
   }
-  const keyed = type.types.map((member) => ({ member, key: unionMemberKey(context, member) }));
+
+  const keyed = type.types.map((member) => {
+    return {
+      member,
+      key: unionMemberKey(context, member),
+    };
+  });
+
   return keyed
     .sort(({ key: first }, { key: second }) => {
       if (first.rank !== second.rank) {
         return first.rank - second.rank;
       }
+
       if (typeof first.value === "number" && typeof second.value === "number") {
         return first.value - second.value;
       }
+
       return compareStrings(String(first.value), String(second.value));
     })
     .map(({ member }) => member);
 };
 
-const compareStrings = (first: string, second: string): number =>
-  first < second ? -1 : first > second ? 1 : 0;
+const compareStrings = (first: string, second: string): number => {
+  return first < second ? -1 : first > second ? 1 : 0;
+};
 
 const getAuthoredUnionMembers = (
   context: SemanticResolverContext,
@@ -271,15 +303,19 @@ const getAuthoredUnionMembers = (
 ): TypeScript.Type[] | undefined => {
   const { ts, checker } = context;
   const declaration = type.aliasSymbol?.declarations?.find(ts.isTypeAliasDeclaration);
+
   if (!declaration || type.aliasTypeArguments?.length || !ts.isUnionTypeNode(declaration.type)) {
     return undefined;
   }
+
   const members = declaration.type.types.flatMap((node) => {
     const member = checker.getTypeFromTypeNode(node);
+
     return member.isUnion() ? getOrderedUnionMembers(context, member) : [member];
   });
-  // Subtype reduction and `never` make the node differ from the type; trust the type then.
+  /* Subtype reduction and `never` make the node differ from the type; trust the type then. */
   const authored = [...new Set(members)];
+
   return authored.length === type.types.length &&
     authored.every((member) => type.types.includes(member))
     ? authored
@@ -289,9 +325,13 @@ const getAuthoredUnionMembers = (
 const unionMemberKey = (
   context: SemanticResolverContext,
   member: TypeScript.Type,
-): { rank: number; value: string | number } => {
+): {
+  rank: number;
+  value: string | number;
+} => {
   const { ts, checker } = context;
-  // Intrinsic types have ids fixed at checker creation, so their relative order is stable already.
+
+  /* Intrinsic types have ids fixed at checker creation, so their relative order is stable already. */
   if (
     member.flags &
     (ts.TypeFlags.Any |
@@ -307,16 +347,31 @@ const unionMemberKey = (
       ts.TypeFlags.BooleanLiteral |
       ts.TypeFlags.NonPrimitive)
   ) {
-    return { rank: 0, value: "" };
+    return {
+      rank: 0,
+      value: "",
+    };
   }
+
   if (member.isStringLiteral() || member.isNumberLiteral()) {
-    return { rank: 1, value: member.value };
+    return {
+      rank: 1,
+      value: member.value,
+    };
   }
+
   const text = checker.typeToString(member);
   const declaration = (member.aliasSymbol ?? member.symbol)?.declarations?.[0];
+
   return declaration
-    ? { rank: 2, value: `${declarationOrderKey(declaration)}\0${text}` }
-    : { rank: 3, value: text };
+    ? {
+        rank: 2,
+        value: `${declarationOrderKey(declaration)}\0${text}`,
+      }
+    : {
+        rank: 3,
+        value: text,
+      };
 };
 
 /**
@@ -327,28 +382,27 @@ const unionMemberKey = (
 export const declarationOrderKey = (declaration: TypeScript.Declaration): string => {
   const { fileName } = declaration.getSourceFile();
   const file = `${isExternalPath(fileName) ? 1 : 0}${fileName.split("/node_modules/").at(-1)}`;
+
   return `${file}\0${String(declaration.pos).padStart(10, "0")}`;
 };
 
-const buildNamedDocType = (options: {
-  context: SemanticResolverContext;
-  type: TypeScript.Type;
-  depth: number;
-  symbol: TypeScript.Symbol | undefined;
-  name: string;
-}): DocType => {
+const buildNamedDocType = (options: BuildNamedDocTypeOptions): DocType => {
   const { context, type, depth, symbol, name } = options;
+
   return buildSemanticReference({
     context,
     symbol,
     name,
-    typeArguments: getSemanticTypeArguments({ context, type }).map((typeArgument) =>
-      buildSemanticDocType({
+    typeArguments: getSemanticTypeArguments({
+      context,
+      type,
+    }).map((typeArgument) => {
+      return buildSemanticDocType({
         context,
         type: typeArgument,
         depth: depth + 1,
-      }),
-    ),
+      });
+    }),
   });
 };
 
@@ -358,9 +412,11 @@ const buildNamedDocType = (options: {
  */
 const isProjectAlias = (context: SemanticResolverContext, type: TypeScript.Type): boolean => {
   const declaration = type.aliasSymbol?.declarations?.[0];
+
   return (
+    declaration !== undefined &&
     isProjectSemanticDeclaration(declaration) &&
-    !context.targetDeclarations.has(declaration as TypeScript.Node)
+    !context.targetDeclarations.has(declaration)
   );
 };
 
@@ -376,10 +432,9 @@ const isBooleanLiteralUnion = (ts: typeof TypeScript, type: TypeScript.Type): bo
   );
 };
 
-const getSemanticTypeArguments = (options: {
-  context: SemanticResolverContext;
-  type: TypeScript.Type;
-}): readonly TypeScript.Type[] => {
+const getSemanticTypeArguments = (
+  options: GetSemanticTypeArgumentsOptions,
+): readonly TypeScript.Type[] => {
   const { context, type } = options;
 
   if (type.aliasTypeArguments) {

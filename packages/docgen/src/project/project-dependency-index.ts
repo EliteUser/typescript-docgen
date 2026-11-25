@@ -1,4 +1,4 @@
-import { normalizePath } from "../utils/path-utils";
+import { normalizePath } from "../utils";
 
 /**
  * Which schemas each file leads to, as recorded by their latest builds.
@@ -11,6 +11,7 @@ export class ProjectDependencyIndex {
     this.clearKey(key);
     const normalized = new Set(files.map(normalizePath));
     this.filesByKey.set(key, normalized);
+
     for (const file of normalized) {
       const keys = this.keysByFile.get(file) ?? new Set<string>();
       keys.add(key);
@@ -26,10 +27,12 @@ export class ProjectDependencyIndex {
     for (const file of this.filesByKey.get(key) ?? []) {
       const keys = this.keysByFile.get(file);
       keys?.delete(key);
+
       if (keys?.size === 0) {
         this.keysByFile.delete(file);
       }
     }
+
     this.filesByKey.delete(key);
   }
 }

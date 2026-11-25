@@ -2,7 +2,7 @@ import type { SFCScriptBlock } from "@vue/compiler-sfc";
 
 import { parse } from "@vue/compiler-sfc";
 
-import type { ScriptLang, TransformGetDocsOptions, TransformResult } from "./transform";
+import type { ScriptLang, TransformGetDocsOptions, TransformResult } from "./transform.types";
 
 import { applyTransformPlan, planGetDocsTransform } from "./transform";
 import { createVirtualBindingAllocator } from "./transform-writer";
@@ -14,15 +14,27 @@ export const transformVueSfcGetDocs = (
   input: Omit<TransformGetDocsOptions, "lang">,
 ): TransformResult | null => {
   const { code, id, options } = input;
-  const { descriptor, errors } = parse(code, { filename: id, sourceMap: false });
+
+  const { descriptor, errors } = parse(code, {
+    filename: id,
+    sourceMap: false,
+  });
+
   if (errors.length > 0) {
     return null;
   }
+
   const blocks = [descriptor.script, descriptor.scriptSetup]
-    .filter((block): block is SFCScriptBlock => block !== null && !block.src)
+    .filter((block): block is SFCScriptBlock => {
+      return block !== null && !block.src;
+    })
     .sort((a, b) => a.loc.start.offset - b.loc.start.offset);
   const deps: string[] = [];
-  const edits: Array<{ start: number; end: number; content: string }> = [];
+  const edits: Array<{
+    start: number;
+    end: number;
+    content: string;
+  }> = [];
   const allocateVirtualBinding = createVirtualBindingAllocator(code);
   let hasPlan = false;
 
@@ -34,26 +46,44 @@ export const transformVueSfcGetDocs = (
         code: block.content,
         id,
         lang,
-        options: { ...options, allocateVirtualBinding },
+        options: {
+          ...options,
+          allocateVirtualBinding,
+        },
       });
-    if (!plan) continue;
+
+    if (!plan) {
+      continue;
+    }
 
     hasPlan = true;
     deps.push(...plan.deps);
     const offset = block.loc.start.offset;
     edits.push(
-      ...plan.edits.map((edit) => ({
-        start: offset + edit.start,
-        end: offset + edit.end,
-        content: edit.content,
-      })),
+      ...plan.edits.map((edit) => {
+        return {
+          start: offset + edit.start,
+          end: offset + edit.end,
+          content: edit.content,
+        };
+      }),
     );
   }
 
-  return hasPlan ? applyTransformPlan({ code, id, plan: { edits, deps } }) : null;
+  return hasPlan
+    ? applyTransformPlan({
+        code,
+        id,
+        plan: {
+          edits,
+          deps,
+        },
+      })
+    : null;
 };
 
 const getScriptLang = (block: SFCScriptBlock): ScriptLang | undefined => {
   const lang = (block.lang ?? "js").toLowerCase();
+
   return lang === "ts" || lang === "tsx" || lang === "js" || lang === "jsx" ? lang : undefined;
 };

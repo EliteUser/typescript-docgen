@@ -1,4 +1,10 @@
-import { normalizePath } from "../utils/path-utils";
+import { normalizePath } from "../utils";
+
+type AddLinkOptions = {
+  map: Map<string, Set<string>>;
+  key: string;
+  value: string;
+};
 
 /**
  * Two-way consumer-to-target links.
@@ -8,8 +14,16 @@ class Relation {
   private readonly consumersByTarget = new Map<string, Set<string>>();
 
   add(consumer: string, target: string): void {
-    addLink(this.targetsByConsumer, consumer, target);
-    addLink(this.consumersByTarget, target, consumer);
+    addLink({
+      map: this.targetsByConsumer,
+      key: consumer,
+      value: target,
+    });
+    addLink({
+      map: this.consumersByTarget,
+      key: target,
+      value: consumer,
+    });
   }
 
   consumersOf(target: string): Set<string> {
@@ -19,17 +33,23 @@ class Relation {
   remove(consumer: string): void {
     for (const target of this.targetsByConsumer.get(consumer) ?? []) {
       const consumers = this.consumersByTarget.get(target);
+
       consumers?.delete(consumer);
+
       if (consumers?.size === 0) {
         this.consumersByTarget.delete(target);
       }
     }
+
     this.targetsByConsumer.delete(consumer);
   }
 }
 
-const addLink = (map: Map<string, Set<string>>, key: string, value: string): void => {
+const addLink = (options: AddLinkOptions): void => {
+  const { map, key, value } = options;
+
   const values = map.get(key) ?? new Set<string>();
+
   values.add(value);
   map.set(key, values);
 };
@@ -53,12 +73,14 @@ export class ConsumerGraph {
 
   registerTypeConsumer(consumerModule: string, typeKey: string): void {
     const consumer = normalizePath(consumerModule);
+
     this.consumers.add(consumer);
     this.types.add(consumer, typeKey);
   }
 
   registerFileConsumer(consumerModule: string, sourceFile: string): void {
     const consumer = normalizePath(consumerModule);
+
     this.consumers.add(consumer);
     this.files.add(consumer, normalizePath(sourceFile));
   }
@@ -73,6 +95,7 @@ export class ConsumerGraph {
 
   clearConsumer(consumerModule: string): void {
     const consumer = normalizePath(consumerModule);
+
     this.consumers.delete(consumer);
     this.types.remove(consumer);
     this.files.remove(consumer);
