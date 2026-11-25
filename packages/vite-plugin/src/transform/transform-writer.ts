@@ -1,4 +1,4 @@
-const VIRTUAL_DOC_MODULE_PREFIX = "virtual:oxc-ts-docgen/schema";
+const VIRTUAL_DOC_MODULE_PREFIX = "virtual:typescript-docgen/schema";
 const RESOLVED_VIRTUAL_DOC_MODULE_PREFIX = `\0${VIRTUAL_DOC_MODULE_PREFIX}`;
 type VirtualModuleRequest = {
   sourceFile: string;
@@ -77,9 +77,9 @@ export const createVirtualBindingAllocator = (source: string): (() => string) =>
   const identifiers = new Set(source.match(/[A-Za-z_$][\w$]*/g) ?? []);
   let index = 0;
   return () => {
-    let candidate = `__oxcTsDocgenSchema${index++}`;
+    let candidate = `__typescriptDocgenSchema${index++}`;
     while (identifiers.has(candidate)) {
-      candidate = `__oxcTsDocgenSchema${index++}`;
+      candidate = `__typescriptDocgenSchema${index++}`;
     }
     identifiers.add(candidate);
     return candidate;

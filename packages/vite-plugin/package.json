@@ -1,5 +1,5 @@
 {
-  "name": "@synthfall/oxc-ts-docgen-vite",
+  "name": "@synthfall/typescript-docgen-vite",
   "version": "0.1.0",
   "description": "Vite plugin that compiles getDocs<T>() calls into structured TypeScript metadata.",
   "keywords": [
@@ -51,7 +51,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@synthfall/oxc-ts-docgen": "workspace:*",
+    "@synthfall/typescript-docgen": "workspace:*",
     "@vue/compiler-sfc": "^3.5.45",
     "magic-string": "^1.4.5",
     "oxc-parser": "^0.157.0"

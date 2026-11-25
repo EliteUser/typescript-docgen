@@ -1,6 +1,6 @@
-import type { DocgenConfig } from "@synthfall/oxc-ts-docgen";
+import type { DocgenConfig } from "@synthfall/typescript-docgen";
 
-import { resolveConfig } from "@synthfall/oxc-ts-docgen";
+import { resolveConfig } from "@synthfall/typescript-docgen";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";

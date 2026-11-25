@@ -1,6 +1,6 @@
 # Project Architecture
 
-`oxc-ts-docgen` turns explicit `getDocs()` targets into stable `DocSchema`
+`typescript-docgen` turns explicit `getDocs()` targets into stable `DocSchema`
 JSON for custom documentation UIs.
 
 ```mermaid
@@ -22,7 +22,7 @@ flowchart LR
 
 ## Product Boundary
 
-`oxc-ts-docgen` documents exactly the requested TypeScript type:
+`typescript-docgen` documents exactly the requested TypeScript type:
 
 ```ts
 const docs = getDocs<MyType>();
@@ -101,7 +101,9 @@ Tests mirror the source domains under `packages/*/tests/{public,resolver,...}`.
    creation events can also recover consumers.
 
 Unresolved but recoverable dev calls are left in place with watch dependencies.
-Build mode fails so incomplete schemas are not shipped.
+Build mode fails so incomplete schemas are not shipped. Under `vite build --watch`
+a missing target file is not watched: creating it does not start a rebuild, but
+the next edit of the consumer does.
 
 ## One Engine
 
@@ -134,10 +136,10 @@ Schema output contains no resolver state, dependencies, or debug data.
 
 ## Public API Boundary
 
-The `@synthfall/oxc-ts-docgen` root exports user APIs and the `DocgenProject`
+The `@synthfall/typescript-docgen` root exports user APIs and the `DocgenProject`
 adapter facade. Resolver, cache, and semantic primitives remain
 source-internal implementation details. Do not reintroduce hidden
-`@synthfall/oxc-ts-docgen/internal` subpaths.
+`@synthfall/typescript-docgen/internal` subpaths.
 
 The Vite transform must stay syntax-only. It must not query TypeScript semantic
 types directly; semantic work belongs behind core `DocgenProject` and resolver
@@ -194,10 +196,10 @@ on Node 22.13 for both Vite 7 and 8. The release job builds on Node 22.18.
 Package commands:
 
 ```bash
-pnpm --filter @synthfall/oxc-ts-docgen run build
-pnpm --filter @synthfall/oxc-ts-docgen run typecheck
-pnpm --filter @synthfall/oxc-ts-docgen-vite run build
-pnpm --filter @synthfall/oxc-ts-docgen-vite run typecheck
+pnpm --filter @synthfall/typescript-docgen run build
+pnpm --filter @synthfall/typescript-docgen run typecheck
+pnpm --filter @synthfall/typescript-docgen-vite run build
+pnpm --filter @synthfall/typescript-docgen-vite run typecheck
 pnpm --filter playground run dev
 ```
 

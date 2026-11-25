@@ -33,6 +33,7 @@ import {
 import {
   buildSemanticProperty,
   getSemanticPropertyCandidates,
+  getSemanticPropertyName,
   shouldKeepSemanticProperty,
 } from "./semantic-property-builder";
 import {
@@ -63,7 +64,7 @@ type SemanticEntryRequest = {
   sourceText?: string;
 };
 
-type SemanticEntryResult = { entry: DocEntry | undefined; diagnostics: ResolverDiagnostic[] };
+type SemanticEntryResult = { entry: DocEntry; diagnostics: ResolverDiagnostic[] };
 
 type SemanticTarget = {
   symbol: TypeScript.Symbol;
@@ -144,9 +145,6 @@ export const buildSemanticDocSchema = (request: SemanticEntryRequest): SemanticS
     target.symbol.declarations ?? [],
   );
   const primary = buildTargetEntry({ root, config, typeName, links });
-  if (!primary.entry) {
-    return { ...emptySchemaResult(), files: [...files] };
-  }
 
   // TypeScript recovers from syntax errors, so a type reached through a broken file is reported.
   const diagnostics = [
@@ -189,10 +187,8 @@ export const buildSemanticDocSchema = (request: SemanticEntryRequest): SemanticS
         reference.filePath,
       );
       diagnostics.push(...built.diagnostics, ...(syntaxError ? [syntaxError] : []));
-      if (built.entry) {
-        related.push(built.entry);
-        queue.push(built.entry);
-      }
+      related.push(built.entry);
+      queue.push(built.entry);
     }
   }
   return {
@@ -448,7 +444,7 @@ const buildEntryProperties = (
       )
       .map((candidate) => {
         if (candidate.declarations.some(isOwn)) {
-          ownNames.add(candidate.symbol.getName());
+          ownNames.add(getSemanticPropertyName(ts, candidate.symbol));
         }
         return buildSemanticProperty({ context, candidate });
       });
@@ -782,16 +778,8 @@ const normalizeMergedUnionDocType = (type: DocType, optional: boolean): DocType 
         (member.name === "never" || (optional && member.name === "undefined"))
       ),
   );
-  const withoutNarrowing = kept.filter((member) => !isNarrowingUtilityReference(member));
-  const members = uniqueDocTypesBy(
-    withoutNarrowing.length > 0 ? withoutNarrowing : kept,
-    structuralDocTypeFingerprint,
-  );
+  const members = uniqueDocTypesBy(kept, structuralDocTypeFingerprint);
   return unionOrFallback(flattenUnion(createUnionDocType(members)), type);
-};
-
-const isNarrowingUtilityReference = (type: DocType): boolean => {
-  return type.kind === "reference" && (type.name === "Extract" || type.name === "Exclude");
 };
 
 const structuralDocTypeFingerprint = (type: DocType): string => {

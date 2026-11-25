@@ -767,7 +767,7 @@ describe("heritage", () => {
 const comparableEntry = (entry: DocEntry): unknown => {
   return JSON.parse(
     JSON.stringify(entry, (key, value: unknown) => {
-      return key === "source" || key === "target" || key === "circular" ? undefined : value;
+      return key === "source" || key === "target" ? undefined : value;
     }),
   );
 };

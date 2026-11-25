@@ -1,7 +1,7 @@
-import type { DocgenConfig } from "@synthfall/oxc-ts-docgen";
+import type { DocgenConfig } from "@synthfall/typescript-docgen";
 import type { EnvironmentModuleNode, Plugin, ViteDevServer } from "vite";
 
-import { formatDocgenDiagnostic, resolveConfig } from "@synthfall/oxc-ts-docgen";
+import { formatDocgenDiagnostic, resolveConfig } from "@synthfall/typescript-docgen";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, resolve as resolvePath } from "node:path";
 
@@ -73,7 +73,7 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
     return ids;
   };
   return {
-    name: "oxc-ts-docgen",
+    name: "typescript-docgen",
     enforce: "pre",
     configResolved(resolved) {
       rootDir = resolved.root;
@@ -96,7 +96,7 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
       const activeRegistry = getRegistry();
       if (request.configHash !== activeRegistry.getConfigHash()) {
         throw new Error(
-          `@synthfall/oxc-ts-docgen-vite virtual schema module config hash ${request.configHash} does not match active config ${activeRegistry.getConfigHash()}.`,
+          `@synthfall/typescript-docgen-vite virtual schema module config hash ${request.configHash} does not match active config ${activeRegistry.getConfigHash()}.`,
         );
       }
       // A virtual module consumes its type. An id whose getDocs call was removed stays registered
@@ -109,7 +109,7 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
       const schema = activeRegistry.getSchema(request.typeName, request.sourceFile);
       if (!schema) {
         throw new Error(
-          `@synthfall/oxc-ts-docgen-vite could not load virtual schema module for ${request.typeName} from ${request.sourceFile}.`,
+          `@synthfall/typescript-docgen-vite could not load virtual schema module for ${request.typeName} from ${request.sourceFile}.`,
         );
       }
       return `export default ${createInlineSchemaReplacement(schema)};`;
@@ -122,7 +122,11 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
         lastHotUpdate = undefined;
         registry = createRegistry(options, rootDir, cacheDir);
       }
-      const diagnostics = registry.getDiagnostics().map(formatDocgenDiagnostic);
+      // Only the project setup applies to every build; a schema's own diagnostics come with it.
+      const diagnostics = registry
+        .getDiagnostics()
+        .filter((diagnostic) => diagnostic.code.startsWith("tsconfig-"))
+        .map(formatDocgenDiagnostic);
       if (diagnostics.length === 0) {
         return;
       }
@@ -232,7 +236,7 @@ const getTransformKind = (id: string): "module" | "vue" | undefined => {
 };
 
 const formatMessages = (title: string, messages: string[]): string =>
-  [`@synthfall/oxc-ts-docgen-vite ${title}`, ...messages.map((message) => `- ${message}`)].join(
+  [`@synthfall/typescript-docgen-vite ${title}`, ...messages.map((message) => `- ${message}`)].join(
     "\n",
   );
 

@@ -1,8 +1,8 @@
-# @synthfall/oxc-ts-docgen
+# @synthfall/typescript-docgen
 
-Core package for `oxc-ts-docgen`. It provides the structured doc schema,
+Core package for `typescript-docgen`. It provides the structured doc schema,
 programmatic generation APIs, the `getDocs()` runtime stub used by bundler
-adapters, and the `oxc-ts-docgen` CLI.
+adapters, and the `typescript-docgen` CLI.
 
 Use this package directly when you want to generate documentation metadata from
 Node.js, build a custom adapter, or import `getDocs()` in Vite application
@@ -11,23 +11,23 @@ source.
 ## Install
 
 ```bash
-pnpm add @synthfall/oxc-ts-docgen
+pnpm add @synthfall/typescript-docgen
 ```
 
 For Vite projects, install this package directly alongside the Vite adapter:
 
 ```bash
-pnpm add -D @synthfall/oxc-ts-docgen @synthfall/oxc-ts-docgen-vite
+pnpm add -D @synthfall/typescript-docgen @synthfall/typescript-docgen-vite
 ```
 
-`@synthfall/oxc-ts-docgen-vite` depends on this package internally, but strict
-package managers still require `@synthfall/oxc-ts-docgen` to be a direct
+`@synthfall/typescript-docgen-vite` depends on this package internally, but strict
+package managers still require `@synthfall/typescript-docgen` to be a direct
 dependency when your source imports `getDocs()`.
 
 ## Programmatic API
 
 ```typescript
-import { generateDocs } from "@synthfall/oxc-ts-docgen";
+import { generateDocs } from "@synthfall/typescript-docgen";
 
 const schema = generateDocs({
   filePath: "src/Button.ts",
@@ -63,7 +63,7 @@ Default-only declarations are available through `default`, but not through a nam
 Application code imports `getDocs()` from this package:
 
 ```typescript
-import { getDocs } from "@synthfall/oxc-ts-docgen";
+import { getDocs } from "@synthfall/typescript-docgen";
 
 import type { ButtonProps } from "./Button";
 
@@ -71,14 +71,14 @@ const docs = getDocs<ButtonProps>();
 ```
 
 `getDocs()` is intentionally a compile-time API. It must be transformed by
-`@synthfall/oxc-ts-docgen-vite`; calling it at runtime throws an error that points
+`@synthfall/typescript-docgen-vite`; calling it at runtime throws an error that points
 to the missing Vite configuration.
 
 ## CLI
 
 ```bash
-npx oxc-ts-docgen src/Button.ts ButtonProps
-npx oxc-ts-docgen src/Button.ts ButtonProps --config docgen.config.json
+npx typescript-docgen src/Button.ts ButtonProps
+npx typescript-docgen src/Button.ts ButtonProps --config docgen.config.json
 ```
 
 The CLI prints `DocSchema` JSON and supports serializable config options such as
@@ -86,7 +86,7 @@ The CLI prints `DocSchema` JSON and supports serializable config options such as
 `tsconfig`.
 
 Options may appear before or after the two positional arguments and accept
-either `--name value` or `--name=value`. Run `oxc-ts-docgen --help` for the full
+either `--name value` or `--name=value`. Run `typescript-docgen --help` for the full
 list. Unknown options, missing values, and invalid `--max-depth` or
 `--external-types` values fail with `[invalid-arguments]`; unreadable or invalid
 config files fail with `[invalid-configuration]`. Both exit with code 1; unresolved

@@ -209,7 +209,7 @@ importers:
 
   packages/vite-plugin:
     dependencies:
-      '@synthfall/oxc-ts-docgen':
+      '@synthfall/typescript-docgen':
         specifier: workspace:*
         version: link:../docgen
       '@vue/compiler-sfc':
@@ -234,10 +234,10 @@ importers:
 
   playground:
     dependencies:
-      '@synthfall/oxc-ts-docgen':
+      '@synthfall/typescript-docgen':
         specifier: workspace:*
         version: link:../packages/docgen
-      '@synthfall/oxc-ts-docgen-vite':
+      '@synthfall/typescript-docgen-vite':
         specifier: workspace:*
         version: link:../packages/vite-plugin
       react:

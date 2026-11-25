@@ -17,7 +17,7 @@ function App() {
   return (
     <div className={styles.shell}>
       <header className={styles.header}>
-        <h1 className={styles.title}>oxc-ts-docgen playground</h1>
+        <h1 className={styles.title}>typescript-docgen playground</h1>
       </header>
 
       <main className={styles.layout}>

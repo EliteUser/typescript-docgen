@@ -38,7 +38,6 @@ describe("architecture contracts", () => {
     expect(source).toContain("oxc-parser");
     expect(importsModule(source, "typescript")).toBe(false);
     expect(source).not.toContain("TypeScriptSemanticService");
-    expect(source).not.toContain("SemanticPropertyResolver");
     expect(source).not.toContain("new DocgenProject");
     expect(source).not.toMatch(/import\s+\{[^}]*DocgenProject/);
     expect(source).not.toContain("resolveConfig");

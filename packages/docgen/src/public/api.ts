@@ -46,7 +46,7 @@ export type GetDocs = {
 
 export const getDocs: GetDocs = () => {
   throw new Error(
-    "getDocs() must be compiled away by @synthfall/oxc-ts-docgen-vite. " +
+    "getDocs() must be compiled away by @synthfall/typescript-docgen-vite. " +
       "Ensure the plugin is configured in your vite.config.ts.",
   );
 };

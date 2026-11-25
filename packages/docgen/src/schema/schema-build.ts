@@ -3,11 +3,11 @@ import type { TypeResolver } from "../resolver/resolver";
 import type { ResolverDiagnostic } from "../utils/diagnostics";
 import type { DocSchema } from "./doc-schema";
 
-import { buildSemanticDocSchema } from "../semantic/semantic-property-resolver";
+import { buildSemanticDocSchema } from "../semantic/semantic-doc-schema";
 import { dedupeDiagnostics } from "../utils/diagnostics";
 import { normalizePath } from "../utils/path-utils";
 
-export type DocSchemaBuildResult = {
+type DocSchemaBuildResult = {
   /**
    * Generated documentation schema.
    */

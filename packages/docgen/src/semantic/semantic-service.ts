@@ -31,7 +31,7 @@ type SemanticProjectSelection = {
 /**
  * Parsed tsconfig files and the selection each file got, valid until the configuration changes.
  */
-export type SemanticProjectCache = {
+type SemanticProjectCache = {
   projects: Map<string, ProjectConfig>;
   selections: Map<string, SemanticProjectSelection>;
 };
@@ -42,7 +42,13 @@ type ScriptContent = {
    */
   readFailure?: ResolverDiagnostic;
 };
-type ScriptState = ScriptContent & { version: number };
+type ScriptState = ScriptContent & {
+  version: number;
+  /**
+   * The program asked for the file. A file known only from a file event is outside it.
+   */
+  inProgram: boolean;
+};
 export const createSemanticProjectCache = (): SemanticProjectCache => ({
   projects: new Map(),
   selections: new Map(),
@@ -177,7 +183,7 @@ export class TypeScriptSemanticService {
   ensureFile(filePath: string): ResolverDiagnostic | undefined {
     const normalized = normalizePath(resolve(filePath));
     const script = this.scripts.get(normalized) ?? { version: 0, ...readScript(normalized) };
-    this.scripts.set(normalized, script);
+    this.scripts.set(normalized, { ...script, inProgram: true });
     if (script.snapshot) {
       this.rootFiles.add(normalized);
     }
@@ -190,6 +196,7 @@ export class TypeScriptSemanticService {
     this.scripts.set(normalized, {
       version: (previous?.version ?? 0) + 1,
       snapshot: this.ts.ScriptSnapshot.fromString(source),
+      inProgram: true,
     });
   }
   /**
@@ -210,10 +217,14 @@ export class TypeScriptSemanticService {
       this.filesChanged = true;
       this.updateRootFile(normalized, snapshot !== undefined);
     }
-    this.scripts.set(normalized, { version: (previous?.version ?? 0) + 1, ...content });
+    this.scripts.set(normalized, {
+      version: (previous?.version ?? 0) + 1,
+      ...content,
+      inProgram: previous?.inProgram ?? false,
+    });
     return (
       isScript &&
-      (previous !== undefined || this.rootFiles.has(normalized)) &&
+      (previous?.inProgram || this.rootFiles.has(normalized)) &&
       [previous?.snapshot, snapshot].some(
         (state) =>
           state &&
@@ -363,13 +374,14 @@ export class TypeScriptSemanticService {
     const normalized = normalizePath(resolve(fileName));
     const existing = this.scripts.get(normalized);
     if (existing) {
+      existing.inProgram = true;
       return existing;
     }
     const content = readScript(normalized);
     if (!content.snapshot) {
       return undefined;
     }
-    const script = { version: 0, ...content };
+    const script = { version: 0, ...content, inProgram: true };
     this.scripts.set(normalized, script);
     return script;
   }

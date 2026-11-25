@@ -18,7 +18,7 @@ type CliIO = {
 };
 
 const USAGE = `
-Usage: oxc-ts-docgen <file> <typeName> [options]
+Usage: typescript-docgen <file> <typeName> [options]
 
 Arguments:
   file         Path to the TypeScript file
@@ -37,11 +37,11 @@ Options:
   --help, -h                   Show this help message
 
 Examples:
-  oxc-ts-docgen src/Button.ts ButtonProps
-  oxc-ts-docgen src/Button.ts ButtonProps --config docgen.config.json
-  oxc-ts-docgen src/Button.ts ButtonProps --ignore HTMLAttributes,CSSProperties
-  oxc-ts-docgen src/Button.ts ButtonProps --external-types resolve
-  oxc-ts-docgen src/Button.ts ButtonProps --compact
+  typescript-docgen src/Button.ts ButtonProps
+  typescript-docgen src/Button.ts ButtonProps --config docgen.config.json
+  typescript-docgen src/Button.ts ButtonProps --ignore HTMLAttributes,CSSProperties
+  typescript-docgen src/Button.ts ButtonProps --external-types resolve
+  typescript-docgen src/Button.ts ButtonProps --compact
 `;
 
 const OPTIONS = {

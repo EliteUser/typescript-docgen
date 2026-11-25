@@ -1,4 +1,4 @@
-import { resolveConfig } from "@synthfall/oxc-ts-docgen";
+import { resolveConfig } from "@synthfall/typescript-docgen";
 import { rmSync } from "node:fs";
 import { afterAll, describe, test } from "vitest";
 

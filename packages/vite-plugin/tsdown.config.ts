@@ -11,7 +11,7 @@ export default defineConfig({
   },
   clean: true,
   deps: {
-    neverBundle: ["vite", "@synthfall/oxc-ts-docgen"],
+    neverBundle: ["vite", "@synthfall/typescript-docgen"],
     alwaysBundle: ["oxc-walker"],
     onlyBundle: ["oxc-walker"],
   },

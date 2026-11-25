@@ -63,11 +63,7 @@ export type DocEntry = {
   heritage?: DocHeritageReference[];
 };
 
-export type DocHeritageReferenceReason =
-  | "externalReference"
-  | "ignored"
-  | "unresolved"
-  | "unsupported";
+export type DocHeritageReferenceReason = "externalReference" | "ignored" | "unresolved";
 
 export type DocHeritageReference = {
   /**
@@ -249,11 +245,6 @@ export type DocType =
        * Generic type arguments applied to the reference.
        */
       typeArguments?: DocType[];
-
-      /**
-       * Whether the reference points back to a currently resolving type.
-       */
-      circular?: boolean;
 
       /**
        * Project-local declaration target when it can be resolved.
@@ -472,7 +463,7 @@ export type DocType =
       text: string;
     };
 
-export type TemplateLiteralSpan =
+type TemplateLiteralSpan =
   | {
       /**
        * Type interpolation span.

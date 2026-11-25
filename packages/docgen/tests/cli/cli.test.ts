@@ -36,7 +36,7 @@ const writeCliProject = () =>
 const propertyNames = (output: string): string[] =>
   JSON.parse(output).entries[0].properties.map((prop: { name: string }) => prop.name);
 
-describe("oxc-ts-docgen CLI", () => {
+describe("typescript-docgen CLI", () => {
   it("can be imported by a stdin entry without treating '-' as a file", async () => {
     const argv = process.argv;
     try {

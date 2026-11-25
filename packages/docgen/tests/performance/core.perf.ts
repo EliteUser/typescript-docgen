@@ -8,11 +8,11 @@ import { resolveConfig } from "../../src/public/config";
 import { assertMedianUnder, writeScaledProject } from "../support/perf";
 import { writeFiles } from "../support/project";
 
-// Stage 0 scenarios (docs/simplification-plan.md): one-off generation, the first schema of a large
-// project, an edit to it, and a configuration change. Stage 2 adds a start from the disk cache.
+// One-off generation, the first schema of a large project, an edit to it, a configuration change,
+// and a start from the disk cache.
 const large = writeScaledProject(1_000);
 const largeTarget = { sourceFile: large.targetFile, typeName: "TargetProps" };
-const crossFileRoot = mkdtempSync(join(tmpdir(), "oxc-docgen-perf-cross-file-"));
+const crossFileRoot = mkdtempSync(join(tmpdir(), "typescript-docgen-perf-cross-file-"));
 writeFiles(crossFileRoot, {
   "tsconfig.json": "{}",
   "types.ts": [

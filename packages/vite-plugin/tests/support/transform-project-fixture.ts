@@ -34,7 +34,7 @@ export const parseInlineSchema = (code: string) => {
   return JSON.parse(JSON.parse(match[1]));
 };
 
-export const GET_DOCS_IMPORT = "import { getDocs } from '@synthfall/oxc-ts-docgen'";
+export const GET_DOCS_IMPORT = "import { getDocs } from '@synthfall/typescript-docgen'";
 
 /**
  * Builds consumer module source that imports `getDocs` before the given lines.

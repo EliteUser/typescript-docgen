@@ -1,4 +1,4 @@
-import { docgenPlugin } from "@synthfall/oxc-ts-docgen-vite";
+import { docgenPlugin } from "@synthfall/typescript-docgen-vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 

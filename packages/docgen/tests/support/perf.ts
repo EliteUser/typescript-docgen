@@ -18,7 +18,7 @@ export type ScaledProject = {
  * first model. Shared by performance budgets and benchmarks; the caller removes `root`.
  */
 export const writeScaledProject = (modelCount: number): ScaledProject => {
-  const root = mkdtempSync(join(tmpdir(), "oxc-docgen-scaled-"));
+  const root = mkdtempSync(join(tmpdir(), "typescript-docgen-scaled-"));
   const files: Record<string, string> = {
     "pnpm-lock.yaml": "lockfileVersion: '9.0'",
     "tsconfig.json": JSON.stringify({

@@ -1,6 +1,6 @@
-import type { DocgenConfig, DocSchema } from "@synthfall/oxc-ts-docgen";
+import type { DocgenConfig, DocSchema } from "@synthfall/typescript-docgen";
 
-import { resolveConfig } from "@synthfall/oxc-ts-docgen";
+import { resolveConfig } from "@synthfall/typescript-docgen";
 import { SourceMap } from "node:module";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -33,7 +33,7 @@ const representativeDir = resolve(
 );
 const virtualImport = (binding: number, typeName: string): RegExp =>
   new RegExp(
-    `import __oxcTsDocgenSchema${binding} from "virtual:oxc-ts-docgen/schema\\?config=\\w+&source=[^"]+&type=${typeName}";`,
+    `import __typescriptDocgenSchema${binding} from "virtual:typescript-docgen/schema\\?config=\\w+&source=[^"]+&type=${typeName}";`,
   );
 
 const registries: TypeRegistry[] = [];
@@ -166,7 +166,7 @@ describe("transformGetDocs", () => {
       {
         name: "an aliased getDocs import",
         lines: [
-          "import { getDocs as docs } from '@synthfall/oxc-ts-docgen'",
+          "import { getDocs as docs } from '@synthfall/typescript-docgen'",
           "import type { ButtonProps } from './components/button'",
           "docs<ButtonProps>()",
         ],
@@ -433,10 +433,10 @@ describe("transformGetDocs", () => {
     const result = transform(code, consumerFile, { outputMode: "virtual" });
 
     expect(result!.code).toMatch(
-      /^\/\/ leading comment\n"use client";\nimport __oxcTsDocgenSchema0/,
+      /^\/\/ leading comment\n"use client";\nimport __typescriptDocgenSchema0/,
     );
     expect(result!.code).toMatch(virtualImport(0, "ButtonProps"));
-    expect(result!.code).toContain("const docs = __oxcTsDocgenSchema0");
+    expect(result!.code).toContain("const docs = __typescriptDocgenSchema0");
     expect(result!.code).not.toContain("JSON.parse(");
     expect(result!.map.mappings).not.toBe("");
     expect(result!.map.sources).toEqual([normalize(consumerFile)]);
@@ -457,12 +457,12 @@ describe("transformGetDocs", () => {
 
     expect(result!.code).toMatch(virtualImport(0, "ButtonProps"));
     expect(result!.code).toMatch(virtualImport(1, "LinkProps"));
-    const script = result!.code.replace(/import __oxcTsDocgenSchema\d+ from [^;]+;/g, "");
+    const script = result!.code.replace(/import __typescriptDocgenSchema\d+ from [^;]+;/g, "");
     const buttonSchema: DocSchema = { version: 1, entries: [] };
     const linkSchema: DocSchema = { version: 1, entries: [] };
     const examples = Function(
-      "__oxcTsDocgenSchema0",
-      "__oxcTsDocgenSchema1",
+      "__typescriptDocgenSchema0",
+      "__typescriptDocgenSchema1",
       `${script}\nreturn examples;`,
     )(buttonSchema, linkSchema);
     expect(examples).toEqual([
@@ -504,13 +504,13 @@ describe("transformGetDocs", () => {
     {
       name: "keeps side-effect and mixed docgen imports",
       lines: [
-        "import '@synthfall/oxc-ts-docgen'",
-        "import { generateDocs } from '@synthfall/oxc-ts-docgen'",
+        "import '@synthfall/typescript-docgen'",
+        "import { generateDocs } from '@synthfall/typescript-docgen'",
         "import type { ButtonProps } from './button'",
         "export const docs = getDocs<ButtonProps>()",
         "void generateDocs",
       ],
-      kept: ["import '@synthfall/oxc-ts-docgen'", "import { generateDocs }"],
+      kept: ["import '@synthfall/typescript-docgen'", "import { generateDocs }"],
     },
   ])("$name", ({ lines, kept }) => {
     const { consumerFile } = writeConsumerProject({ "button.ts": BUTTON });
@@ -524,13 +524,13 @@ describe("transformGetDocs", () => {
     const { consumerFile } = writeConsumerProject({ "button.ts": BUTTON });
     const code = consumer(
       "import type { ButtonProps } from './button'",
-      "const __oxcTsDocgenSchema0 = 'occupied'",
+      "const __typescriptDocgenSchema0 = 'occupied'",
       "const docs = getDocs<ButtonProps>()",
     );
     const result = transform(code, consumerFile, { outputMode: "virtual" });
 
-    expect(result!.code).toContain("import __oxcTsDocgenSchema1 from");
-    expect(result!.code).toContain("const docs = __oxcTsDocgenSchema1");
+    expect(result!.code).toContain("import __typescriptDocgenSchema1 from");
+    expect(result!.code).toContain("const docs = __typescriptDocgenSchema1");
   });
 
   it("rejects generic targets shadowed by nested type declarations", () => {
@@ -694,15 +694,15 @@ export const buttonDocs = getDocs<ButtonProps>()
 <script setup lang="ts">
 ${IMPORT}
 import type { LinkProps } from './types'
-const __oxcTsDocgenSchema0 = 'occupied'
+const __typescriptDocgenSchema0 = 'occupied'
 const linkDocs = getDocs<LinkProps>()
 </script>
 <template><div /></template>
 `;
     const result = transformVue(code, consumerFile, { outputMode: "virtual" });
 
-    expect(result!.code).toContain("buttonDocs = __oxcTsDocgenSchema1");
-    expect(result!.code).toContain("linkDocs = __oxcTsDocgenSchema2");
+    expect(result!.code).toContain("buttonDocs = __typescriptDocgenSchema1");
+    expect(result!.code).toContain("linkDocs = __typescriptDocgenSchema2");
     expect(result!.code).toMatch(virtualImport(1, "ButtonProps"));
     expect(result!.code).toMatch(virtualImport(2, "LinkProps"));
     expect(result!.code).toContain("<template><div /></template>");
@@ -718,8 +718,8 @@ const linkDocs = getDocs<LinkProps>()
 
     expect(result?.code).toMatch(virtualImport(0, "ButtonProps"));
     expect(result?.code).toMatch(virtualImport(1, "LinkProps"));
-    expect(result?.code).toContain("const button = __oxcTsDocgenSchema0");
-    expect(result?.code).toContain("export const link = __oxcTsDocgenSchema1");
+    expect(result?.code).toContain("const button = __typescriptDocgenSchema0");
+    expect(result?.code).toContain("export const link = __typescriptDocgenSchema1");
   });
 
   it.each([
@@ -836,11 +836,11 @@ const linkDocs = getDocs<LinkProps>()
     const parsed = parseVueSfc(result!.code);
     expect(parsed.errors).toEqual([]);
     const script = parsed.descriptor.script!.content.replace(
-      /import __oxcTsDocgenSchema0 from [^;]+;/,
+      /import __typescriptDocgenSchema0 from [^;]+;/,
       "",
     );
     const schema = compiler.getSchema("ButtonProps", join(root, "types.ts"));
-    const examples = Function("__oxcTsDocgenSchema0", `${script}\nreturn examples;`)(schema);
+    const examples = Function("__typescriptDocgenSchema0", `${script}\nreturn examples;`)(schema);
     expect(examples).toEqual([{ ...metadata, docs: schema }]);
     expect(Object.getPrototypeOf(examples[0])).toBe(Object.prototype);
   });

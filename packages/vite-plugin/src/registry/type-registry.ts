@@ -5,9 +5,9 @@ import type {
   DocgenProjectDiagnostic,
   DocgenProjectImportedType,
   DocgenProjectResolveImportedTypeOptions,
-} from "@synthfall/oxc-ts-docgen";
+} from "@synthfall/typescript-docgen";
 
-import { DocgenProject } from "@synthfall/oxc-ts-docgen";
+import { DocgenProject } from "@synthfall/typescript-docgen";
 
 import { ConsumerGraph } from "../graph/consumer-graph";
 import { normalizePath } from "../utils/path-utils";

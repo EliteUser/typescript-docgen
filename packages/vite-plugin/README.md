@@ -1,6 +1,6 @@
-# @synthfall/oxc-ts-docgen-vite
+# @synthfall/typescript-docgen-vite
 
-Vite adapter for `oxc-ts-docgen`. It finds supported `getDocs()` calls in Vite
+Vite adapter for `typescript-docgen`. It finds supported `getDocs()` calls in Vite
 modules and replaces them with structured `DocSchema` JSON for the requested
 TypeScript type.
 
@@ -10,18 +10,18 @@ compile-time type metadata with dev-server invalidation.
 ## Install
 
 ```bash
-pnpm add -D @synthfall/oxc-ts-docgen @synthfall/oxc-ts-docgen-vite
+pnpm add -D @synthfall/typescript-docgen @synthfall/typescript-docgen-vite
 ```
 
 Install both packages directly. Your application source imports `getDocs()` from
-`@synthfall/oxc-ts-docgen`, while this package provides the Vite transform.
+`@synthfall/typescript-docgen`, while this package provides the Vite transform.
 
 ## Configure Vite
 
 ```typescript
 // vite.config.ts
 
-import { docgenPlugin } from "@synthfall/oxc-ts-docgen-vite";
+import { docgenPlugin } from "@synthfall/typescript-docgen-vite";
 import { defineConfig } from "vite";
 
 export default defineConfig({
@@ -37,7 +37,7 @@ export default defineConfig({
 Then call `getDocs()` in application code:
 
 ```typescript
-import { getDocs } from "@synthfall/oxc-ts-docgen";
+import { getDocs } from "@synthfall/typescript-docgen";
 
 import type { ButtonProps } from "./Button";
 
@@ -49,7 +49,7 @@ Vue SFC consumers are supported in inline `<script>` and
 
 ```vue
 <script setup lang="ts">
-import { getDocs } from "@synthfall/oxc-ts-docgen";
+import { getDocs } from "@synthfall/typescript-docgen";
 
 import type { ButtonProps } from "./button";
 

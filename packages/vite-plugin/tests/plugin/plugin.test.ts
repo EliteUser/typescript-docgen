@@ -104,7 +104,7 @@ const startDevServer = async (root: string, plugin = docgenPlugin()): Promise<Vi
     resolve: {
       alias: [
         {
-          find: "@synthfall/oxc-ts-docgen",
+          find: "@synthfall/typescript-docgen",
           replacement: join(__dirname, "..", "..", "..", "docgen", "src", "index.ts"),
         },
       ],
@@ -145,7 +145,7 @@ const waitForDevModule = async (
 /**
  * Where the plugin keeps schemas under Vite's default `cacheDir` of a root without `package.json`.
  */
-const CACHE_DIR = ".vite/oxc-ts-docgen";
+const CACHE_DIR = ".vite/typescript-docgen";
 
 const BUTTON_CONSUMER = consumerCode(
   "import type { ButtonProps } from './button'",
@@ -388,6 +388,30 @@ ${consumerCode("import type { LinkProps } from './types'", "const linkDocs = get
       const { plugin } = setupPlugin(root, options, "build");
       getHook(plugin, "buildEnd").call(BUILD_CONTEXT as never);
     }
+  });
+
+  it("starts a vite build --watch rebuild after the call using a malformed file is removed", () => {
+    const root = writeProject({ "types.ts": "export interface BrokenProps { label: string\n" });
+    const plugin = docgenPlugin();
+    const context = { meta: { watchMode: true } };
+    const consumer = join(root, "main.ts");
+    const buildStart = () => getHook(plugin, "buildStart").call(context as never, {} as never);
+    getHook(plugin, "configResolved")({ root, command: "build" } as never);
+    buildStart();
+    expect(() =>
+      getHook(plugin, "transform").call(
+        context as never,
+        consumerCode(
+          "import type { BrokenProps } from './types'",
+          "export const docs = getDocs<BrokenProps>()",
+        ),
+        consumer,
+      ),
+    ).toThrow(/source-parse-failed/);
+
+    getHook(plugin, "watchChange").call(context as never, consumer, { event: "update" });
+    expect(buildStart).not.toThrow();
+    expect(getHook(plugin, "transform").call(context as never, "export {}", consumer)).toBeNull();
   });
 
   it("fails a production transform for semantic tsconfig diagnostics", () => {

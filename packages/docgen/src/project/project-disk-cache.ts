@@ -78,7 +78,7 @@ export class ProjectDiskCache {
     this.resolver = resolver;
     this.file = join(
       cacheDir,
-      "oxc-ts-docgen",
+      "typescript-docgen",
       `${sha256(`${process.cwd()}\0${serializedConfig}`)}.json`,
     );
     this.identity = sha256(

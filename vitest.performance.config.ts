@@ -5,7 +5,7 @@ export default defineConfig({
   resolve: {
     alias: [
       {
-        find: "@synthfall/oxc-ts-docgen",
+        find: "@synthfall/typescript-docgen",
         replacement: fileURLToPath(new URL("./packages/docgen/src/index.ts", import.meta.url)),
       },
     ],

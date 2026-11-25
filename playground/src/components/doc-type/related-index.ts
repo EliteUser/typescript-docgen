@@ -1,4 +1,4 @@
-import type { DocEntry, DocType } from "@synthfall/oxc-ts-docgen";
+import type { DocEntry, DocType } from "@synthfall/typescript-docgen";
 
 export type RelatedIndex = {
   byTarget: Map<string, DocEntry>;

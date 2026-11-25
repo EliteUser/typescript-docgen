@@ -1,4 +1,4 @@
-import type { DocProperty, DocTagValue } from "@synthfall/oxc-ts-docgen";
+import type { DocProperty, DocTagValue } from "@synthfall/typescript-docgen";
 
 import type { RelatedIndex } from "../doc-type/related-index";
 

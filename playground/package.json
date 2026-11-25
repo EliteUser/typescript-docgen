@@ -9,8 +9,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@synthfall/oxc-ts-docgen": "workspace:*",
-    "@synthfall/oxc-ts-docgen-vite": "workspace:*",
+    "@synthfall/typescript-docgen": "workspace:*",
+    "@synthfall/typescript-docgen-vite": "workspace:*",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

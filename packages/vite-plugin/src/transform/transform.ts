@@ -1,7 +1,7 @@
-import type { DocSchema, DocgenProjectDiagnostic } from "@synthfall/oxc-ts-docgen";
+import type { DocSchema, DocgenProjectDiagnostic } from "@synthfall/typescript-docgen";
 import type { SourceMap } from "magic-string";
 
-import { formatDocgenDiagnostic } from "@synthfall/oxc-ts-docgen";
+import { formatDocgenDiagnostic } from "@synthfall/typescript-docgen";
 import MagicString from "magic-string";
 import { parseSync } from "oxc-parser";
 
@@ -198,7 +198,7 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
     if (options.failOnUnresolved) {
       throw new Error(
         [
-          `@synthfall/oxc-ts-docgen-vite could not compile all getDocs() calls in ${id}.`,
+          `@synthfall/typescript-docgen-vite could not compile all getDocs() calls in ${id}.`,
           ...messages.map((message) => `- ${message}`),
         ].join("\n"),
       );

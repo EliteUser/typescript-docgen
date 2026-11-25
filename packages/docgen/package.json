@@ -1,12 +1,11 @@
 {
-  "name": "@synthfall/oxc-ts-docgen",
+  "name": "@synthfall/typescript-docgen",
   "version": "0.1.0",
   "description": "Core structured TypeScript metadata generator for custom docs UIs.",
   "keywords": [
     "docgen",
     "documentation",
     "metadata",
-    "oxc",
     "typescript"
   ],
   "homepage": "https://github.com/EliteUser/oxc-ts-docgen#readme",
@@ -20,7 +19,7 @@
     "directory": "packages/docgen"
   },
   "bin": {
-    "oxc-ts-docgen": "./dist/cli.mjs"
+    "typescript-docgen": "./dist/cli.mjs"
   },
   "files": [
     "dist"

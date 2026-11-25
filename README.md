@@ -1,16 +1,16 @@
-# oxc-ts-docgen
+# typescript-docgen
 
 Structured TypeScript metadata for custom docs UIs in Vite apps.
 
 ```ts
-import { getDocs } from "@synthfall/oxc-ts-docgen";
+import { getDocs } from "@synthfall/typescript-docgen";
 
 import type { ButtonProps } from "./button";
 
 const docs = getDocs<ButtonProps>();
 ```
 
-`oxc-ts-docgen` turns explicit TypeScript type requests into predictable JSON.
+`typescript-docgen` turns explicit TypeScript type requests into predictable JSON.
 You bring the UI: prop tables, token browsers, config editors, design-system
 docs, or any other screen that needs type metadata.
 
@@ -19,7 +19,7 @@ Extractor, Storybook, or React docgen.
 
 ## When To Use It
 
-Use `oxc-ts-docgen` when you want to:
+Use `typescript-docgen` when you want to:
 
 - document one chosen TypeScript type inside a Vite app;
 - render the result with your own UI components;
@@ -30,10 +30,10 @@ Use `oxc-ts-docgen` when you want to:
 ## Install
 
 ```bash
-pnpm add -D @synthfall/oxc-ts-docgen @synthfall/oxc-ts-docgen-vite
+pnpm add -D @synthfall/typescript-docgen @synthfall/typescript-docgen-vite
 ```
 
-Application code imports `getDocs()` from `@synthfall/oxc-ts-docgen`. The Vite
+Application code imports `getDocs()` from `@synthfall/typescript-docgen`. The Vite
 plugin replaces those calls at build time.
 
 Published packages support Node.js >=22.13.0.
@@ -43,7 +43,7 @@ Published packages support Node.js >=22.13.0.
 ```ts
 // vite.config.ts
 
-import { docgenPlugin } from "@synthfall/oxc-ts-docgen-vite";
+import { docgenPlugin } from "@synthfall/typescript-docgen-vite";
 import { defineConfig } from "vite";
 
 export default defineConfig({
@@ -83,7 +83,7 @@ Ask for metadata from app code:
 
 ```ts
 // docs.ts
-import { getDocs } from "@synthfall/oxc-ts-docgen";
+import { getDocs } from "@synthfall/typescript-docgen";
 
 import type { ButtonProps } from "./button";
 
@@ -98,7 +98,7 @@ During Vite transform, the call is replaced with JSON like this:
   entries: [
     {
       name: "ButtonProps",
-      kind: "type",
+      kind: "typeAlias",
       properties: [
         {
           name: "label",
@@ -169,7 +169,7 @@ The Vite plugin supports inline `<script>` and
 
 ```vue
 <script setup lang="ts">
-import { getDocs } from "@synthfall/oxc-ts-docgen";
+import { getDocs } from "@synthfall/typescript-docgen";
 
 import type { ButtonProps } from "./button";
 
@@ -185,7 +185,7 @@ Same-file `.vue` type declarations are not supported as source targets yet.
 Use the core package directly outside the Vite transform:
 
 ```ts
-import { generateDocs } from "@synthfall/oxc-ts-docgen";
+import { generateDocs } from "@synthfall/typescript-docgen";
 
 const schema = generateDocs({
   filePath: "src/button.ts",
@@ -207,14 +207,14 @@ project, or keeps them up to date, should use `DocgenProject`.
 ## CLI
 
 ```bash
-npx oxc-ts-docgen src/button.ts ButtonProps
-npx oxc-ts-docgen src/button.ts ButtonProps --config docgen.config.json
+npx typescript-docgen src/button.ts ButtonProps
+npx typescript-docgen src/button.ts ButtonProps --config docgen.config.json
 ```
 
 The CLI prints `DocSchema` JSON.
 
 Options may appear before or after the two positional arguments and accept
-either `--name value` or `--name=value`. Run `oxc-ts-docgen --help` for the full
+either `--name value` or `--name=value`. Run `typescript-docgen --help` for the full
 list. Unknown options, missing values, and invalid `--max-depth` or
 `--external-types` values fail with `[invalid-arguments]`; unreadable or invalid
 config files fail with `[invalid-configuration]`. Both exit with code 1; unresolved
@@ -262,8 +262,8 @@ Property filtering is recursive: the built-in `skipProps*` rules and `propFilter
 apply to every nested object property in arrays, tuples, functions, mappings,
 conditionals, references, and other schema containers. For nested callback calls,
 `ownerName` and `ownerKind` identify the top-level documented entry. A nested
-property reports `inherited: false` unless its declaration provenance establishes
-inheritance; `sourceFile` and `external` continue to describe the property itself.
+property always reports `inherited: false`; `sourceFile` and `external` continue
+to describe the property itself.
 
 A file is documented when a `getDocs()` call or a generation API asks for one of
 its types: nothing scans the project. JSDoc follows TypeScript, so a comment on
@@ -272,7 +272,7 @@ to `a`; put it on its own line.
 
 ## Dev Server Cache
 
-`vite serve` keeps the schemas it built in `node_modules/.vite/oxc-ts-docgen`
+`vite serve` keeps the schemas it built in `node_modules/.vite/typescript-docgen`
 (under Vite's `cacheDir`). The next dev server serves a schema whose files did
 not change without loading TypeScript, so its first page opens as fast as a page
 without `getDocs()`. The first edit that reaches a restored schema loads

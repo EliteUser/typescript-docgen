@@ -29,7 +29,7 @@ export const shouldKeepSemanticProperty = (
   config: Pick<DocgenConfig, "externalTypes">,
 ): boolean => config.externalTypes === "resolve" || !isExternalPath(prop.source.filePath);
 
-export type SemanticPropertyCandidate = {
+type SemanticPropertyCandidate = {
   /**
    * The merged property symbol the checker reports for the owning type.
    */
@@ -205,6 +205,25 @@ const findParentDefault = (
   return undefined;
 };
 
+/**
+ * A symbol key reads as authored (`[Symbol.iterator]`): the checker names it `__@iterator@7`, with
+ * an id that changes with the other declarations of the program.
+ */
+export const getSemanticPropertyName = (
+  ts: typeof TypeScript,
+  symbol: TypeScript.Symbol,
+): string => {
+  if (String(symbol.escapedName).startsWith("__@")) {
+    for (const declaration of symbol.declarations ?? []) {
+      const name = ts.getNameOfDeclaration(declaration);
+      if (name && ts.isComputedPropertyName(name)) {
+        return name.getText(declaration.getSourceFile());
+      }
+    }
+  }
+  return symbol.getName();
+};
+
 export const buildSemanticProperty = (options: {
   context: SemanticResolverContext;
   candidate: SemanticPropertyCandidate;
@@ -230,7 +249,7 @@ export const buildSemanticProperty = (options: {
     : { filePath: context.rootFile, line: 1, column: 0 };
 
   return {
-    name: symbol.getName(),
+    name: getSemanticPropertyName(context.ts, symbol),
     type: optional ? removeUndefinedFromDocType(docType) : docType,
     optional,
     readonly: declaration ? hasReadonlyModifier(context.ts, declaration) : false,

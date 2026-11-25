@@ -9,7 +9,7 @@ export type GetDocsStaticTarget = {
   symbol: string;
   metadata: Record<string, GetDocsJsonValue>;
 };
-export type GetDocsTypeImport = { importSource: string; importedName: string };
+type GetDocsTypeImport = { importSource: string; importedName: string };
 type GetDocsGenericCall = {
   kind: "generic";
   start: number;
@@ -51,7 +51,7 @@ type GetDocsScanResult = {
   getDocsImports: GetDocsImportUsage[];
 };
 
-const DOCGEN_IMPORT_SOURCE = "@synthfall/oxc-ts-docgen";
+const DOCGEN_IMPORT_SOURCE = "@synthfall/typescript-docgen";
 
 export const findGetDocsOnlyImportRanges = (
   scan: GetDocsScanResult,

@@ -69,7 +69,7 @@ const TARGETS = {
 type Target = keyof typeof TARGETS;
 
 const cacheDirOf = (root: string) => join(root, "node_modules", ".vite");
-const storeOf = (root: string) => join(cacheDirOf(root), "oxc-ts-docgen");
+const storeOf = (root: string) => join(cacheDirOf(root), "typescript-docgen");
 
 const build = (project: DocgenProject, root: string, target: Target) => {
   const { sourceFile, typeName } = TARGETS[target];

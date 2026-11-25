@@ -8,7 +8,7 @@ import { generateDocsFromSource } from "../../src/index";
 import { createProject, normalize, writeFiles, writeProject } from "../support/project";
 
 /*
- * What the checker engine keeps true (docs/simplification-plan.md, item 1.1).
+ * What the checker engine keeps true.
  */
 
 type Files = Record<string, string>;
@@ -88,6 +88,48 @@ describe("computed property types", () => {
   it.each(cases)("evaluates %s", (name, expected) => {
     const entry = entryOf({ "types.ts": source }, "types.ts", "Target");
     expect(propertyOf(entry, name)?.type).toMatchObject(expected);
+  });
+});
+
+describe("a property merged from union members", () => {
+  const union = (first: string, second: string, extra: string[] = []) =>
+    [
+      "type S = 'a' | 'b' | 'c'",
+      ...extra,
+      `type A = { v: ${first} }`,
+      `type B = { v: ${second} }`,
+      "export type T = A | B",
+    ].join("\n");
+  const cases = [
+    [
+      "Exclude",
+      union("Exclude<S, 'a'>", "'a'"),
+      [
+        { kind: "reference", name: "Exclude" },
+        { kind: "literal", value: "'a'" },
+      ],
+    ],
+    [
+      "a local Extract",
+      union("Extract<string>", "number", ["type Extract<V> = { wrapped: V }"]),
+      [
+        { kind: "reference", name: "Extract" },
+        { kind: "primitive", name: "number" },
+      ],
+    ],
+    [
+      "an alias of Exclude",
+      union("Rest", "'a'", ["type Rest = Exclude<S, 'a'>"]),
+      [
+        { kind: "reference", name: "Rest" },
+        { kind: "literal", value: "'a'" },
+      ],
+    ],
+  ] as const;
+
+  it.each(cases)("keeps %s among the members", (_name, source, members) => {
+    const entry = entryOf({ "types.ts": source }, "types.ts", "T");
+    expect(propertyOf(entry, "v")?.type).toMatchObject({ kind: "union", members });
   });
 });
 
@@ -393,7 +435,7 @@ describe("recovery", () => {
 });
 
 describe("syntax errors", () => {
-  // OXC accepts this one, so it reaches the checker path.
+  // TypeScript recovers from this one and still sees both members.
   const BROKEN = "export interface Broken { a: string b: number }\n";
 
   it("rejects the documented file with the same code", () => {
@@ -942,6 +984,34 @@ describe("property order and inherited in propFilter", () => {
       "Target",
     );
     expect(namesOf(entry)).toEqual(["a", "z", "m", "b", "own"]);
+  });
+});
+
+describe("symbol-keyed properties", () => {
+  const source = [
+    "declare const key: unique symbol",
+    "export interface Iface { [Symbol.iterator](): Iterator<string>; [key]: string; size: number }",
+    "export type Literal = { [Symbol.iterator](): Iterator<string>; [key]: string; size: number }",
+    "export interface Nested { value: { [key]: string } }",
+  ].join("\n");
+  // The checker lists late-bound members after the others, so the order is not asserted here.
+  const names = ["[Symbol.iterator]", "[key]", "size"];
+
+  it.each(["Iface", "Literal"])("are named as authored in %s and are not inherited", (typeName) => {
+    const seen: [string, boolean][] = [];
+    const entry = entryOf({ "types.ts": source }, "types.ts", typeName, {
+      propFilter: (prop, context) => {
+        seen.push([prop.name, context.inherited]);
+        return true;
+      },
+    });
+    expect(namesOf(entry)?.toSorted()).toEqual(names.toSorted());
+    expect(new Map(seen)).toEqual(new Map(names.map((name) => [name, false])));
+  });
+
+  it("are named as authored in a nested object", () => {
+    const type = propertyOf(entryOf({ "types.ts": source }, "types.ts", "Nested"), "value")?.type;
+    expect(type).toMatchObject({ kind: "object", properties: [{ name: "[key]" }] });
   });
 });
 

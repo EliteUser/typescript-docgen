@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const CORE = "@synthfall/oxc-ts-docgen";
-const VITE = "@synthfall/oxc-ts-docgen-vite";
+const CORE = "@synthfall/typescript-docgen";
+const VITE = "@synthfall/typescript-docgen-vite";
 const HOSTILE_DESCRIPTION =
   'quote " backtick ` interpolation ${value} </script> line separator end';
 
@@ -29,7 +29,7 @@ export const errorMessage = (error) => (error instanceof Error ? error.message :
  * CLI, declarations, ESM/CJS entries, and Vite builds.
  */
 export const checkPackedConsumer = ({ packageDirs, workspaceRoot, viteVersion }) => {
-  const consumerDir = mkdtempSync(join(tmpdir(), "oxc-ts-docgen-release-"));
+  const consumerDir = mkdtempSync(join(tmpdir(), "typescript-docgen-release-"));
   const packsDir = join(consumerDir, "packs");
 
   try {
@@ -83,7 +83,7 @@ const writeJson = (filePath, value) =>
 
 const writePackedConsumerFiles = ({ consumerDir, core, vite, viteVersion, rootManifest }) => {
   writeJson(join(consumerDir, "package.json"), {
-    name: "oxc-ts-docgen-release-consumer",
+    name: "typescript-docgen-release-consumer",
     private: true,
     type: "module",
     dependencies: {
@@ -183,9 +183,9 @@ const runPackedConsumerSmokeTests = (consumerDir) => {
     commandOptions(consumerDir),
   );
   runConsumerTool(consumerDir, join("typescript", "bin", "tsc"), ["--project", "tsconfig.json"]);
-  runPnpm(["exec", "oxc-ts-docgen", "--help"], consumerDir);
+  runPnpm(["exec", "typescript-docgen", "--help"], consumerDir);
   const cliOutput = runPnpm(
-    ["exec", "oxc-ts-docgen", "src/types.ts", "ButtonProps", "--compact"],
+    ["exec", "typescript-docgen", "src/types.ts", "ButtonProps", "--compact"],
     consumerDir,
   );
   if (!cliOutput.trim()) {

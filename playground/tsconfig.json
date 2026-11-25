@@ -11,8 +11,8 @@
     "noEmit": true,
     "tsBuildInfoFile": "../node_modules/.cache/tsc/playground.tsbuildinfo",
     "paths": {
-      "@synthfall/oxc-ts-docgen": ["../packages/docgen/src/index.ts"],
-      "@synthfall/oxc-ts-docgen-vite": ["../packages/vite-plugin/src/index.ts"]
+      "@synthfall/typescript-docgen": ["../packages/docgen/src/index.ts"],
+      "@synthfall/typescript-docgen-vite": ["../packages/vite-plugin/src/index.ts"]
     },
     "strict": true,
     "erasableSyntaxOnly": true,

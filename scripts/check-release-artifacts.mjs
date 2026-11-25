@@ -58,7 +58,7 @@ const checkPackage = (packageDir, manifest) => {
     }
   }
 
-  if (manifest.name !== "@synthfall/oxc-ts-docgen") {
+  if (manifest.name !== "@synthfall/typescript-docgen") {
     return;
   }
   if (!types) {

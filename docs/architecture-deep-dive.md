@@ -11,7 +11,8 @@ but still useful when changing the checker code, Vite transform, or HMR behavior
   `vite build --watch` rebuild, which keeps it current through `watchChange`;
 - pass Vite's `cacheDir` to core under `vite serve` unless `cache: false`;
 - route `transform()` to module or Vue SFC transforms;
-- emit dev warnings or build errors for resolver diagnostics;
+- emit dev warnings or build errors in `buildStart` for project setup
+  (`tsconfig-*`) diagnostics; a schema's own diagnostics come with its build;
 - load virtual schema modules and register each as a consumer of its type;
 - invalidate consumers during HMR.
 
@@ -67,7 +68,7 @@ candidate paths to consumers. The plugin handles Vite 7 and 8 file events throug
 `hotUpdate` only: Vite skips `handleHotUpdate` for plugins that define `hotUpdate`.
 One file event reaches `hotUpdate` once per environment, so the plugin refreshes
 core once per file and timestamp. Virtual schema modules are always addressed as
-`virtual:oxc-ts-docgen/schema?config=…&source=…&type=…`; the format lives in
+`virtual:typescript-docgen/schema?config=…&source=…&type=…`; the format lives in
 `transform-writer.ts`.
 
 ## Core Flow
@@ -130,7 +131,7 @@ import results of a `DocgenProject` created with `cacheDir`. It never imports
 TypeScript, and `ProjectSchemaCache` stays the only in-memory representation: a
 restored record moves there when it is first asked for.
 
-- **File:** `<cacheDir>/oxc-ts-docgen/<sha256 of cwd and config>.json`. Its
+- **File:** `<cacheDir>/typescript-docgen/<sha256 of cwd and config>.json`. Its
   identity also covers the format, the TypeScript version from
   `typescript/package.json`, and a hash of the core module file, because the
   package version does not change between local builds.

@@ -1,4 +1,4 @@
-import { getDocs } from "@synthfall/oxc-ts-docgen";
+import { getDocs } from "@synthfall/typescript-docgen";
 
 /**
  * One batch `getDocs()` call; each result keeps its target's extra `title` metadata.

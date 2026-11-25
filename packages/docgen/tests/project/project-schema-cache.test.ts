@@ -454,6 +454,39 @@ describe("DocgenProject", () => {
     ).toEqual([]);
   });
 
+  it("rebuilds nothing for a script outside the program, however often it changes", () => {
+    const root = writeProject({
+      "tsconfig.json": JSON.stringify({ include: ["src"] }),
+      "src/a.ts": "export interface A { a: string }\n",
+      "src/b.ts": "export interface B { b: string }\n",
+      "tools/x.cjs": "module.exports = {}\n",
+    });
+    let builds = 0;
+    const project = createProject({
+      propFilter: () => {
+        builds += 1;
+        return true;
+      },
+    });
+    for (const typeName of ["A", "B"]) {
+      project.getSchema({
+        sourceFile: join(root, "src", `${typeName.toLowerCase()}.ts`),
+        typeName,
+      });
+    }
+    builds = 0;
+
+    for (const content of [
+      "module.exports = 1\n",
+      "module.exports = 2\n",
+      "module.exports = 3\n",
+    ]) {
+      writeFileSync(join(root, "tools", "x.cjs"), content);
+      expect(project.refreshFile(join(root, "tools", "x.cjs")).affectedKeys).toEqual([]);
+    }
+    expect(builds).toBe(0);
+  });
+
   describe("targets the tsconfig does not list", () => {
     const outsideProject = (files: Record<string, string>, tsconfig = "{}") => {
       const root = writeProject({ "src/.keep": "", "tsconfig.json": tsconfig, ...files });

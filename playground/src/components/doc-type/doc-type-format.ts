@@ -1,4 +1,4 @@
-import type { DocFnParam, DocProperty, DocType } from "@synthfall/oxc-ts-docgen";
+import type { DocFnParam, DocProperty, DocType } from "@synthfall/typescript-docgen";
 
 const MAX_DEPTH = 3;
 const MAX_OBJECT_PROPERTIES = 4;

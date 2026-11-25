@@ -13,7 +13,7 @@ import { writeFiles } from "../support/project";
 const fixturesDir = resolve(__dirname, "..", "fixtures");
 const roots: string[] = [];
 const writeRoot = (files: Record<string, string>): string => {
-  const root = mkdtempSync(join(tmpdir(), "oxc-docgen-bench-"));
+  const root = mkdtempSync(join(tmpdir(), "typescript-docgen-bench-"));
   roots.push(root);
   writeFiles(root, files);
   return root;

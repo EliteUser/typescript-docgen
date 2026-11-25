@@ -32,7 +32,7 @@ export const writeFiles = (root: string, files: Record<string, string>): void =>
  * Creates a temporary project removed after the current test.
  */
 export const writeProject = (files: Record<string, string> = {}): string => {
-  const root = mkdtempSync(join(tmpdir(), "oxc-docgen-test-"));
+  const root = mkdtempSync(join(tmpdir(), "typescript-docgen-test-"));
   roots.push(root);
   writeFiles(root, files);
   return root;
