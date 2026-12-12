@@ -13,7 +13,8 @@ export type SemanticExportedType =
       typeName: string;
 
       /**
-       * Files traversed while resolving the exported type.
+       * Files traversed while resolving the exported type, and the missing ones tried before them:
+       * creating one of those can move the type elsewhere.
        */
       deps: string[];
     }

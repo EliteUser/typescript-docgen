@@ -5,7 +5,7 @@ import type { TypeScriptSemanticService } from "./semantic-service";
 
 import { isExternalPath, normalizePath } from "../utils";
 import { addExportStarFiles } from "./semantic-dependencies";
-import { isSemanticTargetDeclaration } from "./semantic-reference";
+import { findModuleSpecifier, isSemanticTargetDeclaration } from "./semantic-reference";
 
 type ResolveSemanticExportOptions = {
   service: TypeScriptSemanticService;
@@ -70,13 +70,13 @@ export const resolveSemanticExport = (
   };
 
   const ts = service.getTypeScript();
-  const deps = new Set([path]);
+  const deps = new Set([...candidates, path]);
   addExportStarFiles({
     context: {
       ts,
       checker,
-      findModuleCandidates: (missing, importer) => {
-        return service.resolveModule(missing, importer).candidates;
+      findModuleCandidates: (specifierText, importer) => {
+        return service.findModuleCandidates(specifierText, importer);
       },
     },
     moduleFile: sourceFile,
@@ -88,7 +88,15 @@ export const resolveSemanticExport = (
 
   while (symbol && symbol.flags & ts.SymbolFlags.Alias) {
     for (const declaration of symbol.declarations ?? []) {
-      deps.add(normalizePath(declaration.getSourceFile().fileName));
+      const importer = normalizePath(declaration.getSourceFile().fileName);
+      const reexported = findModuleSpecifier(ts, declaration);
+      deps.add(importer);
+
+      for (const candidate of reexported
+        ? service.findModuleCandidates(reexported.text, importer)
+        : []) {
+        deps.add(candidate);
+      }
     }
 
     symbol = checker.getImmediateAliasedSymbol(symbol);

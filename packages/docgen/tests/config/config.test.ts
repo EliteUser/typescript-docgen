@@ -19,6 +19,19 @@ describe("[Config] resolveConfig", () => {
     );
   });
 
+  it.each([[[""]], [["", "garbage"]], [["typescript", ""]]])(
+    "Rejects an empty preset name in %j",
+    (presets) => {
+      expect(() => resolveConfig({ presets: presets as unknown as ["typescript"] })).toThrow(
+        'Invalid docgen config preset ""',
+      );
+    },
+  );
+
+  it("Disables presets with an empty list", () => {
+    expect(resolveConfig({ presets: [] }).presets).toEqual([]);
+  });
+
   it("Keeps valid option normalization intact", () => {
     const config = resolveConfig({
       maxDepth: 5,

@@ -31,10 +31,23 @@ const BUTTON =
   "import type { BaseProps } from './base'\nexport interface ButtonProps extends BaseProps { label: string }\n";
 
 describe("[Integration] DocgenProject", () => {
-  it("Keeps resolved dependencies separate from missing-module recovery candidates", () => {
-    const root = writeProject({ "consumer.ts": "export interface Consumer {}" });
+  it("Returns the files that decide an import, including the missing ones tried first", () => {
+    const root = writeProject({
+      "consumer.ts": "export interface Consumer {}",
+      "lib/index.ts": "export interface Props {}",
+    });
     const fromFile = join(root, "consumer.ts");
     const project = createProject();
+
+    const resolved = project.resolveImportedType({
+      specifier: "./lib",
+      importedName: "Props",
+      fromFile,
+    });
+    expect(resolved.status).toBe("resolved");
+    expect(resolved.deps).toEqual(
+      expect.arrayContaining(["lib.ts", "lib/index.ts"].map((file) => normalize(join(root, file)))),
+    );
 
     const missing = project.resolveImportedType({
       specifier: "./missing",
@@ -571,6 +584,165 @@ describe("[Integration] DocgenProject", () => {
     expect(project.resolveImportedType(options)).toMatchObject({
       filePath: normalize(join(root, "b.ts")),
     });
+  });
+
+  it.each<{
+    name: string;
+    files: Record<string, string>;
+    specifier: string;
+    change: [file: string, source: string];
+    reported?: string;
+  }>([
+    {
+      name: "reports an imported type that lost its export",
+      files: { "item.ts": "interface Item { a: string }\nexport type { Item }\n" },
+      specifier: "./item",
+      change: ["item.ts", "interface Item { a: string }\nexport {}\n"],
+      reported: "item.ts",
+    },
+    {
+      name: "reports an imported type a barrel now takes from another file",
+      files: {
+        "a.ts": "export interface Item { a: string }\n",
+        "b.ts": "export interface Item { b: string }\n",
+        "index.ts": "export type { Item } from './a'\n",
+      },
+      specifier: "./index",
+      change: ["index.ts", "export type { Item } from './b'\n"],
+      reported: "a.ts",
+    },
+    {
+      name: "reports an imported type whose module a nearer file now provides",
+      files: { "item/index.ts": "export interface Item { a: string }\n" },
+      specifier: "./item",
+      change: ["item.ts", "export interface Item { b: string }\n"],
+      reported: "item/index.ts",
+    },
+    {
+      name: "reports an imported type whose barrel a nearer file now feeds",
+      files: {
+        "item/index.ts": "export interface Item { a: string }\n",
+        "api.ts": "export type { Item } from './item'\n",
+      },
+      specifier: "./api",
+      change: ["item.ts", "export interface Item { b: string }\n"],
+      reported: "item/index.ts",
+    },
+    {
+      name: "reports an imported type whose star barrel a nearer file now feeds",
+      files: {
+        "item/index.ts": "export interface Item { a: string }\n",
+        "api.ts": "export * from './item'\n",
+      },
+      specifier: "./api",
+      change: ["item.ts", "export interface Item { b: string }\n"],
+      reported: "item/index.ts",
+    },
+    {
+      name: "reports nothing for an edit that keeps the import",
+      files: { "item.ts": "export interface Item { a: string }\n" },
+      specifier: "./item",
+      change: ["item.ts", "export interface Item { a: string }\n// edited\n"],
+    },
+  ])("$name", ({ files, specifier, change, reported }) => {
+    const root = writeProject({
+      ...files,
+      "consumer.ts": "export {}\n",
+    });
+    const project = createProject();
+    project.resolveImportedType({
+      specifier,
+      importedName: "Item",
+      fromFile: join(root, "consumer.ts"),
+    });
+
+    const [file, source] = change;
+    writeFiles(root, { [file]: source });
+
+    expect(project.refreshFile(join(root, file)).affectedKeys).toEqual(
+      reported
+        ? [
+            project.getTypeKey({
+              filePath: join(root, reported),
+              typeName: "Item",
+            }),
+          ]
+        : [],
+    );
+  });
+
+  it.each([
+    ["a file next to a directory index", "./base", "base/index.ts", "base.ts"],
+    ["a source file next to a declaration file", "./base", "base.d.ts", "base.ts"],
+    ["an earlier paths target", "@base", "base.ts", "generated/base.ts"],
+  ])("Follows %s when it appears and disappears", (_name, specifier, original, nearer) => {
+    const root = writeProject({
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: {
+          module: "ESNext",
+          moduleResolution: "Bundler",
+          paths: { "@base": ["./generated/base.ts", "./base.ts"] },
+        },
+      }),
+      [original]: "export interface Base { first: string }\n",
+      "props.ts": `import type { Base } from '${specifier}'\nexport interface Props extends Base {}\n`,
+    });
+    const project = createProject();
+    const request = {
+      sourceFile: join(root, "props.ts"),
+      typeName: "Props",
+    };
+    const affectedKeys = [
+      project.getTypeKey({
+        filePath: request.sourceFile,
+        typeName: request.typeName,
+      }),
+    ];
+    const names = () => {
+      return propertyNames({
+        project,
+        ...request,
+      });
+    };
+    expect(names()).toEqual(["first"]);
+
+    writeFiles(root, { [nearer]: "export interface Base { second: string }\n" });
+    expect(project.refreshFile(join(root, nearer)).affectedKeys).toEqual(affectedKeys);
+    expect(names()).toEqual(["second"]);
+
+    unlinkSync(join(root, nearer));
+    expect(project.refreshFile(join(root, nearer)).affectedKeys).toEqual(affectedKeys);
+    expect(names()).toEqual(["first"]);
+  });
+
+  it("Keeps reporting imports that move after a global declaration changed", () => {
+    const root = writeProject({
+      "tsconfig.json": JSON.stringify({ include: ["*.ts"] }),
+      "globals.d.ts": "declare const FIRST: string\n",
+      "item.ts": "interface Item { a: string }\nexport type { Item }\n",
+      "consumer.ts": "export {}\n",
+    });
+    const project = createProject();
+    project.resolveImportedType({
+      specifier: "./item",
+      importedName: "Item",
+      fromFile: join(root, "consumer.ts"),
+    });
+    project.getSchemaBuildResult({
+      sourceFile: join(root, "item.ts"),
+      typeName: "Item",
+    });
+
+    writeFiles(root, { "globals.d.ts": "declare const SECOND: string\n" });
+    expect(project.refreshFile(join(root, "globals.d.ts")).affectedKeys).toEqual([]);
+
+    writeFiles(root, { "item.ts": "interface Item { a: string }\nexport {}\n" });
+    expect(project.refreshFile(join(root, "item.ts")).affectedKeys).toEqual([
+      project.getTypeKey({
+        filePath: join(root, "item.ts"),
+        typeName: "Item",
+      }),
+    ]);
   });
 
   it("Loads a configured tsconfig only once asked for diagnostics", async () => {

@@ -44,6 +44,6 @@ export const buildDocSchema = (options: BuildDocSchemaOptions): DocSchemaBuildRe
         [filePath, ...files, ...resolver.getProjectConfigDependencies(filePath)].map(normalizePath),
       ),
     ],
-    diagnostics: dedupeDiagnostics([...resolver.getSetupDiagnostics(), ...diagnostics]),
+    diagnostics: dedupeDiagnostics([...resolver.getFileSetupDiagnostics(filePath), ...diagnostics]),
   };
 };

@@ -693,6 +693,26 @@ ${consumerCode("import type { LinkProps } from './types'", "const linkDocs = get
       expect(returned).toEqual(modules);
     });
 
+    it("Invalidates consumers when the imported type loses its export", async () => {
+      const root = writeProject({
+        "item.ts": "interface Item { a: string }\nexport type { Item }\n",
+      });
+      const consumerFile = join(root, "consumer.ts");
+      const { transform, hotUpdate } = setupPlugin({
+        root,
+      });
+      await transform(
+        consumerCode("import type { Item } from './item'", "export const docs = getDocs<Item>()"),
+        consumerFile,
+      );
+
+      writeFileSync(join(root, "item.ts"), "interface Item { a: string }\nexport {}\n");
+      const { returned, modules } = await hotUpdate(join(root, "item.ts"), [
+        normalize(consumerFile),
+      ]);
+      expect(returned).toEqual(modules);
+    });
+
     it("Refreshes core once across Vite 8 environments for one file event", async () => {
       const root = writeProject({ "types.ts": "export interface Props { label: string }" });
       const consumerFile = join(root, "consumer.ts");

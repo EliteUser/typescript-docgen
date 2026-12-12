@@ -9,7 +9,7 @@ type DependencyContext = {
   checker: TypeScript.TypeChecker;
 
   /**
-   * Source paths whose creation would make a failed import resolve.
+   * Missing source paths whose creation would make an import resolve to them.
    */
   findModuleCandidates: (specifier: string, fromFile: string) => string[];
 };
@@ -57,15 +57,20 @@ export const addExportStarFiles = (options: AddExportStarFilesOptions): void => 
 
       const target = checker.getSymbolAtLocation(statement.moduleSpecifier)?.declarations?.[0];
 
-      if (!target) {
-        for (const candidate of findModuleCandidates(statement.moduleSpecifier.text, fileName)) {
-          files.add(candidate);
-        }
-      } else if (
-        ts.isSourceFile(target) &&
-        !isExternalPath(normalizePath(target.fileName)) &&
-        (!onlyExporting || exports(target))
+      if (
+        target &&
+        (!ts.isSourceFile(target) ||
+          isExternalPath(normalizePath(target.fileName)) ||
+          (onlyExporting && !exports(target)))
       ) {
+        continue;
+      }
+
+      for (const candidate of findModuleCandidates(statement.moduleSpecifier.text, fileName)) {
+        files.add(candidate);
+      }
+
+      if (target) {
         files.add(normalizePath(target.fileName));
         visit(target);
       }
@@ -111,13 +116,17 @@ export const collectReachableFiles = (
   const addModule = (specifier: TypeScript.StringLiteralLike, name: string | undefined): void => {
     const moduleFile = checker.getSymbolAtLocation(specifier)?.declarations?.[0];
 
-    if (!moduleFile) {
-      const importer = normalizePath(specifier.getSourceFile().fileName);
+    if (moduleFile && (!ts.isSourceFile(moduleFile) || !isProjectSemanticDeclaration(moduleFile))) {
+      return;
+    }
 
-      for (const candidate of findModuleCandidates(specifier.text, importer)) {
-        files.add(candidate);
-      }
-    } else if (ts.isSourceFile(moduleFile) && isProjectSemanticDeclaration(moduleFile)) {
+    const importer = normalizePath(specifier.getSourceFile().fileName);
+
+    for (const candidate of findModuleCandidates(specifier.text, importer)) {
+      files.add(candidate);
+    }
+
+    if (moduleFile) {
       files.add(normalizePath(moduleFile.fileName));
       addExportStarFiles({
         context,

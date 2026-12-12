@@ -43,19 +43,22 @@ TypeScript program for it; only the TypeScript library files stay parsed between
 calls. The package also
 exports schema/config types, `generateDocsFromSource()`,
 `generateDocsResultFromSource()` for a JSON-safe result containing the schema,
-diagnostics, and dependencies, and `DocgenProject` for official adapter
+diagnostics, and dependencies, including missing files whose creation would
+change where an import leads, and `DocgenProject` for official adapter
 integrations. Adapters use `getSchemaBuildResult()` to read cached results and
 `refreshFile()` to atomically refresh source or TypeScript configuration files.
-Its `affectedKeys` lists the schemas whose result changed, so an edit that changes
-no schema reports none.
+After a source edit, its `affectedKeys` lists the schemas whose result changed and
+the previous targets of `resolveImportedType()` calls that now resolve elsewhere or
+not at all; an edit that changes neither reports none. A configuration refresh
+reports every type requested so far.
 With `cacheDir`, a `DocgenProject` keeps successful results there between runs
 and serves those whose files did not change without loading TypeScript; nothing
 is written outside a project with a package manager lockfile.
 Every type requested so far, including explicit `.d.ts` targets, is rebuilt when
 tracked tsconfig files change.
 Adapters can query `resolveImportedType()`. It returns the declaration and the
-files traversed, or a failure status with the files whose creation or change can
-make the type resolvable.
+files whose creation or change can move it, or a failure status with the files
+whose creation or change can make the type resolvable.
 Default-only declarations are available through `default`, but not through a named import or `export *`.
 
 ## Vite Runtime Stub

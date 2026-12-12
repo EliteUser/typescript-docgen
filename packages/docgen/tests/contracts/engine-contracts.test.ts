@@ -1866,6 +1866,54 @@ export {}
       expect(related.map((item) => namesOf(item)?.[0]).sort()).toEqual(["a", "b"]);
     });
 
+    it("Keeps the target of each same-named type when union members merge a property", () => {
+      const member = (kind: string, item: string) => {
+        return `${item}\nexport interface ${kind.toUpperCase()} { kind: '${kind}'; item: Item }\n`;
+      };
+      const itemTargets = (files: Files) => {
+        const { root, entry, related } = schemaOf({
+          files: {
+            ...files,
+            "target.ts":
+              "import type { A } from './a'\nimport type { B } from './b'\nexport type Target = A | B\n",
+          },
+        });
+        const type = propertyOf(entry, "item")?.type;
+        const members = type?.kind === "union" ? type.members : [type];
+        const relative = (filePath = "") => filePath.slice(normalize(root).length + 1);
+
+        return {
+          targets: members.map(
+            (item) => item?.kind === "reference" && relative(item.target?.filePath),
+          ),
+          related: related
+            .filter(({ name }) => name === "Item")
+            .map(({ source }) => relative(source.filePath))
+            .sort(),
+        };
+      };
+
+      expect(
+        itemTargets({
+          "a.ts": member("a", "export interface Item { a: number }"),
+          "b.ts": member("b", "export interface Item { b: string }"),
+        }),
+      ).toEqual({
+        targets: ["a.ts", "b.ts"],
+        related: ["a.ts", "b.ts"],
+      });
+      expect(
+        itemTargets({
+          "item.ts": "export interface Item { shared: number }\n",
+          "a.ts": member("a", "import type { Item } from './item'"),
+          "b.ts": member("b", "import type { Item } from './item'"),
+        }),
+      ).toEqual({
+        targets: ["item.ts"],
+        related: ["item.ts"],
+      });
+    });
+
     it("Follows related types transitively and stops at cycles", () => {
       const { entry, related } = schemaOf({
         files: {
@@ -2293,6 +2341,69 @@ export {}
       expect(propertyOf(target, "value")?.type).toMatchObject({
         kind: "reference",
         name: "T",
+      });
+    });
+
+    /*
+     * `Readonly` and `-readonly` set the flag through internal checker flags, not a modifier; see the
+     * TS 7.1 note on `isReadonlyProperty`.
+     */
+    it.each([
+      [
+        "a plain property",
+        "export interface Target { readonly x: string; y: string }",
+        [true, false],
+      ],
+      [
+        "Readonly<A>",
+        "interface A { x: string; y: string }\nexport type Target = Readonly<A>",
+        [true, true],
+      ],
+      [
+        "-readonly over a readonly source",
+        "interface A { readonly x: string; readonly y: string }\nexport type Target = { -readonly [K in keyof A]: A[K] }",
+        [false, false],
+      ],
+      [
+        "a local Readonly that keeps modifiers",
+        "type Readonly<T> = { [K in keyof T]: T[K] }\ninterface A { readonly x: string; y: string }\nexport type Target = Readonly<A>",
+        [true, false],
+      ],
+      [
+        "a generic parent",
+        "interface Box<T> { readonly x: T; y: T }\nexport interface Target extends Box<string> {}",
+        [true, false],
+      ],
+    ])("Reports the resulting readonly of %s", (_name, source, expected) => {
+      const target = entry(source);
+      expect(["x", "y"].map((name) => propertyOf(target, name)?.readonly)).toEqual(expected);
+    });
+
+    it.each([
+      ["as authored", "export interface Target { f(a: string): string; f(a: number): number }"],
+      [
+        "by the checker",
+        "interface Box<T> { f(a: T): T; f(a: number): number }\nexport interface Target extends Box<string> {}",
+      ],
+    ])("Shows the overloads of a method %s as an intersection", (_name, source) => {
+      const signature = (name: string) => {
+        const type = {
+          kind: "primitive",
+          name,
+        };
+
+        return {
+          kind: "function",
+          parameters: [{ name: "a", type }],
+          returnType: type,
+        };
+      };
+      const target = entry(source);
+
+      expect(namesOf(target)).toEqual(["f"]);
+      expect(propertyOf(target, "f")?.type).toMatchObject({
+        kind: "intersection",
+        members: [signature("string"), signature("number")],
       });
     });
 

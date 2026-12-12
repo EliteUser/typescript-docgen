@@ -15,6 +15,12 @@ type GetSemanticJSDocOptions = {
   subject: TypeScript.Symbol | TypeScript.Signature;
 };
 
+type TransientSymbol = TypeScript.Symbol & {
+  links?: { checkFlags?: number };
+};
+
+const READONLY_CHECK_FLAG = 8;
+
 /**
  * Whether a checker declaration belongs to the project rather than an installed package or a
  * TypeScript library file.
@@ -52,6 +58,27 @@ export const hasReadonlyModifier = (
       .getModifiers(declaration)
       ?.some((modifier) => modifier.kind === ts.SyntaxKind.ReadonlyKeyword),
   );
+};
+
+/**
+ * The readonly a property ends up with, as the checker's `isReadonlySymbol` decides it: mapped
+ * properties (`Readonly<T>`, `-readonly`) carry it only in checker flags and have no value
+ * declaration, while properties instantiated from a generic keep the modifier on theirs.
+ */
+export const isReadonlyProperty = (
+  ts: typeof TypeScript,
+  symbol: TypeScript.Symbol,
+  declaration: TypeScript.Declaration | undefined,
+): boolean => {
+  // Internal TS 6 API (`links.checkFlags`, `CheckFlags.Readonly`): recheck on the TS 7.1 port.
+  if (symbol.flags & ts.SymbolFlags.Transient) {
+    return (
+      Boolean(((symbol as TransientSymbol).links?.checkFlags ?? 0) & READONLY_CHECK_FLAG) ||
+      (symbol.valueDeclaration !== undefined && hasReadonlyModifier(ts, symbol.valueDeclaration))
+    );
+  }
+
+  return declaration ? hasReadonlyModifier(ts, declaration) : false;
 };
 
 export const semanticSourceLocation = (

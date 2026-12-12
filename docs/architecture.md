@@ -93,12 +93,13 @@ Tests mirror the source domains under `packages/*/tests/{public,resolver,...}`.
 7. The transform emits inline `JSON.parse(...)` output or a virtual schema
    module import.
 8. HMR calls `DocgenProject.refreshFile()`, which rebuilds the schemas depending
-   on the file and reports the keys whose result changed, then invalidates their
-   consumers. An edit that changes no schema sends no update. Under the dev
+   on the file and reports the keys whose result changed, with the previous
+   targets of imports that now resolve elsewhere or not at all, then invalidates
+   their consumers. An edit that changes neither sends no update. Under the dev
    server dependencies are watched rather than passed to `addWatchFile`, which
    would make Vite treat them as imports. Loaded virtual schema modules are type
-   consumers too. Missing relative targets retain exact file candidates so
-   creation events can also recover consumers.
+   consumers too. Imports retain the missing paths tried before their target, so
+   creating one of those files recovers or moves the consumers.
 
 Unresolved but recoverable dev calls are left in place with watch dependencies.
 Build mode fails so incomplete schemas are not shipped. Under `vite build --watch`

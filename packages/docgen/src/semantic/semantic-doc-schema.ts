@@ -248,7 +248,7 @@ export const buildSemanticDocSchema = (request: SemanticEntryRequest): SemanticS
       ts,
       checker,
       findModuleCandidates: (specifier, fromFile) => {
-        return service.resolveModule(specifier, fromFile).candidates;
+        return service.findModuleCandidates(specifier, fromFile);
       },
     },
     target.symbol.declarations ?? [],
@@ -1140,13 +1140,7 @@ const normalizeMergedUnionDocType = (type: DocType, optional: boolean): DocType 
 
 const structuralDocTypeFingerprint = (type: DocType): string => {
   return JSON.stringify(type, (key: string, value: unknown) => {
-    if (
-      key === "target" ||
-      key === "source" ||
-      key === "description" ||
-      key === "tags" ||
-      key === "defaultValue"
-    ) {
+    if (key === "source" || key === "description" || key === "tags" || key === "defaultValue") {
       return undefined;
     }
 

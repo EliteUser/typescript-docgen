@@ -138,7 +138,7 @@ const examples = getDocs([
 ```
 
 Batch output preserves your metadata, removes compile-only `path` and `symbol`,
-and adds `docs`.
+and adds `docs`, which replaces a `docs` field of your own.
 
 ## Important Rules
 
@@ -198,7 +198,8 @@ const schema = generateDocs({
 
 The package also exports schema/config types, preset names,
 `generateDocsFromSource()`, and `generateDocsResultFromSource()` for a JSON-safe
-result containing `schema`, `dependencies`, and `diagnostics`.
+result containing `schema`, `dependencies`, and `diagnostics`. `dependencies` also
+lists files that do not exist: creating one would change where an import leads.
 
 Each of these calls builds a TypeScript program of its own; only the TypeScript
 library files stay parsed between calls. A tool that asks for many types of one
@@ -269,6 +270,10 @@ A file is documented when a `getDocs()` call or a generation API asks for one of
 its types: nothing scans the project. JSDoc follows TypeScript, so a comment on
 the same line as the previous token (`{ /** docs */ a: string }`) is not attached
 to `a`; put it on its own line.
+
+The schema keeps the element types of tuples and arrays, not their labels or
+modifiers: tuple element names and `?` are dropped, and `readonly T[]` and
+`ReadonlyArray<T>` read as `T[]`.
 
 ## Dev Server Cache
 

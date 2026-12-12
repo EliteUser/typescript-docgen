@@ -22,7 +22,8 @@ export type DocgenProjectRefreshResult = {
 
   /**
    * Schema keys whose result a consumer would see change: rebuilt to a different schema or
-   * diagnostics. A configuration refresh reports every key.
+   * diagnostics, or the type an import resolved to when it now resolves elsewhere or not at all. A
+   * configuration refresh reports every key.
    */
   affectedKeys: string[];
 };

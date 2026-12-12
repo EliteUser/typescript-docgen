@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
 import { resolveConfig } from "../../src/config";
 import { DocgenProject, generateDocs, generateDocsFromSource } from "../../src/index";
@@ -134,12 +134,17 @@ describe("[Performance] Core budgets", () => {
         edits += 1;
         writeFileSync(
           large.leafFile,
-          `export interface LeafProps { /** Token ${edits}. */ token?: string }\n`,
+          `export interface LeafProps {\n  /** Token ${edits}. */\n  token?: string\n}\n`,
         );
         editProject.refreshFile(large.leafFile);
         editProject.getSchemaBuildResult(largeTarget);
       },
     });
+
+    const token = editProject
+      .getSchemaBuildResult(largeTarget)
+      ?.schema?.entries[0].properties.find((property) => property.name === "token");
+    expect(token?.description).toBe(`Token ${edits}.`);
   });
 
   it("Keeps a configuration refresh of a 1,000-file project under 400 ms", () => {

@@ -8,6 +8,10 @@ import {
   TypeScriptSemanticService,
 } from "../semantic";
 
+const isSetupDiagnostic = (diagnostic: ResolverDiagnostic): boolean => {
+  return diagnostic.code.startsWith("tsconfig-");
+};
+
 /**
  * The TypeScript projects of one configuration, chosen per file.
  */
@@ -46,9 +50,20 @@ export class TypeResolver {
    * Diagnostics describing the TypeScript project setup, which apply to every build.
    */
   getSetupDiagnostics(loadConfigured = true): ResolverDiagnostic[] {
-    return this.getDiagnostics(loadConfigured).filter((diagnostic) =>
-      diagnostic.code.startsWith("tsconfig-"),
-    );
+    return this.getDiagnostics(loadConfigured).filter(isSetupDiagnostic);
+  }
+  /**
+   * Setup diagnostics of the project owning `filePath` and of the configured tsconfig that led to
+   * it. Another project's broken tsconfig must not reach its schemas.
+   */
+  getFileSetupDiagnostics(filePath: string): ResolverDiagnostic[] {
+    const services = new Set([this.getProjectSemanticService(filePath)]);
+
+    if (this.config.tsconfig) {
+      services.add(this.getProjectSemanticService());
+    }
+
+    return [...services].flatMap((service) => service.getDiagnostics()).filter(isSetupDiagnostic);
   }
   /**
    * Configuration files of the projects read so far.

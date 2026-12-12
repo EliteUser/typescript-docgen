@@ -14,8 +14,8 @@ import {
 } from "./semantic-doc-type-builder";
 import {
   getSemanticJSDoc,
-  hasReadonlyModifier,
   isProjectSemanticDeclaration,
+  isReadonlyProperty,
   isRestParameter,
   semanticSourceLocation,
 } from "./semantic-source";
@@ -316,7 +316,7 @@ export const buildSemanticProperty = (options: BuildSemanticPropertyOptions): Do
     name: getSemanticPropertyName(context.ts, symbol),
     type: isOptional ? removeUndefinedFromDocType(docType) : docType,
     optional: isOptional,
-    readonly: declaration ? hasReadonlyModifier(context.ts, declaration) : false,
+    readonly: isReadonlyProperty(context.ts, symbol, declaration),
     description: jsdoc.description,
     tags: jsdoc.tags,
     defaultValue: jsdoc.defaultValue,

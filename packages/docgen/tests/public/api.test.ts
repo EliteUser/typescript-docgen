@@ -293,6 +293,34 @@ describe("[API] Documentation generation", () => {
       ]);
     });
 
+    it("Reads the JSDoc of an index signature and keeps it for skipPropsWithoutDoc", () => {
+      const source = [
+        "export interface Documented {",
+        "  /** Each entry. */",
+        "  [key: string]: number",
+        "}",
+        "export interface Undocumented {",
+        "  [key: string]: number",
+        "}",
+      ].join("\n");
+      const rows = (typeName: string) => {
+        return generateDocsFromSource({
+          source,
+          typeName,
+          fileName: "index-signature.ts",
+          config: { skipPropsWithoutDoc: true },
+        }).entries[0].properties;
+      };
+
+      expect(rows("Documented")).toMatchObject([
+        {
+          name: "[key: string]",
+          description: "Each entry.",
+        },
+      ]);
+      expect(rows("Undocumented")).toEqual([]);
+    });
+
     it("Drops undefined from the type of an optional parameter", () => {
       const schema = generateDocsFromSource({
         source: "export type Fn = (a: string, b?: number) => void",

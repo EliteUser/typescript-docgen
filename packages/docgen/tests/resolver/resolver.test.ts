@@ -137,6 +137,68 @@ describe("[Resolver] generateDocs resolution", () => {
     expect(project.getDiagnostics()).toEqual([]);
   });
 
+  it.each([
+    ["an invalid setting", "broken first", { include: [123] }, ["broken", "valid"]],
+    ["an invalid setting", "valid first", { include: [123] }, ["valid", "broken"]],
+    ["a missing extends", "broken first", { extends: "./missing.json" }, ["broken", "valid"]],
+    ["a missing extends", "valid first", { extends: "./missing.json" }, ["valid", "broken"]],
+  ])("Keeps a tsconfig with %s out of another folder, %s", (_name, _order, tsconfig, order) => {
+    const root = writeProject({
+      "broken/tsconfig.json": JSON.stringify(tsconfig),
+      "broken/types.ts": "export interface Props { broken: string }\n",
+      "valid/tsconfig.json": JSON.stringify({ compilerOptions: { strict: true } }),
+      "valid/types.ts": "export interface Props { valid: string }\n",
+    });
+    const project = createProject();
+    const diagnosticCodes = (folder: string) => {
+      return project
+        .getSchemaBuildResult({
+          sourceFile: join(root, folder, "types.ts"),
+          typeName: "Props",
+        })
+        ?.diagnostics.map((diagnostic) => diagnostic.code);
+    };
+
+    const codes = Object.fromEntries(order.map((folder) => [folder, diagnosticCodes(folder)]));
+
+    expect(codes.valid).toEqual([]);
+    expect(codes.broken).toContain("tsconfig-invalid");
+  });
+
+  it.each([
+    ["Reports a broken configured tsconfig", "tsconfig.json", ["tsconfig-invalid"]],
+    ["Ignores a broken sibling of the owner", "sibling/tsconfig.json", []],
+  ])("%s with a schema a referenced project owns", (_name, broken, expected) => {
+    const files: Record<string, object> = {
+      "tsconfig.json": {
+        files: [],
+        references: [{ path: "./sibling" }, { path: "./owner" }],
+      },
+      "sibling/tsconfig.json": { include: ["*.ts"] },
+      "owner/tsconfig.json": { include: ["*.ts"] },
+    };
+    const root = writeProject({
+      ...Object.fromEntries(
+        Object.entries(files).map(([file, tsconfig]) => [
+          file,
+          JSON.stringify(file === broken ? { ...tsconfig, extends: "./missing.json" } : tsconfig),
+        ]),
+      ),
+      "sibling/other.ts": "export interface Other { other: string }\n",
+      "owner/types.ts": "export interface Props { label: string }\n",
+    });
+
+    const result = createProject({
+      tsconfig: join(root, "tsconfig.json"),
+    }).getSchemaBuildResult({
+      sourceFile: join(root, "owner/types.ts"),
+      typeName: "Props",
+    });
+
+    expect(result?.schema).toBeDefined();
+    expect(result?.diagnostics.map((diagnostic) => diagnostic.code)).toEqual(expected);
+  });
+
   it("Resolves related entries from inherited property source files", () => {
     const root = writeProject({
       "src/tokens.ts": "export type TokenName = 'primary' | 'secondary'\n",

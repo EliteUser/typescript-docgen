@@ -204,9 +204,7 @@ export const buildSemanticDocType = (options: BuildSemanticDocTypeOptions): DocT
     );
   }
 
-  const callSignature = type.getCallSignatures()[0];
-
-  if (callSignature) {
+  const functionTypes = type.getCallSignatures().map((callSignature): DocType => {
     return {
       kind: "function",
       parameters: callSignature.parameters.map((parameter) => {
@@ -222,6 +220,10 @@ export const buildSemanticDocType = (options: BuildSemanticDocTypeOptions): DocT
         depth: depth + 1,
       }),
     };
+  });
+
+  if (functionTypes.length > 0) {
+    return functionTypes.length === 1 ? functionTypes[0] : createIntersectionDocType(functionTypes);
   }
 
   const symbol = type.aliasSymbol ?? type.symbol;

@@ -62,8 +62,8 @@ resolved virtual schema id becomes a type consumer when Vite loads it, so no
 separate virtual-module map exists; an id whose `getDocs()` call was removed
 stays registered until it is loaded again, which at most invalidates it once
 more.
-For missing targets, `resolveImportedType()` returns the source paths TypeScript
-tried. Vite watches their nearest existing parent directories and connects only those
+`resolveImportedType()` and the schemas also return the missing source paths
+TypeScript tried before an import's target, or all of them when there is none. Vite watches their nearest existing parent directories and connects only those
 candidate paths to consumers. The plugin handles Vite 7 and 8 file events through
 `hotUpdate` only: Vite skips `handleHotUpdate` for plugins that define `hotUpdate`.
 One file event reaches `hotUpdate` once per environment, so the plugin refreshes
@@ -114,11 +114,15 @@ a new one can become the nearest of any file.
 A schema depends on the files its declaration reaches through
 symbols: `semantic-dependencies.ts` follows every identifier, including aliases,
 `export *` chains and what the result does not show, such as the condition of a
-conditional type. A failed import adds the paths where its module could appear.
+conditional type. Every import also adds the missing paths tried before its module, such as `a.ts`
+for `a/index.ts`: creating one moves the import. The language service keeps these
+paths per specifier and importing file until the project changes.
 Files that declare something global (`declare global`, `declare module`, scripts)
 are not found this way, so a change to one rebuilds every schema. Rebuilding is
 cheap to over-approximate: `refreshFile()` compares each result with the previous
-one and reports only the keys that changed. A created or deleted file makes the
+one and reports only the keys that changed. It also resolves again the imports the
+file could affect, all of them after a global declaration changed, and reports the
+previous target of each one that moved. A created or deleted file makes the
 language service start over, because it keeps failed module resolutions while no
 file changes version; the service's document registry keeps the parsed files. So
 does the first event for a script file the service has not read yet: it cannot

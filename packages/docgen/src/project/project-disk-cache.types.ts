@@ -5,6 +5,6 @@ import type { SemanticExportedType } from "../semantic";
  */
 export type ImportRecord = {
   fromFile: string;
-  result: SemanticExportedType;
+  result: Extract<SemanticExportedType, { status: "resolved" }>;
   dependencies: string[];
 };

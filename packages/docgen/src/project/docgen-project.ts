@@ -97,12 +97,6 @@ export class DocgenProject {
     const normalizedFile = normalizePath(resolvePath(filePath));
     this.diskCache?.invalidate(normalizedFile);
 
-    for (const [key, record] of this.imports) {
-      if (record.dependencies.includes(normalizedFile)) {
-        this.imports.delete(key);
-      }
-    }
-
     return this.isConfigFile(normalizedFile)
       ? this.refreshConfigFile()
       : this.refreshSourceFile(normalizedFile);
@@ -139,16 +133,11 @@ export class DocgenProject {
     });
 
     if (result.status === "resolved") {
-      /* A resolved import also changes when a path tried before the one found appears. */
       const record: ImportRecord = {
         fromFile,
         result,
         dependencies: [
-          ...new Set([
-            ...result.deps,
-            ...service.resolveModule(specifier, fromFile).candidates,
-            ...this.resolver.getProjectConfigDependencies(fromFile),
-          ]),
+          ...new Set([...result.deps, ...this.resolver.getProjectConfigDependencies(fromFile)]),
         ],
       };
       this.imports.set(key, record);
@@ -183,21 +172,30 @@ export class DocgenProject {
     const dependents = this.dependencyIndex.getDependents(filePath);
 
     /* A restored session judges ambient files before TypeScript is loaded. */
-    if (
+    const isAmbient =
       this.resolver.invalidateFile(filePath) ||
-      Boolean(this.diskCache?.mayDeclareAmbientTypes(filePath))
-    ) {
+      Boolean(this.diskCache?.mayDeclareAmbientTypes(filePath));
+    const dropped = [...this.imports].filter(([, record]) => {
+      return isAmbient || record.dependencies.includes(filePath);
+    });
+
+    for (const [key] of dropped) {
+      this.imports.delete(key);
+    }
+
+    if (isAmbient) {
       this.diskCache?.clear();
-      this.imports.clear();
 
       for (const key of this.schemaCache.getAttemptedKeys()) {
         dependents.add(key);
       }
     }
 
+    const changedKeys = this.rebuild([...dependents]);
+
     return {
       kind: "source",
-      affectedKeys: this.rebuild([...dependents]),
+      affectedKeys: [...new Set([...changedKeys, ...this.findMovedImports(dropped)])].sort(),
     };
   }
 
@@ -215,6 +213,34 @@ export class DocgenProject {
       kind: "config",
       affectedKeys: keys,
     };
+  }
+
+  /**
+   * Keys of the types the dropped imports led to, for those that now lead elsewhere or nowhere:
+   * their consumers asked for the type through the import, not for the type itself.
+   */
+  private findMovedImports(dropped: [string, ImportRecord][]): string[] {
+    return dropped.flatMap(([key, { fromFile, result: previous }]) => {
+      const [, specifier, importedName] = JSON.parse(key) as [string, string, string];
+      const next = this.resolveImportedType({
+        fromFile,
+        specifier,
+        importedName,
+      });
+      const isSameTarget =
+        next.status === "resolved" &&
+        next.filePath === previous.filePath &&
+        next.typeName === previous.typeName;
+
+      return isSameTarget
+        ? []
+        : [
+            this.getTypeKey({
+              filePath: previous.filePath,
+              typeName: previous.typeName,
+            }),
+          ];
+    });
   }
 
   /**

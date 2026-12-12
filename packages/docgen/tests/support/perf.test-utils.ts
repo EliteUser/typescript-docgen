@@ -33,7 +33,7 @@ export const writeScaledProject = (modelCount: number): ScaledProject => {
       compilerOptions: { moduleResolution: "Bundler" },
       include: ["src/**/*.ts"],
     }),
-    "src/leaf.ts": "export interface LeafProps { /** Token. */ token?: string }\n",
+    "src/leaf.ts": "export interface LeafProps {\n  /** Token. */\n  token?: string\n}\n",
     "src/target.ts": [
       "import type { LeafProps } from './leaf'",
       "import type { Model0 } from './models/model-0'",

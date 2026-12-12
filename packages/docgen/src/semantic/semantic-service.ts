@@ -265,6 +265,16 @@ export class TypeScriptSemanticService {
    * file changes version, so it has to start over; the shared registry keeps the parsed files.
    */
   private isFilesChanged = false;
+  /**
+   * Changes whenever a root file or a script version does, so that asking for the program between
+   * changes does not compare every file.
+   */
+  private projectVersion = 0;
+  /**
+   * Missing paths by specifier and importing file, for the current project version: every schema
+   * goes through the same few imports.
+   */
+  private readonly moduleCandidates = new Map<string, string[]>();
   private readonly syntaxDiagnostics = new Map<string, ResolverDiagnostic>();
   constructor(options: TypeScriptSemanticServiceOptions) {
     const { project } = options;
@@ -294,8 +304,9 @@ export class TypeScriptSemanticService {
       inProgram: true,
     });
 
-    if (script.snapshot) {
+    if (script.snapshot && !this.rootFiles.has(normalized)) {
       this.rootFiles.add(normalized);
+      this.changeProject();
     }
 
     return script.readFailure;
@@ -303,6 +314,7 @@ export class TypeScriptSemanticService {
   updateFile(filePath: string, source: string): void {
     const normalized = normalizePath(resolve(filePath));
     this.rootFiles.add(normalized);
+    this.changeProject();
     const previous = this.scripts.get(normalized);
     this.scripts.set(normalized, {
       version: (previous?.version ?? 0) + 1,
@@ -326,6 +338,7 @@ export class TypeScriptSemanticService {
     const content = readScript(normalized);
     const { snapshot } = content;
     this.syntaxDiagnostics.delete(normalized);
+    this.changeProject();
 
     if (Boolean(previous?.snapshot) !== Boolean(snapshot)) {
       this.isFilesChanged = true;
@@ -362,6 +375,10 @@ export class TypeScriptSemanticService {
       })
       .map((sourceFile) => normalizePath(sourceFile.fileName));
   }
+  private changeProject(): void {
+    this.projectVersion += 1;
+    this.moduleCandidates.clear();
+  }
   private updateRootFile(filePath: string, exists: boolean): void {
     if (!exists) {
       this.rootFiles.delete(filePath);
@@ -370,8 +387,7 @@ export class TypeScriptSemanticService {
     }
   }
   /**
-   * The program with a module a resolved import may name, which it may not hold yet. Asking the
-   * language service for its program compares every file, so callers keep the result.
+   * The program with a module a resolved import may name, which it may not hold yet.
    */
   getProgramWith(filePath: string): TypeScript.Program | undefined {
     const program = this.getProgram();
@@ -385,9 +401,9 @@ export class TypeScriptSemanticService {
     return this.getProgram();
   }
   /**
-   * Resolves an import with the project's options. `candidates` are the source paths tried in the
-   * project: creating one of them can make a failed import resolve. Without `directoryExists` on
-   * the host TypeScript also tries the paths in directories that do not exist yet.
+   * Resolves an import with the project's options. `candidates` are the missing source paths tried
+   * in the project: creating one of them makes the import resolve to it. Without `directoryExists`
+   * on the host TypeScript also tries the paths in directories that do not exist yet.
    */
   resolveModule(
     specifier: string,
@@ -426,6 +442,19 @@ export class TypeScriptSemanticService {
       path: resolvedModule && normalizePath(resolvedModule.resolvedFileName),
       candidates: [...candidates],
     };
+  }
+  findModuleCandidates(specifier: string, fromFile: string): string[] {
+    const key = JSON.stringify([specifier, fromFile]);
+    const known = this.moduleCandidates.get(key);
+
+    if (known) {
+      return known;
+    }
+
+    const { candidates } = this.resolveModule(specifier, fromFile);
+    this.moduleCandidates.set(key, candidates);
+
+    return candidates;
   }
   getProgram(): TypeScript.Program | undefined {
     return this.getLanguageService().getProgram();
@@ -480,6 +509,9 @@ export class TypeScriptSemanticService {
       },
       getDefaultLibFileName: (options) => {
         return this.ts.getDefaultLibFilePath(options);
+      },
+      getProjectVersion: () => {
+        return String(this.projectVersion);
       },
       getScriptFileNames: () => {
         return [...this.rootFiles];

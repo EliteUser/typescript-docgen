@@ -81,8 +81,14 @@ export const buildPropertyTypeAnnotation = (
 
   for (const declaration of declarations) {
     if (ts.isMethodSignature(declaration)) {
-      if (!mentionsSubstitutedParameter(context, declaration)) {
-        return convertSignature(context, declaration);
+      const overloads = declarations.filter((overload) => ts.isMethodSignature(overload));
+
+      if (!overloads.some((overload) => mentionsSubstitutedParameter(context, overload))) {
+        const functionTypes = overloads.map((overload) => convertSignature(context, overload));
+
+        return functionTypes.length === 1
+          ? functionTypes[0]
+          : createIntersectionDocType(functionTypes);
       }
 
       continue;
@@ -483,7 +489,7 @@ const convertTypeElement = (
       type: convert(context, member.type),
       optional: false,
       readonly: hasReadonlyModifier(ts, member),
-      ...readJSDoc(context, undefined),
+      ...readJSDoc(context, checker.getSignatureFromDeclaration(member)),
       source,
     };
   }

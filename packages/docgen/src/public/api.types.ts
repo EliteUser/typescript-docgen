@@ -16,7 +16,7 @@ export type GetDocsTarget = {
 
 export type GetDocsBatchEntry<TTarget extends GetDocsTarget> = Omit<
   TTarget,
-  keyof GetDocsTarget
+  keyof GetDocsTarget | "docs"
 > & {
   /**
    * Generated docgen schema for this target.

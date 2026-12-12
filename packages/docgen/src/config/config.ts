@@ -45,7 +45,7 @@ const normalizePresets = (values: unknown): DocgenPresetName[] => {
 
   const invalid = values.find((value) => !isDocgenPresetName(value));
 
-  if (invalid) {
+  if (invalid !== undefined) {
     throw new Error(ErrorMessages.INVALID_PRESET(invalid));
   }
 

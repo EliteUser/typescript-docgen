@@ -43,7 +43,10 @@ const FILES = {
   "src/b.ts": "export interface BProps { b: string }\n",
   "src/c.ts":
     "import type { Extra } from './extra'\nexport interface CProps { c: string; extra?: Extra }\n",
+  "src/d.ts":
+    "import type { BProps } from '@lib/b'\nexport interface DProps extends BProps { d: string }\n",
   "src/index.ts": "export type { AProps } from './a'\n",
+  "src/alias-barrel.ts": "export type { BProps } from '@lib/b'\n",
   "src/consumer.ts": "export {}\n",
   "node_modules/ext/package.json": JSON.stringify({
     name: "ext",
@@ -59,6 +62,10 @@ const IMPORTS = {
   },
   alias: {
     specifier: "@lib/b",
+    importedName: "BProps",
+  },
+  aliasBarrel: {
+    specifier: "./alias-barrel",
     importedName: "BProps",
   },
   external: {
@@ -125,6 +132,10 @@ const TARGETS = {
     sourceFile: "src/c.ts",
     typeName: "CProps",
   },
+  D: {
+    sourceFile: "src/d.ts",
+    typeName: "DProps",
+  },
   Missing: {
     sourceFile: "src/b.ts",
     typeName: "MissingProps",
@@ -156,7 +167,7 @@ const build = (options: BuildOptions) => {
  * Builds the targets in a project with TypeScript loaded, then writes its cache.
  */
 const buildCold = (options: BuildColdOptions) => {
-  const { root, config = {}, targets = ["A", "B", "C", "Missing"] } = options;
+  const { root, config = {}, targets = ["A", "B", "C", "D", "Missing"] } = options;
 
   const project = createProject(config, cacheDirOf(root));
   const results = targets.map((target) => {
@@ -265,6 +276,14 @@ describe("[Integration] DocgenProject disk cache", () => {
       loadsTypeScript: true,
     },
     {
+      name: "drops a record after a path tried before its import appeared",
+      target: "D",
+      change: (root) => {
+        return writeFiles(root, { "src/override/b.ts": "export interface BProps {}\n" });
+      },
+      loadsTypeScript: true,
+    },
+    {
       name: "drops every record after an extended tsconfig changed",
       target: "B",
       change: (root) => {
@@ -360,13 +379,20 @@ describe("[Integration] DocgenProject disk cache", () => {
       root,
     });
     change?.(root);
-    build({
+    const warm = build({
       project: await openWarm(root, config),
       root,
       target,
     });
 
     expect(isTypeScriptLoaded()).toBe(loadsTypeScript);
+    expect(warm).toEqual(
+      build({
+        project: createProject(config),
+        root,
+        target,
+      }),
+    );
   });
 
   it("Rewrites a cache file it could not read on the next build", async () => {
@@ -603,6 +629,14 @@ describe("[Integration] DocgenProject disk cache", () => {
       loadsTypeScript: true,
     },
     {
+      name: "drops an import after a path tried before its re-export appeared",
+      target: "aliasBarrel",
+      change: (root) => {
+        return writeFiles(root, { "src/override/b.ts": "export interface BProps {}\n" });
+      },
+      loadsTypeScript: true,
+    },
+    {
       name: "keeps an import from an unchanged package",
       target: "external",
       config: { externalTypes: "resolve" },
@@ -628,12 +662,19 @@ describe("[Integration] DocgenProject disk cache", () => {
     const root = writeProject(FILES);
     resolveCold(root, config);
     change?.(root);
-    resolveImport({
+    const warm = resolveImport({
       project: await openWarm(root, config),
       root,
       name: target,
     });
 
     expect(isTypeScriptLoaded()).toBe(loadsTypeScript);
+    expect(warm).toEqual(
+      resolveImport({
+        project: createProject(config),
+        root,
+        name: target,
+      }),
+    );
   });
 });
