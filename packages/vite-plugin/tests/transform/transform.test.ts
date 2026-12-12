@@ -1,21 +1,20 @@
 import type { DocgenConfig, DocSchema } from "@synthfall/typescript-docgen";
 
-import { resolveConfig } from "@synthfall/typescript-docgen";
 import { SourceMap } from "node:module";
 import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { parse as parseVueSfc } from "vue/compiler-sfc";
 
 import type { TransformOptions } from "../../src/transform";
 import type { TransformCompiler } from "../../src/transform/transform.types";
 
 import { normalize, writeProject } from "../../../docgen/tests/support/project.test-utils";
-import { TypeRegistry } from "../../src/registry";
 import {
   createInlineSchemaReplacement,
   transformGetDocs as transformWithCompiler,
   transformVueSfcGetDocs,
 } from "../../src/transform";
+import { createRegistry } from "../support/registry.test-utils";
 import {
   consumerCode as consumer,
   GET_DOCS_IMPORT as IMPORT,
@@ -59,21 +58,6 @@ const virtualImport = (binding: number, typeName: string): RegExp => {
   return new RegExp(
     `import __typescriptDocgenSchema${binding} from "virtual:typescript-docgen/schema\\?config=\\w+&source=[^"]+&type=${typeName}";`,
   );
-};
-
-const registries: TypeRegistry[] = [];
-
-afterEach(() => {
-  for (const registry of registries.splice(0)) {
-    registry.dispose();
-  }
-});
-
-const createRegistry = (config: Partial<DocgenConfig> = {}): TypeRegistry => {
-  const registry = new TypeRegistry(resolveConfig(config));
-  registries.push(registry);
-
-  return registry;
 };
 
 type TestOptions = Omit<TransformOptions, "compiler"> & {

@@ -304,8 +304,8 @@ Your UI only consumes `DocSchema`.
 
 ## More Documentation
 
-- [GitHub repository](https://github.com/EliteUser/oxc-ts-docgen)
-- [Issue tracker](https://github.com/EliteUser/oxc-ts-docgen/issues)
+- [GitHub repository](https://github.com/EliteUser/typescript-docgen)
+- [Issue tracker](https://github.com/EliteUser/typescript-docgen/issues)
 - [Architecture overview](docs/architecture.md)
 - [Architecture deep dive](docs/architecture-deep-dive.md)
 

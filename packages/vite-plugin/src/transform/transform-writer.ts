@@ -19,10 +19,6 @@ export const isVirtualDocModuleId = (id: string): boolean => {
 };
 
 export const toResolvedVirtualDocModuleId = (id: string): string => {
-  if (id.startsWith("\0")) {
-    return id;
-  }
-
   return `\0${id}`;
 };
 
@@ -64,24 +60,25 @@ export const createVirtualSchemaReplacement = (
   request: VirtualModuleRequest,
   bindingName: string,
 ): VirtualSchemaReplacement => {
-  const replacement = bindingName;
   const moduleId = createVirtualDocModuleId(request);
 
   return {
-    importStatement: `import ${replacement} from ${JSON.stringify(moduleId)};`,
-    moduleId,
-    replacement,
+    importStatement: `import ${bindingName} from ${JSON.stringify(moduleId)};`,
+    replacement: bindingName,
   };
 };
 
 /**
- * Generated names never collide with any identifier-like text already in `source`.
+ * Generated names never collide with any identifier-like text already in `source`. Inline output
+ * never asks for one, so the source is scanned on the first request.
  */
 export const createVirtualBindingAllocator = (source: string): (() => string) => {
-  const identifiers = new Set(source.match(/[A-Za-z_$][\w$]*/g) ?? []);
+  let identifiers: Set<string> | undefined;
   let index = 0;
 
   return () => {
+    identifiers ??= new Set(source.match(/[A-Za-z_$][\w$]*/g) ?? []);
+
     let candidate = `${TRANSFORM_WRITER.VIRTUAL_BINDING_PREFIX}${index++}`;
 
     while (identifiers.has(candidate)) {

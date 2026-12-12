@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const CORE = "@synthfall/typescript-docgen";
 const VITE = "@synthfall/typescript-docgen-vite";
@@ -19,16 +20,16 @@ const pnpmExecutable = pnpmPath
     ? { args: ["/d", "/s", "/c", "pnpm"], command: process.env.ComSpec ?? "cmd.exe" }
     : { args: [], command: "pnpm" };
 
-export const readManifest = (packageRoot) =>
+const readManifest = (packageRoot) =>
   JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf-8"));
 
-export const errorMessage = (error) => (error instanceof Error ? error.message : String(error));
+const errorMessage = (error) => (error instanceof Error ? error.message : String(error));
 
 /**
  * Packs the publishable packages, installs them into a temporary consumer, and checks the installed
  * CLI, declarations, ESM/CJS entries, and Vite builds.
  */
-export const checkPackedConsumer = ({ packageDirs, workspaceRoot, viteVersion }) => {
+const checkPackedConsumer = ({ packageDirs, workspaceRoot, viteVersion }) => {
   const consumerDir = mkdtempSync(join(tmpdir(), "typescript-docgen-release-"));
   const packsDir = join(consumerDir, "packs");
 
@@ -273,3 +274,71 @@ const commandErrorMessage = (error) => {
   }
   return errorMessage(error);
 };
+
+const workspaceRoot = fileURLToPath(new URL("..", import.meta.url));
+const failures = [];
+
+const checkPackage = (packageDir, manifest) => {
+  const packageName = manifest.name ?? packageDir;
+  if (
+    !Array.isArray(manifest.files) ||
+    manifest.files.length !== 1 ||
+    manifest.files[0] !== "dist"
+  ) {
+    failures.push(
+      `${packageName} must publish only the generated dist directory through package.json files field.`,
+    );
+  }
+
+  if (manifest.name !== CORE) {
+    return;
+  }
+  const rootExport = manifest.exports?.["."];
+  for (const filePath of new Set([
+    manifest.types,
+    rootExport?.import?.types,
+    rootExport?.require?.types,
+  ])) {
+    if (!filePath) {
+      continue;
+    }
+    const source = readFileSync(join(workspaceRoot, packageDir, filePath), "utf-8");
+    if (/\bTypeScript\.\w|from "typescript"/.test(source)) {
+      failures.push(`${packageName} declaration ${filePath} exposes internal TypeScript types.`);
+    }
+  }
+};
+
+const packageDirs = [];
+for (const entry of readdirSync(join(workspaceRoot, "packages"), { withFileTypes: true })) {
+  if (!entry.isDirectory()) {
+    continue;
+  }
+  const packageDir = join("packages", entry.name);
+  const manifest = readManifest(join(workspaceRoot, packageDir));
+  if (manifest.private === true) {
+    continue;
+  }
+  packageDirs.push(packageDir);
+  checkPackage(packageDir, manifest);
+}
+
+try {
+  checkPackedConsumer({
+    packageDirs,
+    workspaceRoot,
+    viteVersion: process.env.DOCGEN_VITE_VERSION,
+  });
+} catch (error) {
+  failures.push(`Packed consumer smoke test failed: ${errorMessage(error)}`);
+}
+
+if (failures.length > 0) {
+  console.error("Release artifact check failed:");
+  for (const failure of failures) {
+    console.error(`- ${failure}`);
+  }
+  process.exitCode = 1;
+} else {
+  console.log("Release artifact check passed.");
+}

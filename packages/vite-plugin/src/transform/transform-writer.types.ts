@@ -6,6 +6,5 @@ export type VirtualModuleRequest = {
 
 export type VirtualSchemaReplacement = {
   importStatement: string;
-  moduleId: string;
   replacement: string;
 };

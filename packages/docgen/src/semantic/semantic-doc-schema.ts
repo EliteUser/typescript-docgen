@@ -16,7 +16,6 @@ import type {
 import type { ResolverDiagnostic } from "../utils";
 import type { SemanticResolverContext } from "./semantic-doc-type-builder.types";
 import type { SemanticReferenceLinks, SemanticTargetDeclaration } from "./semantic-reference.types";
-import type { TypeScriptSemanticService } from "./semantic-service";
 
 import { isIgnoredTypeName } from "../config";
 import {
@@ -57,10 +56,6 @@ import {
 } from "./semantic-source";
 import { buildSignatureRows, buildTypeNodeAnnotation } from "./semantic-type-annotation";
 
-type TargetDeclaration = SemanticTargetDeclaration;
-
-type EntryContext = SemanticResolverContext & { program: TypeScript.Program };
-
 type SemanticEntryRequest = {
   config: DocgenConfig;
   resolver: TypeResolver;
@@ -76,16 +71,13 @@ type SemanticEntryResult = {
 
 type SemanticTarget = {
   symbol: TypeScript.Symbol;
-  declarations: TargetDeclaration[];
-  declaration: TargetDeclaration;
+  declarations: SemanticTargetDeclaration[];
+  declaration: SemanticTargetDeclaration;
 };
 
 type SemanticRoot = {
-  service: TypeScriptSemanticService;
   ts: typeof TypeScript;
   checker: TypeScript.TypeChecker;
-  program: TypeScript.Program;
-  sourceFile: TypeScript.SourceFile;
   rootFile: string;
   target: SemanticTarget;
 };
@@ -110,13 +102,13 @@ type BuildEnumMemberTypeOptions = {
 type BuildEntryPropertiesOptions = {
   context: SemanticResolverContext;
   type: TypeScript.Type;
-  targetDeclarations: TargetDeclaration[];
+  targetDeclarations: SemanticTargetDeclaration[];
 };
 
 type RecoverEntryPropertiesOptions = {
   context: SemanticResolverContext;
   typeNode: TypeScript.TypeNode;
-  targetDeclarations: TargetDeclaration[];
+  targetDeclarations: SemanticTargetDeclaration[];
   unresolved: TypeScript.Node[];
 };
 
@@ -139,8 +131,8 @@ type BuildScalarAliasTypeOptions = {
 };
 
 type BuildHeritageReferencesOptions = {
-  context: EntryContext;
-  declarations: readonly TargetDeclaration[];
+  context: SemanticResolverContext;
+  declarations: readonly SemanticTargetDeclaration[];
   unresolved: TypeScript.Node[];
 };
 
@@ -152,7 +144,7 @@ type IsLibraryUtilityTypeOptions = {
 };
 
 type BuildReferenceTargetOptions = {
-  context: EntryContext;
+  context: SemanticResolverContext;
   symbol: TypeScript.Symbol | undefined;
   declaration: TypeScript.Declaration | undefined;
 };
@@ -239,11 +231,8 @@ export const buildSemanticDocSchema = (request: SemanticEntryRequest): SemanticS
   }
 
   const root: SemanticRoot = {
-    service,
     ts,
     checker,
-    program,
-    sourceFile,
     rootFile,
     target,
   };
@@ -374,12 +363,11 @@ const collectReferenceTargets = (entry: DocEntry): DocTypeReferenceTarget[] => {
 const buildTargetEntry = (options: BuildTargetEntryOptions): SemanticEntryResult => {
   const { root, config, typeName, links } = options;
 
-  const { ts, checker, program, rootFile, target } = root;
+  const { ts, checker, rootFile, target } = root;
   const { symbol, declarations, declaration } = target;
-  const context: EntryContext = {
+  const context: SemanticResolverContext = {
     ts,
     checker,
-    program,
     rootFile,
     config,
     targetDeclarations: new Set(declarations),
@@ -409,7 +397,6 @@ const buildTargetEntry = (options: BuildTargetEntryOptions): SemanticEntryResult
         entry: {
           ...common,
           kind: "enum",
-          typeParameters: [],
           properties,
           type:
             members.length > 0
@@ -435,7 +422,6 @@ const buildTargetEntry = (options: BuildTargetEntryOptions): SemanticEntryResult
     return unresolved.map((node) => {
       recordMissingModule({
         context,
-        links,
         located: checker.getSymbolAtLocation(node),
       });
 
@@ -542,7 +528,7 @@ const findTargetSymbol = (options: FindTargetSymbolOptions): SemanticTarget | un
 
 const findDeclarationKeyword = (
   ts: typeof TypeScript,
-  declaration: TargetDeclaration,
+  declaration: SemanticTargetDeclaration,
 ): TypeScript.Node | undefined => {
   return declaration.getChildren(declaration.getSourceFile()).find((child) => {
     return (
@@ -555,7 +541,7 @@ const findDeclarationKeyword = (
 
 const buildTypeParameters = (
   context: SemanticResolverContext,
-  declaration: TargetDeclaration,
+  declaration: SemanticTargetDeclaration,
 ): DocTypeParam[] => {
   if (context.ts.isEnumDeclaration(declaration)) {
     return [];
@@ -587,7 +573,7 @@ const buildTypeParameters = (
 
 const buildEnumMembers = (
   context: SemanticResolverContext,
-  declarations: TargetDeclaration[],
+  declarations: SemanticTargetDeclaration[],
 ): DocProperty[] => {
   const { ts, checker } = context;
 
@@ -919,7 +905,7 @@ const findIgnoredByLocalName = (
   context: SemanticResolverContext,
   declarations: readonly TypeScript.Node[],
 ): Set<TypeScript.Node> => {
-  const { ts, checker, config } = context;
+  const { ts, config } = context;
   const ignored = new Set<TypeScript.Node>();
   const visit = (node: TypeScript.Node): void => {
     const name = ts.isTypeReferenceNode(node)
@@ -936,12 +922,9 @@ const findIgnoredByLocalName = (
         file: undefined,
       })
     ) {
-      const located = checker.getSymbolAtLocation(name);
-      const symbol =
-        located && located.flags & ts.SymbolFlags.Alias
-          ? checker.getAliasedSymbol(located)
-          : located;
-      symbol?.declarations?.forEach((declaration) => ignored.add(declaration));
+      for (const declaration of resolveSymbol(context, name)?.declarations ?? []) {
+        ignored.add(declaration);
+      }
     }
 
     ts.forEachChild(node, visit);
@@ -999,7 +982,8 @@ const buildHeritageReferences = (
 ): DocHeritageReference[] => {
   const { context, declarations, unresolved } = options;
 
-  const { ts, program, config } = context;
+  const { ts, links, config } = context;
+  const { program } = links;
   const references: DocHeritageReference[] = [];
   const visited = new Set<TypeScript.Declaration>();
 
@@ -1123,7 +1107,7 @@ const buildReferenceTarget = (
 
   return symbol &&
     declaration &&
-    !context.program.isSourceFileDefaultLibrary(declaration.getSourceFile())
+    !context.links.program.isSourceFileDefaultLibrary(declaration.getSourceFile())
     ? {
         name: symbol.getName(),
         filePath: normalizePath(declaration.getSourceFile().fileName),

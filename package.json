@@ -18,7 +18,7 @@
     "prepare": "husky",
     "changeset": "changeset",
     "release:version": "changeset version",
-    "release:check": "pnpm build && node scripts/check-release-artifacts.mjs",
+    "release:check": "pnpm build && node scripts/check-release.mjs",
     "release:publish": "pnpm release:check && changeset publish"
   },
   "devDependencies": {
@@ -34,7 +34,7 @@
     "vue": "^3.5.45"
   },
   "engines": {
-    "node": ">=22.18.0"
+    "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
   },
   "packageManager": "pnpm@12.18.0"
 }

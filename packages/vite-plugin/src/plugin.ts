@@ -59,16 +59,16 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
     return registry;
   };
 
+  const isInsideRoot = (path: string): boolean => {
+    return `${path}/`.startsWith(`${normalizePath(rootDir)}/`);
+  };
+
   /*
    * The dev server watches its root, and adding a path again makes the watcher scan it again, which
    * can miss a file created meanwhile.
    */
   const watchOutsideRoot = (path: string): void => {
-    if (
-      watcher &&
-      !`${path}/`.startsWith(`${normalizePath(rootDir)}/`) &&
-      !watchedOutsideRoot.has(path)
-    ) {
+    if (watcher && !isInsideRoot(path) && !watchedOutsideRoot.has(path)) {
       watchedOutsideRoot.add(path);
       watcher.add(path);
     }
@@ -223,6 +223,11 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
       const missingParents = new Set<string>();
 
       for (const dep of new Set(result.deps.map(normalizePath))) {
+        /* The dev server already watches its root, and so does any missing path's parent there. */
+        if (watcher && isInsideRoot(dep)) {
+          continue;
+        }
+
         if (existsSync(dep)) {
           /*
            * The dev server treats a file from `addWatchFile` as an import and reloads the consumer

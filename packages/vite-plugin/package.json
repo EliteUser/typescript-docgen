@@ -10,14 +10,14 @@
     "vite",
     "vue"
   ],
-  "homepage": "https://github.com/EliteUser/oxc-ts-docgen#readme",
+  "homepage": "https://github.com/EliteUser/typescript-docgen#readme",
   "bugs": {
-    "url": "https://github.com/EliteUser/oxc-ts-docgen/issues"
+    "url": "https://github.com/EliteUser/typescript-docgen/issues"
   },
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/EliteUser/oxc-ts-docgen.git",
+    "url": "https://github.com/EliteUser/typescript-docgen.git",
     "directory": "packages/vite-plugin"
   },
   "files": [

@@ -97,6 +97,6 @@ types, and `--fail-on-diagnostics` failures exit with code 2.
 Published packages support Node.js >=22.13.0 and ESM-first projects. CommonJS
 entry points are also emitted for tooling that still requires them.
 
-See the [repository README](https://github.com/EliteUser/oxc-ts-docgen#readme)
+See the [repository README](https://github.com/EliteUser/typescript-docgen#readme)
 for the full schema, configuration, and resolution behavior reference. Report problems in the
-[issue tracker](https://github.com/EliteUser/oxc-ts-docgen/issues).
+[issue tracker](https://github.com/EliteUser/typescript-docgen/issues).

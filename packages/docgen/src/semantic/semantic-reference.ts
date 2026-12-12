@@ -20,7 +20,6 @@ type SemanticReferenceContext = {
 
 type LinkReferenceTargetOptions = {
   context: SemanticReferenceContext;
-  links: SemanticReferenceLinks;
   located: TypeScript.Symbol | undefined;
   name: string;
 };
@@ -34,7 +33,6 @@ type BuildSemanticReferenceOptions = {
 
 type RecordMissingModuleOptions = {
   context: SemanticReferenceContext;
-  links: SemanticReferenceLinks;
   located: TypeScript.Symbol | undefined;
 };
 
@@ -107,9 +105,9 @@ export const findModuleSpecifier = (
  * Reports the import that leaves a reference without a target.
  */
 export const recordMissingModule = (options: RecordMissingModuleOptions): void => {
-  const { context, links, located } = options;
+  const { context, located } = options;
 
-  const { ts, checker } = context;
+  const { ts, checker, links } = context;
 
   let current = located;
 
@@ -133,19 +131,19 @@ export const recordMissingModule = (options: RecordMissingModuleOptions): void =
 const linkReferenceTarget = (
   options: LinkReferenceTargetOptions,
 ): DocTypeReferenceTarget | undefined => {
-  const { context, links, located, name } = options;
+  const { context, located, name } = options;
 
-  const { ts, checker, config } = context;
+  const { ts, checker, config, links } = context;
   recordMissingModule({
     context,
-    links,
     located,
   });
   const symbol =
     located && located.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(located) : located;
   const declaration = symbol?.declarations?.find(
-    (candidate): candidate is SemanticTargetDeclaration =>
-      isSemanticTargetDeclaration(ts, candidate),
+    (candidate): candidate is SemanticTargetDeclaration => {
+      return isSemanticTargetDeclaration(ts, candidate);
+    },
   );
 
   if (!symbol || !declaration) {
@@ -183,10 +181,9 @@ const linkReferenceTarget = (
 export const buildSemanticReference = (options: BuildSemanticReferenceOptions): DocType => {
   const { context, symbol, name, typeArguments } = options;
 
-  const { links, config } = context;
+  const { config } = context;
   const target = linkReferenceTarget({
     context,
-    links,
     located: symbol,
     name,
   });

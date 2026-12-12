@@ -191,7 +191,7 @@ export const buildSemanticDocType = (options: BuildSemanticDocTypeOptions): DocT
   }
 
   if (context.checker.isArrayType(type)) {
-    const elementType = getTypeArgument(type, 0);
+    const elementType = getFirstTypeArgument(type);
 
     return createArrayDocType(
       elementType
@@ -420,8 +420,8 @@ const isProjectAlias = (context: SemanticResolverContext, type: TypeScript.Type)
   );
 };
 
-const getTypeArgument = (type: TypeScript.Type, index: number): TypeScript.Type | undefined => {
-  return (type as TypeScript.TypeReference).typeArguments?.[index];
+const getFirstTypeArgument = (type: TypeScript.Type): TypeScript.Type | undefined => {
+  return (type as TypeScript.TypeReference).typeArguments?.[0];
 };
 
 const isBooleanLiteralUnion = (ts: typeof TypeScript, type: TypeScript.Type): boolean => {

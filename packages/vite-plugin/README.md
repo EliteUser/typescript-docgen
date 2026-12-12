@@ -125,7 +125,7 @@ the default React preset entirely.
   Set `cache: false` when `propFilter` or `tags` read values from outside their
   own code.
 
-See the [repository README](https://github.com/EliteUser/oxc-ts-docgen#readme)
+See the [repository README](https://github.com/EliteUser/typescript-docgen#readme)
 for the full configuration and schema reference.
 
 ## Troubleshooting
@@ -142,4 +142,4 @@ Published packages support Node.js >=22.13.0. The Vite plugin declares support
 for Vite 7 and 8 through its peer dependency range.
 
 Report adapter problems in the
-[issue tracker](https://github.com/EliteUser/oxc-ts-docgen/issues).
+[issue tracker](https://github.com/EliteUser/typescript-docgen/issues).

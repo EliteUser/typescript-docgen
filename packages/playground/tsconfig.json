@@ -9,15 +9,15 @@
     "verbatimModuleSyntax": true,
     "moduleDetection": "force",
     "noEmit": true,
-    "tsBuildInfoFile": "../node_modules/.cache/tsc/playground.tsbuildinfo",
+    "tsBuildInfoFile": "../../node_modules/.cache/tsc/playground.tsbuildinfo",
     "paths": {
-      "@synthfall/typescript-docgen": ["../packages/docgen/src/index.ts"],
-      "@synthfall/typescript-docgen-vite": ["../packages/vite-plugin/src/index.ts"]
+      "@synthfall/typescript-docgen": ["../docgen/src/index.ts"],
+      "@synthfall/typescript-docgen-vite": ["../vite-plugin/src/index.ts"]
     },
     "strict": true,
     "erasableSyntaxOnly": true,
     "jsx": "react-jsx"
   },
-  "references": [{ "path": "../packages/docgen" }, { "path": "../packages/vite-plugin" }],
+  "references": [{ "path": "../docgen" }, { "path": "../vite-plugin" }],
   "include": ["src"]
 }

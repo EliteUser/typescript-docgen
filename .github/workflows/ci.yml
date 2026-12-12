@@ -79,7 +79,7 @@ jobs:
           package-manager-cache: false
 
       - name: Check packed consumer
-        run: DOCGEN_VITE_VERSION=${{ matrix.vite }} node scripts/check-release-artifacts.mjs
+        run: DOCGEN_VITE_VERSION=${{ matrix.vite }} node scripts/check-release.mjs
 
   performance:
     name: Performance budgets (Node 22.18)

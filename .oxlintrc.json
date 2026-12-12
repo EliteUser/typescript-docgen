@@ -20,7 +20,7 @@
       }
     },
     {
-      "files": ["packages/docgen/tests/fixtures/**", "playground/src/examples/**"],
+      "files": ["packages/docgen/tests/fixtures/**", "packages/playground/src/examples/**"],
       "rules": {
         "typescript/consistent-type-definitions": "off"
       }

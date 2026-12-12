@@ -1,5 +1,6 @@
 import type { DocgenConfig } from "../config";
 import type { SemanticExportedType } from "./semantic-exports.types";
+import type { SemanticTargetDeclaration } from "./semantic-reference.types";
 import type { TypeScriptSemanticService } from "./semantic-service";
 
 import { isExternalPath, normalizePath } from "../utils";
@@ -93,13 +94,14 @@ export const resolveSemanticExport = (
     symbol = checker.getImmediateAliasedSymbol(symbol);
   }
 
-  const declaration = symbol?.declarations?.find((candidate) =>
-    isSemanticTargetDeclaration(ts, candidate),
+  const declaration = symbol?.declarations?.find(
+    (candidate): candidate is SemanticTargetDeclaration => {
+      return isSemanticTargetDeclaration(ts, candidate);
+    },
   );
 
   if (
     !declaration ||
-    !isSemanticTargetDeclaration(ts, declaration) ||
     (config.externalTypes !== "resolve" && isExternalPath(declaration.getSourceFile().fileName))
   ) {
     hasSyntaxError(deps);

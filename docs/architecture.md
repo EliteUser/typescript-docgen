@@ -40,10 +40,10 @@ render it.
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `packages/docgen`      | Core schema generation on the TypeScript checker, config, project cache, schema dependencies, CLI, and `getDocs()` runtime stub.           |
 | `packages/vite-plugin` | Vite lifecycle, call scanning, transforms, Vue SFC script support, registry, consumer graph, HMR invalidation, and virtual schema modules. |
-| `playground`           | Development app and curated schema-rendering UI.                                                                                           |
+| `packages/playground`  | Private development app and curated schema-rendering UI.                                                                                   |
 
 Published packages support Node.js >=22.13.0. Workspace tooling requires
-Node.js >=22.18.0.
+Node.js ^22.18.0, ^24.11.0, or >=26.0.0.
 
 ## Source Layout
 

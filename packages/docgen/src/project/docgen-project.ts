@@ -205,12 +205,15 @@ export class DocgenProject {
     this.diskCache?.clear();
     this.imports.clear();
     this.resolver.reloadProjectConfig();
-    const keys = this.schemaCache.getAttemptedKeys();
-    this.rebuild(keys);
+    const keys = this.schemaCache.getAttemptedKeys().sort();
+
+    for (const key of keys) {
+      this.schemaCache.rebuildEntry(key);
+    }
 
     return {
       kind: "config",
-      affectedKeys: keys.sort(),
+      affectedKeys: keys,
     };
   }
 

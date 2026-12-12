@@ -1,23 +1,12 @@
-import { resolveConfig } from "@synthfall/typescript-docgen";
-import { rmSync } from "node:fs";
 import { afterAll, describe, it } from "vitest";
 
 import { assertMedianUnder } from "../../../docgen/tests/support/perf.test-utils";
-import { TypeRegistry } from "../../src/registry";
 import { transformGetDocs } from "../../src/transform";
-import { createTransformProjectFixture } from "../support/transform-project-fixture.test-utils";
+import { createWarmTransformProject } from "../support/transform-project-fixture.test-utils";
 
-const fixture = createTransformProjectFixture();
-const registry = new TypeRegistry(resolveConfig());
-registry.getSchema("TargetProps", fixture.targetFile);
+const { fixture, registry, dispose } = createWarmTransformProject();
 
-afterAll(() => {
-  registry.dispose();
-  rmSync(fixture.root, {
-    force: true,
-    recursive: true,
-  });
-});
+afterAll(dispose);
 
 describe("[Performance] Vite transform budget", () => {
   it("Keeps a warm inline transform under 50 ms", () => {

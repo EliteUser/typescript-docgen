@@ -108,6 +108,14 @@ export const scanGetDocsModule = (program: Program, source: string): GetDocsScan
     usageByStart.set(stmt.start, usage);
   }
 
+  /* A getDocs() call is bound to one of these imports. */
+  if (getDocsImports.length === 0) {
+    return {
+      calls,
+      getDocsImports,
+    };
+  }
+
   const scopeTracker = new ScopeTracker({ preserveExitedScopes: true });
   walk(program, {
     scopeTracker,

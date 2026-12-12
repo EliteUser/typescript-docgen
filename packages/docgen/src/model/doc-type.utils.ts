@@ -5,7 +5,7 @@ import { createUnionDocType } from "./doc-type.factory";
 type MergeUnionPropertiesOptions = {
   target: DocProperty[];
   additions: DocProperty[];
-  normalize?: (property: DocProperty) => DocProperty;
+  normalize: (property: DocProperty) => DocProperty;
 };
 
 type RemoveIntrinsicUnionMembersOptions = {
@@ -88,7 +88,7 @@ const mergeUnionDocProperty = (left: DocProperty, right: DocProperty): DocProper
  * Merges properties of object union members by name; repeated names become union-typed properties.
  */
 export const mergeUnionProperties = (options: MergeUnionPropertiesOptions): void => {
-  const { target, additions, normalize = (property) => property } = options;
+  const { target, additions, normalize } = options;
 
   for (const property of additions) {
     const existingIndex = target.findIndex((candidate) => candidate.name === property.name);

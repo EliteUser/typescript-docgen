@@ -93,6 +93,11 @@ type ScriptState = ScriptContent & {
    * The program asked for the file. A file known only from a file event is outside it.
    */
   inProgram: boolean;
+
+  /**
+   * Whether the snapshot declares ambient types, once asked. A snapshot never changes.
+   */
+  hasAmbientTypes?: boolean;
 };
 
 export const createSemanticProjectCache = (): SemanticProjectCache => {
@@ -327,27 +332,18 @@ export class TypeScriptSemanticService {
       this.updateRootFile(normalized, snapshot !== undefined);
     }
 
-    this.scripts.set(normalized, {
+    const next: ScriptState = {
       version: (previous?.version ?? 0) + 1,
       ...content,
       inProgram: previous?.inProgram ?? false,
-    });
+    };
+    this.scripts.set(normalized, next);
 
     return (
       isScript &&
       (previous?.inProgram || this.rootFiles.has(normalized)) &&
-      [previous?.snapshot, snapshot].some((state) => {
-        return (
-          state &&
-          declaresAmbientTypes(
-            this.ts,
-            this.ts.createSourceFile(
-              normalized,
-              state.getText(0, state.getLength()),
-              this.ts.ScriptTarget.Latest,
-            ),
-          )
-        );
+      [previous, next].some((state) => {
+        return state !== undefined && this.hasAmbientTypes(normalized, state);
       })
     );
   }
@@ -517,6 +513,24 @@ export class TypeScriptSemanticService {
   private getScriptVersion(fileName: string): number {
     return this.getOrLoadScript(fileName)?.version ?? 0;
   }
+  private hasAmbientTypes(fileName: string, state: ScriptState): boolean {
+    const { snapshot } = state;
+
+    if (!snapshot) {
+      return false;
+    }
+
+    state.hasAmbientTypes ??= declaresAmbientTypes(
+      this.ts,
+      this.ts.createSourceFile(
+        fileName,
+        snapshot.getText(0, snapshot.getLength()),
+        this.ts.ScriptTarget.Latest,
+      ),
+    );
+
+    return state.hasAmbientTypes;
+  }
   private getOrLoadScript(fileName: string): ScriptState | undefined {
     const normalized = normalizePath(resolve(fileName));
     const existing = this.scripts.get(normalized);
@@ -603,7 +617,7 @@ const readProjectConfig = (
     });
   }
 
-  const read = parseTypeScriptConfigJson(tsconfigFile);
+  const read = parseTypeScriptConfigJson(ts, tsconfigFile);
 
   if (read.error) {
     return unreadable({
@@ -711,12 +725,12 @@ const isMissingFileError = (error: unknown): boolean => {
 };
 
 const parseTypeScriptConfigJson = (
+  ts: typeof TypeScript,
   filePath: string,
 ): {
   config?: unknown;
   error?: string;
 } => {
-  const ts = loadTypeScript();
   const read = ts.readConfigFile(filePath, ts.sys.readFile);
 
   return read.error

@@ -2,7 +2,12 @@ import type { SFCScriptBlock } from "@vue/compiler-sfc";
 
 import { parse } from "@vue/compiler-sfc";
 
-import type { ScriptLang, TransformGetDocsOptions, TransformResult } from "./transform.types";
+import type {
+  ScriptLang,
+  TransformEdit,
+  TransformGetDocsOptions,
+  TransformResult,
+} from "./transform.types";
 
 import { applyTransformPlan, planGetDocsTransform } from "./transform";
 import { createVirtualBindingAllocator } from "./transform-writer";
@@ -30,11 +35,7 @@ export const transformVueSfcGetDocs = (
     })
     .sort((a, b) => a.loc.start.offset - b.loc.start.offset);
   const deps: string[] = [];
-  const edits: Array<{
-    start: number;
-    end: number;
-    content: string;
-  }> = [];
+  const edits: TransformEdit[] = [];
   const allocateVirtualBinding = createVirtualBindingAllocator(code);
   let hasPlan = false;
 

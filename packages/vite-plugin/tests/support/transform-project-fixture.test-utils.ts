@@ -1,19 +1,48 @@
-import { writeFileSync } from "node:fs";
+import { resolveConfig } from "@synthfall/typescript-docgen";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { ScaledProject } from "../../../docgen/tests/support/perf.test-utils";
 
 import { writeScaledProject } from "../../../docgen/tests/support/perf.test-utils";
+import { TypeRegistry } from "../../src/registry";
 
-export type TransformProjectFixture = ScaledProject & {
+type TransformProjectFixture = ScaledProject & {
   consumerFile: string;
   consumerCode: string;
+};
+
+type WarmTransformProject = {
+  fixture: TransformProjectFixture;
+  registry: TypeRegistry;
+  dispose: () => void;
+};
+
+/**
+ * The transform project with a registry that has already built the target schema.
+ */
+export const createWarmTransformProject = (): WarmTransformProject => {
+  const fixture = createTransformProjectFixture();
+  const registry = new TypeRegistry(resolveConfig());
+  registry.getSchema("TargetProps", fixture.targetFile);
+
+  return {
+    fixture,
+    registry,
+    dispose: () => {
+      registry.dispose();
+      rmSync(fixture.root, {
+        force: true,
+        recursive: true,
+      });
+    },
+  };
 };
 
 /**
  * The core scaled project plus a consumer module that requests its target type.
  */
-export const createTransformProjectFixture = (): TransformProjectFixture => {
+const createTransformProjectFixture = (): TransformProjectFixture => {
   const project = writeScaledProject(100);
   const consumerFile = join(project.root, "src", "consumer.ts");
   const consumerCode = [
