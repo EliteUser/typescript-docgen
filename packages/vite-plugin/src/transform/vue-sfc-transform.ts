@@ -1,160 +1,93 @@
-import type { DocgenConfig } from "@synthfall/oxc-ts-docgen";
+import type { SFCScriptBlock } from "@vue/compiler-sfc";
 
-import type { TransformOptions, TransformResult } from "./transform";
+import { parse } from "@vue/compiler-sfc";
 
-import { transformGetDocs } from "./transform";
+import type {
+  ScriptLang,
+  TransformEdit,
+  TransformGetDocsOptions,
+  TransformResult,
+} from "./transform.types";
 
-type VueScriptLang = "ts" | "tsx" | "js" | "jsx";
+import { applyTransformPlan, planGetDocsTransform } from "./transform";
+import { createVirtualBindingAllocator } from "./transform-writer";
 
-type VueScriptBlock = {
-  /**
-   * Script source without surrounding SFC tags.
-   */
-  code: string;
-  /**
-   * Start offset of the script source in the full SFC.
-   */
-  start: number;
-  /**
-   * End offset of the script source in the full SFC.
-   */
-  end: number;
-  /**
-   * Parser language inferred from the script tag.
-   */
-  lang: VueScriptLang;
-};
-
-type VueScriptReplacement = {
-  /**
-   * Start offset of the script source in the full SFC.
-   */
-  start: number;
-  /**
-   * End offset of the script source in the full SFC.
-   */
-  end: number;
-  /**
-   * Transformed script source.
-   */
-  code: string;
-};
-
-export type TransformVueSfcGetDocsOptions = {
-  /**
-   * Raw Vue SFC source text.
-   */
-  code: string;
-  /**
-   * Absolute or Vite-normalized Vue SFC module id.
-   */
-  id: string;
-  /**
-   * Docgen config overrides for this transform.
-   */
-  config: Partial<DocgenConfig>;
-  /**
-   * Internal transform services and behavior flags.
-   */
-  options?: TransformOptions;
-};
-
+/**
+ * Plans every inline script block of an SFC against one source-wide virtual binding allocator.
+ */
 export const transformVueSfcGetDocs = (
-  input: TransformVueSfcGetDocsOptions,
+  input: Omit<TransformGetDocsOptions, "lang">,
 ): TransformResult | null => {
-  const { code, id, config, options } = input;
-  const blocks = findVueScriptBlocks(code);
-  if (blocks.length === 0) {
+  const { code, id, options } = input;
+
+  const { descriptor, errors } = parse(code, {
+    filename: id,
+    sourceMap: false,
+  });
+
+  if (errors.length > 0) {
     return null;
   }
 
+  const blocks = [descriptor.script, descriptor.scriptSetup]
+    .filter((block): block is SFCScriptBlock => {
+      return block !== null && !block.src;
+    })
+    .sort((a, b) => a.loc.start.offset - b.loc.start.offset);
   const deps: string[] = [];
-  const virtualModules: string[] = [];
-  const replacements: VueScriptReplacement[] = [];
+  const edits: TransformEdit[] = [];
+  const allocateVirtualBinding = createVirtualBindingAllocator(code);
+  let hasPlan = false;
 
   for (const block of blocks) {
-    const result = transformGetDocs({
-      code: block.code,
-      id,
-      lang: block.lang,
-      config,
-      options,
-    });
-    if (!result) {
+    const lang = getScriptLang(block);
+    const plan =
+      lang &&
+      planGetDocsTransform(
+        {
+          code: block.content,
+          id,
+          lang,
+          options: {
+            ...options,
+            allocateVirtualBinding,
+          },
+        },
+        block.loc.start,
+      );
+
+    if (!plan) {
       continue;
     }
 
-    deps.push(...result.deps);
-    virtualModules.push(...result.virtualModules);
-    replacements.push({
-      start: block.start,
-      end: block.end,
-      code: result.code,
-    });
+    hasPlan = true;
+    deps.push(...plan.deps);
+    const offset = block.loc.start.offset;
+    edits.push(
+      ...plan.edits.map((edit) => {
+        return {
+          start: offset + edit.start,
+          end: offset + edit.end,
+          content: edit.content,
+        };
+      }),
+    );
   }
 
-  if (replacements.length === 0) {
-    return null;
-  }
-
-  let transformed = code;
-  for (let index = replacements.length - 1; index >= 0; index--) {
-    const replacement = replacements[index];
-    transformed =
-      transformed.slice(0, replacement.start) +
-      replacement.code +
-      transformed.slice(replacement.end);
-  }
-
-  return {
-    code: transformed,
-    deps,
-    virtualModules,
-  };
+  return hasPlan
+    ? applyTransformPlan({
+        code,
+        id,
+        plan: {
+          edits,
+          deps,
+        },
+      })
+    : null;
 };
 
-const findVueScriptBlocks = (code: string): VueScriptBlock[] => {
-  const blocks: VueScriptBlock[] = [];
-  const openScriptPattern = /<script\b[^>]*>/gi;
+const getScriptLang = (block: SFCScriptBlock): ScriptLang | undefined => {
+  const lang = (block.lang ?? "js").toLowerCase();
 
-  for (;;) {
-    const openMatch = openScriptPattern.exec(code);
-    if (!openMatch) {
-      break;
-    }
-
-    const openTag = openMatch[0];
-    const contentStart = openMatch.index + openTag.length;
-    const closeScriptPattern = /<\/script\s*>/gi;
-    closeScriptPattern.lastIndex = contentStart;
-    const closeMatch = closeScriptPattern.exec(code);
-    if (!closeMatch) {
-      break;
-    }
-
-    const lang = inferVueScriptLang(openTag);
-    if (lang) {
-      blocks.push({
-        code: code.slice(contentStart, closeMatch.index),
-        start: contentStart,
-        end: closeMatch.index,
-        lang,
-      });
-    }
-
-    openScriptPattern.lastIndex = closeMatch.index + closeMatch[0].length;
-  }
-
-  return blocks;
-};
-
-const inferVueScriptLang = (openTag: string): VueScriptLang | undefined => {
-  const langMatch = openTag.match(/\blang\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
-  const rawLang = (langMatch?.[1] ?? langMatch?.[2] ?? langMatch?.[3] ?? "js").toLowerCase();
-
-  if (rawLang === "ts" || rawLang === "tsx" || rawLang === "js" || rawLang === "jsx") {
-    return rawLang;
-  }
-
-  return undefined;
+  return lang === "ts" || lang === "tsx" || lang === "js" || lang === "jsx" ? lang : undefined;
 };

@@ -1,45 +1,34 @@
 {
-  "name": "@synthfall/oxc-ts-docgen",
+  "name": "@synthfall/typescript-docgen",
   "version": "0.1.0",
   "description": "Core structured TypeScript metadata generator for custom docs UIs.",
   "keywords": [
     "docgen",
     "documentation",
     "metadata",
-    "oxc",
     "typescript"
   ],
+  "homepage": "https://github.com/EliteUser/typescript-docgen#readme",
+  "bugs": {
+    "url": "https://github.com/EliteUser/typescript-docgen/issues"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/EliteUser/oxc-ts-docgen.git",
+    "url": "https://github.com/EliteUser/typescript-docgen.git",
     "directory": "packages/docgen"
   },
-  "bugs": {
-    "url": "https://github.com/EliteUser/oxc-ts-docgen/issues"
-  },
-  "homepage": "https://github.com/EliteUser/oxc-ts-docgen#readme",
   "bin": {
-    "oxc-ts-docgen": "./dist/cli.mjs"
+    "typescript-docgen": "./dist/cli.mjs"
   },
   "files": [
     "dist"
   ],
   "type": "module",
-  "main": "./dist/index.cjs",
-  "module": "./dist/index.mjs",
   "types": "./dist/index.d.mts",
   "exports": {
     ".": {
       "types": "./dist/index.d.mts",
-      "import": {
-        "types": "./dist/index.d.mts",
-        "default": "./dist/index.mjs"
-      },
-      "require": {
-        "types": "./dist/index.d.cts",
-        "default": "./dist/index.cjs"
-      },
       "default": "./dist/index.mjs"
     }
   },
@@ -53,16 +42,12 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@oxc-project/types": "^0.137.0",
-    "comment-parser": "^1.4.7",
-    "oxc-parser": "^0.137.0",
-    "oxc-resolver": "^11.21.3",
     "typescript": "~6.0.3"
   },
   "devDependencies": {
-    "@types/node": "^24.12.4"
+    "@types/node": "^24.19.2"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.13.0"
   }
 }

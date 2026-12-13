@@ -8,5 +8,5 @@
     "rootDir": "../../..",
     "types": ["node", "vitest"]
   },
-  "include": ["**/*.test.ts", "**/*.bench.ts"]
+  "include": ["**/*.test.ts", "**/*.bench.ts", "**/*.perf.ts"]
 }

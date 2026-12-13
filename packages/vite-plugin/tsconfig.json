@@ -11,9 +11,9 @@
     "declaration": true,
     "declarationMap": true,
     "sourceMap": true,
-    "outDir": "./dist",
+    "outDir": "../../node_modules/.cache/tsc/vite-plugin",
     "paths": {
-      "@synthfall/oxc-ts-docgen": ["../docgen/src/index.ts"]
+      "@synthfall/typescript-docgen": ["../docgen/src/index.ts"]
     },
     "strict": true,
     "noUnusedLocals": true,

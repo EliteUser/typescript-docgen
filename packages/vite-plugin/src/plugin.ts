@@ -1,91 +1,175 @@
-import type { DocgenConfig, DocgenProjectDiagnostic } from "@synthfall/oxc-ts-docgen";
-import type { ModuleNode, Plugin } from "vite";
+import type { EnvironmentModuleNode, Plugin, ViteDevServer } from "vite";
 
-import { resolveConfig } from "@synthfall/oxc-ts-docgen";
-import { basename, isAbsolute, resolve as resolvePath } from "node:path";
+import { formatDocgenDiagnostic, resolveConfig } from "@synthfall/typescript-docgen";
+import { existsSync } from "node:fs";
+import { dirname, isAbsolute, resolve as resolvePath } from "node:path";
 
-import type { TransformOptions } from "./transform/transform";
+import type { DocgenPluginOptions } from "./plugin.types";
+import type { TransformOptions } from "./transform";
 
-import { TypeRegistry } from "./registry/type-registry";
-import { transformGetDocs } from "./transform/transform";
-import { transformVueSfcGetDocs } from "./transform/vue-sfc-transform";
-import { normalizePath } from "./utils/path-utils";
-export type DocgenPluginOptions = Partial<DocgenConfig> & {
-  /**
-   * Startup indexing and eager schema build policy for the Vite registry.
-   */
-  buildMode?: "indexOnly" | "eagerPublic" | "eagerAll";
-  /**
-   * Emits schema inline or through Vite virtual modules.
-   */
-  outputMode?: "inline" | "virtual";
+import { ErrorMessages, PLUGIN, WarningMessages } from "./plugin.constants";
+import { TypeRegistry } from "./registry";
+import {
+  transformGetDocs,
+  createInlineSchemaReplacement,
+  isVirtualDocModuleId,
+  parseVirtualDocModuleId,
+  toResolvedVirtualDocModuleId,
+  transformVueSfcGetDocs,
+} from "./transform";
+import { normalizePath } from "./utils";
+
+type HotUpdate = {
+  filePath: string;
+  timestamp: number;
+  ids: string[];
 };
+
+type CreateRegistryOptions = {
+  options: DocgenPluginOptions;
+  rootDir: string;
+  cacheDir: string | undefined;
+};
+
 export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
   let registry: TypeRegistry | undefined;
   let rootDir = "";
+  let cacheDir: string | undefined;
   let command: "build" | "serve" = "serve";
-  const consumerToVirtualModules = new Map<string, Set<string>>();
-  const disposeRegistry = () => {
+  let watcher: ViteDevServer["watcher"] | undefined;
+  let lastHotUpdate: HotUpdate | undefined;
+  const watchedOutsideRoot = new Set<string>();
+
+  const disposeRegistry = (): void => {
     registry?.dispose();
     registry = undefined;
+    watcher = undefined;
+    watchedOutsideRoot.clear();
+    lastHotUpdate = undefined;
   };
-  const getRegistry = () => {
-    if (!registry) {
-      registry = createRegistry(options, rootDir);
-    }
+
+  /* Hooks that run before buildStart get a lazily created registry. */
+  const getRegistry = (): TypeRegistry => {
+    registry ??= createRegistry({
+      options,
+      rootDir,
+      cacheDir,
+    });
+
     return registry;
   };
+
+  const isInsideRoot = (path: string): boolean => {
+    return `${path}/`.startsWith(`${normalizePath(rootDir)}/`);
+  };
+
+  /*
+   * The dev server watches its root, and adding a path again makes the watcher scan it again, which
+   * can miss a file created meanwhile.
+   */
+  const watchOutsideRoot = (path: string): void => {
+    if (watcher && !isInsideRoot(path) && !watchedOutsideRoot.has(path)) {
+      watchedOutsideRoot.add(path);
+      watcher.add(path);
+    }
+  };
+
+  /* Vite calls hotUpdate once per environment for the same file event; refresh core only once. */
+  const affectedModuleIds = (filePath: string, timestamp: number): string[] => {
+    const normalizedFile = normalizePath(filePath);
+
+    if (lastHotUpdate?.filePath === normalizedFile && lastHotUpdate.timestamp === timestamp) {
+      return lastHotUpdate.ids;
+    }
+
+    const ids = getRegistry().invalidateFile(filePath);
+
+    lastHotUpdate = {
+      filePath: normalizedFile,
+      timestamp,
+      ids,
+    };
+
+    return ids;
+  };
+
   return {
-    name: "oxc-ts-docgen",
+    name: PLUGIN.NAME,
     enforce: "pre",
     configResolved(resolved) {
       rootDir = resolved.root;
       command = resolved.command;
-      registry = createRegistry(options, rootDir);
+      cacheDir = command === "serve" && options.cache !== false ? resolved.cacheDir : undefined;
     },
     configureServer(server) {
+      watcher = server.watcher;
       server.httpServer?.once("close", disposeRegistry);
     },
     resolveId(id) {
-      if (isVirtualDocModuleId(id)) {
-        return toResolvedVirtualDocModuleId(id);
-      }
-
-      return null;
+      return isVirtualDocModuleId(id) ? toResolvedVirtualDocModuleId(id) : null;
     },
     load(id) {
       const request = parseVirtualDocModuleId(id);
+
       if (!request) {
         return null;
       }
 
       const activeRegistry = getRegistry();
+
       if (request.configHash !== activeRegistry.getConfigHash()) {
         throw new Error(
-          `@synthfall/oxc-ts-docgen-vite virtual schema module config hash ${request.configHash} does not match active config ${activeRegistry.getConfigHash()}.`,
+          ErrorMessages.CONFIG_HASH_MISMATCH(request.configHash, activeRegistry.getConfigHash()),
         );
       }
+
+      /*
+       * A virtual module consumes its type. An id whose getDocs call was removed stays registered
+       * until it is loaded again, which at worst invalidates it once more.
+       */
+      activeRegistry.registerConsumer({
+        consumerModule: id,
+        typeName: request.typeName,
+        sourceFile: request.sourceFile,
+      });
+
       const schema = activeRegistry.getSchema(request.typeName, request.sourceFile);
+
       if (!schema) {
         throw new Error(
-          `@synthfall/oxc-ts-docgen-vite could not load virtual schema module for ${request.typeName} from ${request.sourceFile}.`,
+          ErrorMessages.VIRTUAL_MODULE_NOT_LOADED(request.typeName, request.sourceFile),
         );
       }
-      const json = JSON.stringify(schema);
-      return `export default JSON.parse(${JSON.stringify(json)});`;
+
+      return `export default ${createInlineSchemaReplacement(schema)};`;
     },
     buildStart() {
-      const activeRegistry = getRegistry();
-      activeRegistry.initialize(rootDir);
-      const diagnostics = formatResolverDiagnostics(activeRegistry);
+      /*
+       * A `vite build --watch` rebuild keeps the project, which `watchChange` keeps current; any
+       * other build starts from a fresh one.
+       */
+      if (!registry || !this.meta.watchMode) {
+        registry?.dispose();
+        lastHotUpdate = undefined;
+        registry = createRegistry({
+          options,
+          rootDir,
+          cacheDir,
+        });
+      }
+
+      /* Only the project setup applies to every build; a schema's own diagnostics come with it. */
+      const diagnostics = registry
+        .getDiagnostics()
+        .filter((diagnostic) => diagnostic.code.startsWith("tsconfig-"))
+        .map(formatDocgenDiagnostic);
+
       if (diagnostics.length === 0) {
         return;
       }
 
-      const message = [
-        "@synthfall/oxc-ts-docgen-vite resolver diagnostics:",
-        ...diagnostics.map((diagnostic) => `- ${diagnostic}`),
-      ].join("\n");
+      const message = formatMessages(WarningMessages.RESOLVER_DIAGNOSTICS_TITLE, diagnostics);
+
       if (command === "build") {
         throw new Error(message);
       }
@@ -94,124 +178,121 @@ export const docgenPlugin = (options: DocgenPluginOptions = {}): Plugin => {
     },
     transform(code, id) {
       const transformKind = getTransformKind(id);
-      if (!transformKind) {
-        return null;
-      }
 
-      if (id.includes("node_modules")) {
+      if (!transformKind || id.includes("node_modules")) {
         return null;
       }
 
       const activeRegistry = getRegistry();
+
       activeRegistry.clearConsumer(id);
-      clearVirtualModules({
-        map: consumerToVirtualModules,
-        consumerModule: id,
-      });
+
+      if (!code.includes("getDocs")) {
+        return null;
+      }
+
       const unresolvedMessages: string[] = [];
       const transformOptions: TransformOptions = {
-        registry: activeRegistry,
+        compiler: activeRegistry,
         failOnUnresolved: command === "build",
-        onUnresolved: (messages: string[]) => unresolvedMessages.push(...messages),
-        outputMode: options.outputMode ?? "inline",
-        createVirtualModuleId: (request) => {
-          const { sourceFile, typeName } = request;
-
-          return createVirtualDocModuleId({
-            sourceFile,
-            typeName,
-            configHash: activeRegistry.getConfigHash(),
-          });
+        onUnresolved: (messages: string[]) => {
+          unresolvedMessages.push(...messages);
         },
+        outputMode: options.outputMode ?? "inline",
       };
-      const result =
-        transformKind === "vue"
-          ? transformVueSfcGetDocs({
-              code,
-              id,
-              config: options,
-              options: transformOptions,
-            })
-          : transformGetDocs({
-              code,
-              id,
-              config: options,
-              options: transformOptions,
-            });
+      const transform = transformKind === "vue" ? transformVueSfcGetDocs : transformGetDocs;
+      const result = transform({
+        code,
+        id,
+        options: transformOptions,
+      });
+
       if (unresolvedMessages.length > 0 && command === "serve") {
         this.warn(
-          [
-            `@synthfall/oxc-ts-docgen-vite left unresolved getDocs() calls in ${id}.`,
-            ...[...new Set(unresolvedMessages)].map((message) => `- ${message}`),
-          ].join("\n"),
+          formatMessages(WarningMessages.UNRESOLVED_CALLS_TITLE(id), [
+            ...new Set(unresolvedMessages),
+          ]),
         );
       }
+
       if (!result) {
         return null;
       }
 
       const addWatchFile = this.addWatchFile;
-      if (typeof addWatchFile === "function") {
-        for (const dep of new Set(result.deps.map(normalizePath))) {
-          addWatchFile.call(this, dep);
+      const missingParents = new Set<string>();
+
+      for (const dep of new Set(result.deps.map(normalizePath))) {
+        /* The dev server already watches its root, and so does any missing path's parent there. */
+        if (watcher && isInsideRoot(dep)) {
+          continue;
+        }
+
+        if (existsSync(dep)) {
+          /*
+           * The dev server treats a file from `addWatchFile` as an import and reloads the consumer
+           * on any change to it, whether its schema changed or not.
+           */
+          if (watcher) {
+            watchOutsideRoot(dep);
+          } else if (typeof addWatchFile === "function") {
+            addWatchFile.call(this, dep);
+          }
+        } else {
+          missingParents.add(dirname(dep));
         }
       }
 
-      if (result.virtualModules.length > 0) {
-        consumerToVirtualModules.set(
-          normalizePath(id),
-          new Set(result.virtualModules.map(toResolvedVirtualDocModuleId)),
-        );
+      for (let parent of missingParents) {
+        while (!existsSync(parent) && dirname(parent) !== parent) {
+          parent = dirname(parent);
+        }
+
+        watchOutsideRoot(parent);
       }
+
       return {
         code: result.code,
-        map: null,
+        map: result.map,
       };
     },
-    handleHotUpdate(ctx) {
-      const activeRegistry = getRegistry();
-      const affectedConsumers = isTsconfigFile(ctx.file)
-        ? activeRegistry.rebuild(rootDir)
-        : activeRegistry.invalidateFile(ctx.file);
-      if (affectedConsumers.length === 0) {
-        return;
-      }
+    hotUpdate(ctx) {
+      const graph = this.environment.moduleGraph;
+      const extraModules: EnvironmentModuleNode[] = [];
+      const invalidatedModules = new Set<EnvironmentModuleNode>();
 
-      const extraModules: ModuleNode[] = [];
-      const invalidatedModules = new Set<ModuleNode>();
-      for (const consumerId of affectedConsumers) {
-        const virtualIds = consumerToVirtualModules.get(normalizePath(consumerId));
-        if (virtualIds) {
-          for (const virtualId of virtualIds) {
-            const virtualMod = ctx.server.moduleGraph.getModuleById(virtualId);
-            if (virtualMod) {
-              ctx.server.moduleGraph.invalidateModule(
-                virtualMod,
-                invalidatedModules,
-                ctx.timestamp,
-                true,
-              );
-              extraModules.push(virtualMod);
-            }
-          }
-        }
-        const mod = ctx.server.moduleGraph.getModuleById(consumerId);
+      for (const id of affectedModuleIds(ctx.file, ctx.timestamp)) {
+        const mod = graph.getModuleById(id);
+
         if (mod) {
-          ctx.server.moduleGraph.invalidateModule(mod, invalidatedModules, ctx.timestamp, true);
+          graph.invalidateModule(mod, invalidatedModules, ctx.timestamp, true);
           extraModules.push(mod);
         }
       }
+
       if (extraModules.length > 0) {
-        return [...(ctx.modules ?? []), ...extraModules];
+        return [...ctx.modules, ...extraModules];
+      }
+    },
+    watchChange(id) {
+      /* The dev server reports changes through `hotUpdate`. */
+      if (command === "build") {
+        registry?.invalidateFile(id);
       }
     },
     buildEnd() {
+      if (command === "build" && !this.meta.watchMode) {
+        disposeRegistry();
+      }
+    },
+    closeWatcher() {
       if (command === "build") {
         disposeRegistry();
       }
     },
   };
 };
+
 const getTransformKind = (id: string): "module" | "vue" | undefined => {
   if (id.includes("?")) {
     return undefined;
@@ -221,107 +302,27 @@ const getTransformKind = (id: string): "module" | "vue" | undefined => {
     return "vue";
   }
 
-  return id.match(/\.[jt]sx?$/) ? "module" : undefined;
-};
-const formatResolverDiagnostics = (registry: TypeRegistry): string[] => {
-  return registry
-    .getDiagnostics()
-    .filter((diagnostic) => diagnostic.code !== "module-resolution-failed")
-    .map(formatDocgenDiagnostic);
+  return /\.[jt]sx?$/.test(id) ? "module" : undefined;
 };
 
-const formatDocgenDiagnostic = (diagnostic: DocgenProjectDiagnostic): string => {
-  const fileLabel = diagnostic.code.startsWith("tsconfig") ? "tsconfig" : "file";
-  const details = [
-    `[${diagnostic.code}] ${diagnostic.message}`,
-    diagnostic.filePath ? `${fileLabel}: ${diagnostic.filePath}` : undefined,
-    diagnostic.specifier ? `specifier: ${diagnostic.specifier}` : undefined,
-    diagnostic.importer ? `importer: ${diagnostic.importer}` : undefined,
-    diagnostic.cause ? `cause: ${diagnostic.cause}` : undefined,
-  ].filter(Boolean);
-  return details.join(" ");
+const formatMessages = (title: string, messages: string[]): string => {
+  return [`${PLUGIN.MESSAGE_PREFIX} ${title}`, ...messages.map((message) => `- ${message}`)].join(
+    "\n",
+  );
 };
-const isTsconfigFile = (filePath: string): boolean => {
-  const name = basename(filePath);
-  return name === "tsconfig.json" || (name.startsWith("tsconfig.") && name.endsWith(".json"));
-};
-const resolvePluginOptions = (
-  options: DocgenPluginOptions,
-  rootDir: string,
-): Partial<DocgenConfig> => {
-  const { buildMode: _buildMode, outputMode: _outputMode, ...configOptions } = options;
-  if (!configOptions.tsconfig || isAbsolute(configOptions.tsconfig)) {
-    return configOptions;
+
+const createRegistry = (createOptions: CreateRegistryOptions): TypeRegistry => {
+  const { options, rootDir, cacheDir } = createOptions;
+
+  const { outputMode: _outputMode, cache: _cache, ...config } = options;
+
+  if (config.tsconfig && !isAbsolute(config.tsconfig)) {
+    config.tsconfig = resolvePath(rootDir, config.tsconfig);
   }
 
-  return { ...configOptions, tsconfig: resolvePath(rootDir, configOptions.tsconfig) };
-};
-const createRegistry = (options: DocgenPluginOptions, rootDir: string): TypeRegistry => {
-  return new TypeRegistry(resolveConfig(resolvePluginOptions(options, rootDir)), {
-    buildMode: options.buildMode ?? "indexOnly",
+  return new TypeRegistry({
+    config: resolveConfig(config),
+    rootDir,
+    cacheDir,
   });
-};
-const VIRTUAL_DOC_MODULE_PREFIX = "virtual:oxc-ts-docgen/schema";
-const RESOLVED_VIRTUAL_DOC_MODULE_PREFIX = `\0${VIRTUAL_DOC_MODULE_PREFIX}`;
-type CreateVirtualDocModuleIdOptions = {
-  sourceFile: string;
-  typeName: string;
-  configHash: string;
-};
-const createVirtualDocModuleId = (options: CreateVirtualDocModuleIdOptions): string => {
-  const { sourceFile, typeName, configHash } = options;
-  const params = new URLSearchParams({
-    config: configHash,
-    source: sourceFile,
-    type: typeName,
-  });
-  return `${VIRTUAL_DOC_MODULE_PREFIX}?${params.toString()}`;
-};
-const isVirtualDocModuleId = (id: string): boolean => {
-  return id.startsWith(`${VIRTUAL_DOC_MODULE_PREFIX}?`);
-};
-const toResolvedVirtualDocModuleId = (id: string): string => {
-  if (id.startsWith("\0")) {
-    return id;
-  }
-
-  return `\0${id}`;
-};
-const parseVirtualDocModuleId = (
-  id: string,
-):
-  | {
-      configHash: string;
-      sourceFile: string;
-      typeName: string;
-    }
-  | undefined => {
-  const publicId = id.startsWith(RESOLVED_VIRTUAL_DOC_MODULE_PREFIX) ? id.slice(1) : id;
-  if (!isVirtualDocModuleId(publicId)) {
-    return undefined;
-  }
-
-  const params = new URLSearchParams(publicId.slice(VIRTUAL_DOC_MODULE_PREFIX.length + 1));
-  const configHash = params.get("config");
-  const sourceFile = params.get("source");
-  const typeName = params.get("type");
-  if (!configHash || !sourceFile || !typeName) {
-    return undefined;
-  }
-
-  return { configHash, sourceFile, typeName };
-};
-type ClearVirtualModulesOptions = {
-  /**
-   * Consumer module whose generated virtual modules should be forgotten.
-   */
-  consumerModule: string;
-  /**
-   * Consumer-to-virtual-module index.
-   */
-  map: Map<string, Set<string>>;
-};
-const clearVirtualModules = (options: ClearVirtualModulesOptions): void => {
-  const { map, consumerModule } = options;
-  map.delete(normalizePath(consumerModule));
 };

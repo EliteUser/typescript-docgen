@@ -1,428 +1,259 @@
-import type { DocSchemaDependencyRecord } from "../graph/dependency-record-types";
-import type { DocgenConfig } from "../public/config";
-import type { ResolverDiagnostic } from "../resolver/module-resolver";
-import type { ResolutionResult } from "../resolver/resolution-controller";
-import type { DocEntry, DocSchema } from "../schema/doc-schema";
+import { basename, resolve as resolvePath } from "node:path";
+
+import type { DocgenConfig } from "../config";
+import type { DocSchema } from "../schema";
+import type { DocgenProjectDiagnostic } from "../utils";
 import type {
-  ProjectSchemaCacheBuildResult,
-  ProjectSchemaCacheEntry,
-} from "./project-schema-cache";
-import type { ProjectIndexBuildMode, ProjectTypeIndexEntry } from "./project-type-index";
+  DocgenProjectImportedType,
+  DocgenProjectOptions,
+  DocgenProjectRefreshResult,
+  DocgenProjectResolveImportedTypeOptions,
+  DocgenProjectSchemaOptions,
+  DocgenProjectTypeKeyOptions,
+} from "./docgen-project.types";
+import type { ImportRecord } from "./project-disk-cache.types";
+import type { DocgenProjectBuildResult } from "./project-schema-cache.types";
 
-import { createConfigHash } from "../public/config";
-import { TypeResolver } from "../resolver/resolver";
-import { normalizePath } from "../utils/path-utils";
+import { createConfigHash } from "../config";
+import { TypeResolver } from "../resolver";
+import { resolveSemanticExport } from "../semantic";
+import { dedupeDiagnostics, normalizePath } from "../utils";
+import { ProjectDependencyIndex } from "./project-dependency-index";
+import { ProjectDiskCache } from "./project-disk-cache";
 import { ProjectSchemaCache } from "./project-schema-cache";
-import { ProjectTypeIndex } from "./project-type-index";
-
-export type DocgenProjectBuildMode = ProjectIndexBuildMode;
-
-export type DocgenProjectDiagnostic = ResolverDiagnostic;
-
-export type DocgenProjectDependencyRecord = DocSchemaDependencyRecord;
-
-export type DocgenProjectIndexEntry = {
-  /**
-   * Registry/cache key for this indexed type declaration.
-   */
-  key: string;
-  /**
-   * Source file that owns the indexed declaration.
-   */
-  filePath: string;
-  /**
-   * Indexed type declaration name.
-   */
-  typeName: string;
-  /**
-   * Whether callers should eagerly build this declaration after indexing.
-   */
-  startup: boolean;
-};
-
-export type DocgenProjectCacheEntry = {
-  /**
-   * Registry/cache key for this schema entry.
-   */
-  key: string;
-  /**
-   * Source file that owns the cached type declaration.
-   */
-  filePath: string;
-  /**
-   * Cached type declaration name.
-   */
-  typeName: string;
-  /**
-   * Lazily or eagerly built primary doc entry.
-   */
-  entry: DocEntry | undefined;
-  /**
-   * Lazily or eagerly built full doc schema, including related entries.
-   */
-  schema: DocSchema | undefined;
-  /**
-   * Resolution outcome used to build the cached entry.
-   */
-  resolution: ResolutionResult | undefined;
-  /**
-   * Dependency records produced with the cached schema.
-   */
-  dependencyRecords: DocSchemaDependencyRecord[];
-  /**
-   * Diagnostics produced while building the cached schema.
-   */
-  diagnostics: DocgenProjectDiagnostic[];
-};
-
-export type DocgenProjectBuildResult = {
-  /**
-   * Registry/cache key that was requested.
-   */
-  key: string;
-  /**
-   * Current cache entry after the build or cache hit.
-   */
-  cacheEntry: DocgenProjectCacheEntry;
-  /**
-   * Built primary doc entry when resolution succeeds.
-   */
-  entry: DocEntry | undefined;
-  /**
-   * Built full doc schema when resolution succeeds.
-   */
-  schema: DocSchema | undefined;
-  /**
-   * Resolution outcome used to build the primary schema entry.
-   */
-  resolution: ResolutionResult | undefined;
-  /**
-   * Schema dependency records collected during the build.
-   */
-  dependencyRecords: DocSchemaDependencyRecord[];
-  /**
-   * Resolver and semantic setup diagnostics collected during the build.
-   */
-  diagnostics: DocgenProjectDiagnostic[];
-  /**
-   * Whether this result came from rebuilding rather than an existing cache hit.
-   */
-  rebuilt: boolean;
-};
-
-export type DocgenProjectOptions = {
-  /**
-   * Resolved docgen configuration used by all project services.
-   */
-  config: DocgenConfig;
-  /**
-   * Startup indexing and eager schema build policy.
-   */
-  buildMode?: DocgenProjectBuildMode;
-  /**
-   * Stable configuration hash included in type cache keys.
-   */
-  configHash?: string;
-};
-
-export type DocgenProjectProcessFileResult = {
-  /**
-   * Type keys previously indexed for the processed file.
-   */
-  previousKeys: Set<string>;
-  /**
-   * Current indexed declarations discovered in the processed file.
-   */
-  entries: DocgenProjectIndexEntry[];
-  /**
-   * Schema cache build results for newly indexed startup entries.
-   */
-  buildResults: DocgenProjectBuildResult[];
-};
-
-export type DocgenProjectTypeKeyOptions = {
-  /**
-   * Source file that owns the type declaration.
-   */
-  filePath: string;
-  /**
-   * Type declaration name.
-   */
-  typeName: string;
-};
-
-export type DocgenProjectSchemaOptions = {
-  /**
-   * Source file where the requested type is declared.
-   */
-  sourceFile: string;
-  /**
-   * Requested type name.
-   */
-  typeName: string;
-};
-
-export type DocgenProjectResolveImportedTypeOptions = {
-  /**
-   * Import specifier from the consuming module.
-   */
-  specifier: string;
-  /**
-   * Imported type name to resolve.
-   */
-  importedName: string;
-  /**
-   * File that owns the import declaration.
-   */
-  fromFile: string;
-};
-
-export type DocgenProjectResolvedImportedType = {
-  /**
-   * Source file where the imported type declaration was found.
-   */
-  filePath: string;
-  /**
-   * Resolved declaration name, after export aliasing.
-   */
-  typeName: string;
-  /**
-   * Files traversed while resolving the imported type.
-   */
-  sourceFiles: string[];
-};
-
-export type DocgenProjectResolveImportPathOptions = {
-  /**
-   * Import specifier from the consuming module.
-   */
-  specifier: string;
-  /**
-   * File that owns the import declaration.
-   */
-  fromFile: string;
-};
 
 /**
- * Adapter-facing project facade for indexing, schema caching, resolver reuse, diagnostics,
- * dependency records, and semantic service lifecycle.
+ * Adapter-facing project facade for schema caching, resolver reuse, diagnostics, dependencies, and
+ * semantic service lifecycle.
  */
 export class DocgenProject {
   private readonly config: DocgenConfig;
-  private readonly buildMode: DocgenProjectBuildMode;
   private readonly configHash: string;
   private readonly resolver: TypeResolver;
-  private readonly projectIndex: ProjectTypeIndex;
   private readonly schemaCache: ProjectSchemaCache;
+  private readonly dependencyIndex = new ProjectDependencyIndex();
+  private readonly diskCache: ProjectDiskCache | undefined;
+  /**
+   * Resolved imports, by importing file, specifier and name, until a file they depend on changes.
+   */
+  private readonly imports = new Map<string, ImportRecord>();
 
   constructor(options: DocgenProjectOptions) {
-    const { config, buildMode = "eagerAll", configHash = createConfigHash(config) } = options;
+    const { config, cacheDir } = options;
 
     this.config = config;
-    this.buildMode = buildMode;
-    this.configHash = configHash;
+    this.configHash = createConfigHash(config);
     this.resolver = new TypeResolver(config);
-    this.projectIndex = this.createProjectIndex();
-    this.schemaCache = this.createSchemaCache();
-  }
-
-  getConfig(): DocgenConfig {
-    return this.config;
+    this.diskCache = cacheDir
+      ? new ProjectDiskCache({
+          cacheDir,
+          config,
+          resolver: this.resolver,
+        })
+      : undefined;
+    this.schemaCache = new ProjectSchemaCache({
+      config,
+      resolver: this.resolver,
+      dependencyIndex: this.dependencyIndex,
+      diskCache: this.diskCache,
+    });
   }
 
   getConfigHash(): string {
     return this.configHash;
   }
 
-  getIndexedTypeCount(): number {
-    return this.projectIndex.size;
+  /**
+   * Current TypeScript project diagnostics and syntax errors of the files builds have used.
+   * Diagnostics of an individual schema build are returned with that build's result.
+   */
+  getDiagnostics(): DocgenProjectDiagnostic[] {
+    return dedupeDiagnostics(this.resolver.getDiagnostics(!this.diskCache?.isSetupRestored()));
   }
 
-  getBuiltEntryCount(): number {
-    return this.schemaCache.getBuiltEntryCount();
-  }
+  /**
+   * Undefined when the file has no such type and nothing is wrong with it.
+   */
+  getSchemaBuildResult(options: DocgenProjectSchemaOptions): DocgenProjectBuildResult | undefined {
+    const { sourceFile, typeName } = options;
 
-  getDiagnostics(): ResolverDiagnostic[] {
-    const diagnostics: ResolverDiagnostic[] = [];
-    const seen = new Set<string>();
+    const key = this.getTypeKey({
+      filePath: sourceFile,
+      typeName,
+    });
+    const result = this.schemaCache.ensureSchema(key, {
+      filePath: normalizePath(sourceFile),
+      typeName,
+    });
 
-    for (const diagnostic of [
-      ...this.resolver.getDiagnostics(),
-      ...this.schemaCache.getDiagnostics(),
-    ]) {
-      const key = JSON.stringify(diagnostic);
-      if (seen.has(key)) {
-        continue;
-      }
-
-      seen.add(key);
-      diagnostics.push(diagnostic);
-    }
-
-    return diagnostics;
-  }
-
-  initialize(rootDir: string): DocgenProjectBuildResult[] {
-    this.schemaCache.clear();
-    const entries = this.projectIndex.initialize(rootDir);
-    return this.registerIndexedEntries(entries);
-  }
-
-  processFile(filePath: string): DocgenProjectProcessFileResult {
-    const result = this.projectIndex.processFile(normalizePath(filePath));
-    for (const key of result.previousKeys) {
-      this.schemaCache.delete(key);
-    }
-
-    return {
-      ...result,
-      buildResults: this.registerIndexedEntries(result.entries),
-    };
-  }
-
-  invalidateFile(filePath: string): void {
-    this.resolver.invalidateFile(filePath);
-  }
-
-  getFileKeys(filePath: string): Set<string> | undefined {
-    return this.projectIndex.getFileKeys(filePath);
-  }
-
-  keys(): IterableIterator<string> {
-    return this.projectIndex.keys();
-  }
-
-  getCacheEntry(key: string): DocgenProjectCacheEntry | undefined {
-    return mapCacheEntry(this.schemaCache.get(key));
-  }
-
-  hasCacheEntry(key: string): boolean {
-    return this.schemaCache.has(key);
-  }
-
-  deleteEntry(key: string): void {
-    this.schemaCache.delete(key);
-  }
-
-  ensureEntry(key: string): DocgenProjectBuildResult | undefined {
-    return mapBuildResult(this.schemaCache.ensureEntry(key));
-  }
-
-  ensureSchema(key: string): DocgenProjectBuildResult | undefined {
-    return mapBuildResult(this.schemaCache.ensureSchema(key));
-  }
-
-  rebuildEntry(key: string): DocgenProjectBuildResult | undefined {
-    return mapBuildResult(this.schemaCache.rebuildEntry(key));
+    return result.schema || result.diagnostics.length > 0 ? result : undefined;
   }
 
   getSchema(options: DocgenProjectSchemaOptions): DocSchema | undefined {
-    const { sourceFile, typeName } = options;
-    const key = this.getTypeKey({ filePath: sourceFile, typeName });
-    if (!this.hasCacheEntry(key)) {
-      this.processFile(sourceFile);
-    }
+    return this.getSchemaBuildResult(options)?.schema;
+  }
 
-    return this.ensureSchema(key)?.schema;
+  refreshFile(filePath: string): DocgenProjectRefreshResult {
+    const normalizedFile = normalizePath(resolvePath(filePath));
+    this.diskCache?.invalidate(normalizedFile);
+
+    return this.isConfigFile(normalizedFile)
+      ? this.refreshConfigFile()
+      : this.refreshSourceFile(normalizedFile);
   }
 
   getTypeKey(options: DocgenProjectTypeKeyOptions): string {
-    return this.projectIndex.getTypeKey(options);
+    const { filePath, typeName } = options;
+
+    return `${this.configHash}:${normalizePath(filePath)}:${typeName}`;
   }
 
-  resolveImportedTypeSource(
-    options: DocgenProjectResolveImportedTypeOptions,
-  ): DocgenProjectResolvedImportedType | undefined {
-    const resolved = this.resolver.resolveImportedType(options);
-    if (!resolved) {
-      return undefined;
+  /**
+   * Resolves a type a module exports, with the files that decide the answer: the ones traversed, or
+   * the ones whose creation or change could make the type resolvable.
+   */
+  resolveImportedType(options: DocgenProjectResolveImportedTypeOptions): DocgenProjectImportedType {
+    const { specifier, importedName } = options;
+
+    const fromFile = normalizePath(resolvePath(options.fromFile));
+    const key = JSON.stringify([fromFile, specifier, importedName]);
+    const known = this.imports.get(key) ?? this.diskCache?.getImport(key);
+
+    if (known) {
+      this.imports.set(key, known);
+
+      return known.result;
     }
 
-    return {
-      filePath: resolved.filePath,
-      typeName: resolved.decl.id.name,
-      sourceFiles: resolved.sourceFiles,
-    };
-  }
+    const service = this.resolver.getProjectSemanticService(fromFile);
+    const result = resolveSemanticExport({
+      service,
+      config: this.config,
+      ...options,
+    });
 
-  resolveImportedTypeDependencies(options: DocgenProjectResolveImportedTypeOptions): string[] {
-    return this.resolver.resolveImportedTypeDependencies(options);
-  }
+    if (result.status === "resolved") {
+      const record: ImportRecord = {
+        fromFile,
+        result,
+        dependencies: [
+          ...new Set([...result.deps, ...this.resolver.getProjectConfigDependencies(fromFile)]),
+        ],
+      };
+      this.imports.set(key, record);
+      this.diskCache?.recordImport(key, record);
+    }
 
-  resolveImportPath(options: DocgenProjectResolveImportPathOptions): string | undefined {
-    return this.resolver.resolveImportPath(options.specifier, options.fromFile);
+    return result;
   }
 
   dispose(): void {
+    this.diskCache?.dispose();
     this.resolver.dispose();
   }
 
-  private createProjectIndex(): ProjectTypeIndex {
-    return new ProjectTypeIndex({
-      config: this.config,
-      resolver: this.resolver,
-      configHash: this.configHash,
-      buildMode: this.buildMode,
+  /**
+   * The configured tsconfig is a configuration file before it is loaded. Without one, a new
+   * `tsconfig.json` can become the nearest one of any file.
+   */
+  private isConfigFile(filePath: string): boolean {
+    const { tsconfig } = this.config;
+
+    return (
+      this.resolver.isProjectConfigFile(filePath) ||
+      Boolean(this.diskCache?.isConfigFile(filePath)) ||
+      (tsconfig
+        ? filePath === normalizePath(resolvePath(tsconfig))
+        : basename(filePath) === "tsconfig.json")
+    );
+  }
+
+  private refreshSourceFile(filePath: string): DocgenProjectRefreshResult {
+    const dependents = this.dependencyIndex.getDependents(filePath);
+
+    /* A restored session judges ambient files before TypeScript is loaded. */
+    const isAmbient =
+      this.resolver.invalidateFile(filePath) ||
+      Boolean(this.diskCache?.mayDeclareAmbientTypes(filePath));
+    const dropped = [...this.imports].filter(([, record]) => {
+      return isAmbient || record.dependencies.includes(filePath);
+    });
+
+    for (const [key] of dropped) {
+      this.imports.delete(key);
+    }
+
+    if (isAmbient) {
+      this.diskCache?.clear();
+
+      for (const key of this.schemaCache.getAttemptedKeys()) {
+        dependents.add(key);
+      }
+    }
+
+    const changedKeys = this.rebuild([...dependents]);
+
+    return {
+      kind: "source",
+      affectedKeys: [...new Set([...changedKeys, ...this.findMovedImports(dropped)])].sort(),
+    };
+  }
+
+  private refreshConfigFile(): DocgenProjectRefreshResult {
+    this.diskCache?.clear();
+    this.imports.clear();
+    this.resolver.reloadProjectConfig();
+    const keys = this.schemaCache.getAttemptedKeys().sort();
+
+    for (const key of keys) {
+      this.schemaCache.rebuildEntry(key);
+    }
+
+    return {
+      kind: "config",
+      affectedKeys: keys,
+    };
+  }
+
+  /**
+   * Keys of the types the dropped imports led to, for those that now lead elsewhere or nowhere:
+   * their consumers asked for the type through the import, not for the type itself.
+   */
+  private findMovedImports(dropped: [string, ImportRecord][]): string[] {
+    return dropped.flatMap(([key, { fromFile, result: previous }]) => {
+      const [, specifier, importedName] = JSON.parse(key) as [string, string, string];
+      const next = this.resolveImportedType({
+        fromFile,
+        specifier,
+        importedName,
+      });
+      const isSameTarget =
+        next.status === "resolved" &&
+        next.filePath === previous.filePath &&
+        next.typeName === previous.typeName;
+
+      return isSameTarget
+        ? []
+        : [
+            this.getTypeKey({
+              filePath: previous.filePath,
+              typeName: previous.typeName,
+            }),
+          ];
     });
   }
 
-  private createSchemaCache(): ProjectSchemaCache {
-    return new ProjectSchemaCache({
-      config: this.config,
-      resolver: this.resolver,
-    });
-  }
+  /**
+   * Rebuilds the keys and returns those whose outcome changed.
+   */
+  private rebuild(keys: string[]): string[] {
+    const sorted = [...keys].sort();
+    const outcomes = new Map(sorted.map((key) => [key, this.schemaCache.getOutcome(key)]));
 
-  private registerIndexedEntries(entries: ProjectTypeIndexEntry[]): DocgenProjectBuildResult[] {
-    return this.schemaCache.registerAll(entries).map(mapRequiredBuildResult);
+    for (const key of sorted) {
+      this.schemaCache.rebuildEntry(key);
+    }
+
+    return sorted.filter((key) => outcomes.get(key) !== this.schemaCache.getOutcome(key));
   }
 }
-
-const mapCacheEntry = (
-  entry: ProjectSchemaCacheEntry | undefined,
-): DocgenProjectCacheEntry | undefined => {
-  if (!entry) {
-    return undefined;
-  }
-
-  return {
-    key: entry.key,
-    filePath: entry.filePath,
-    typeName: entry.typeName,
-    entry: entry.entry,
-    schema: entry.schema,
-    resolution: entry.resolution,
-    dependencyRecords: entry.dependencyRecords,
-    diagnostics: entry.diagnostics,
-  };
-};
-
-const mapBuildResult = (
-  result: ProjectSchemaCacheBuildResult | undefined,
-): DocgenProjectBuildResult | undefined => {
-  if (!result) {
-    return undefined;
-  }
-
-  return mapRequiredBuildResult(result);
-};
-
-const mapRequiredBuildResult = (
-  result: ProjectSchemaCacheBuildResult,
-): DocgenProjectBuildResult => {
-  const cacheEntry = mapCacheEntry(result.cacheEntry);
-  if (!cacheEntry) {
-    throw new Error("DocgenProject received a schema build result without a cache entry.");
-  }
-
-  return {
-    key: result.key,
-    cacheEntry,
-    entry: result.entry,
-    schema: result.schema,
-    resolution: result.resolution,
-    dependencyRecords: result.dependencyRecords,
-    diagnostics: result.diagnostics,
-    rebuilt: result.rebuilt,
-  };
-};

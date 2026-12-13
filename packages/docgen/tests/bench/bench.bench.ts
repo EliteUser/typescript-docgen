@@ -1,326 +1,74 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { performance } from "node:perf_hooks";
-import { afterAll, describe, bench } from "vitest";
+import { join, resolve } from "node:path";
+import { afterAll, describe, test } from "vitest";
 
-import type { DocgenConfig } from "../../src/index";
+import { resolveConfig } from "../../src/config";
+import { DocgenProject, generateDocs, generateDocsFromSource } from "../../src/index";
+import { TypeResolver } from "../../src/resolver";
+import { buildDocSchema } from "../../src/schema";
+import { writeScaledProject } from "../support/perf.test-utils";
+import { writeFiles } from "../support/project.test-utils";
 
-import { TypeRegistry } from "../../../vite-plugin/src/registry/type-registry";
-import { generateDocsFromSource, generateDocs } from "../../src/index";
-import { generateDocsWithResolver } from "../../src/public/api";
-import { resolveConfig } from "../../src/public/config";
-import { TypeResolver } from "../../src/resolver/resolver";
-import { TypeScriptSemanticService } from "../../src/semantic/semantic-service";
+type RefreshAfterBuildOptions = {
+  sourceFile: string;
+  typeName: string;
+  file: string;
+};
 
-export const BENCHMARK_EXPECTATIONS = {
-  singleFile: "Keep common single-file extraction well below typical Vite transform budgets.",
-  crossFile: "Keep cross-file and barrel-heavy extraction fast enough for lazy per-type builds.",
-  representativeComponents:
-    "Track real-library-style prop shapes so regressions show up before publish.",
-  semanticService:
-    "Track TypeScript service cold creation and warm query cost separately from OXC static extraction.",
-  semanticFallback:
-    "Track first and repeated schema-level semantic fallback over a larger React-like project surface.",
-  registryWorkflow:
-    "Track index-only startup, lazy schema build, leaf invalidation, and broad rebuild costs.",
-} as const;
+const fixturesDir = resolve(__dirname, "..", "fixtures");
+const roots: string[] = [];
 
-function fixture(name: string): string {
-  const filePath = resolve(__dirname, "..", "fixtures", name);
-  return readFileSync(filePath, "utf-8");
-}
+const writeRoot = (files: Record<string, string>): string => {
+  const root = mkdtempSync(join(tmpdir(), "typescript-docgen-bench-"));
+  roots.push(root);
+  writeFiles(root, files);
 
-const aliasBarrelFixture = createAliasBarrelFixture();
-const semanticFixture = createSemanticFixture();
-const hybridLinkPropsFixture = createHybridLinkPropsFixture();
-const hmrFixture = createHmrFixture();
-const largeFallbackFixture = createLargeFallbackFixture();
-const largeRegistryFixture = createLargeRegistryFixture();
-const firstFallbackStats = createFallbackBenchmarkStats("first semantic fallback schema build");
-const repeatedFallbackStats = createFallbackBenchmarkStats(
-  "repeated semantic fallback schema build",
-);
-const repeatedFallbackConfig = createFallbackBenchmarkConfig(repeatedFallbackStats);
-const repeatedFallbackResolver = new TypeResolver(repeatedFallbackConfig);
-const warmSemanticService = new TypeScriptSemanticService({
-  config: resolveConfig(),
-  rootFiles: [semanticFixture],
-  currentDirectory: dirname(semanticFixture),
-});
-const leafInvalidationRegistry = new TypeRegistry(resolveConfig(), { buildMode: "indexOnly" });
-leafInvalidationRegistry.initialize(largeRegistryFixture.root);
-leafInvalidationRegistry.getSchema(
-  largeRegistryFixture.targetTypeName,
-  largeRegistryFixture.targetFile,
-);
-leafInvalidationRegistry.registerConsumer({
-  consumerModule: largeRegistryFixture.consumerFile,
-  typeName: largeRegistryFixture.targetTypeName,
-  sourceFile: largeRegistryFixture.targetFile,
-});
-const broadRebuildRegistry = new TypeRegistry(resolveConfig(), { buildMode: "indexOnly" });
-broadRebuildRegistry.initialize(largeRegistryFixture.root);
-warmSemanticService.getProgram();
-runMeasuredFallbackBuild({
-  label: repeatedFallbackStats.label,
-  filePath: largeFallbackFixture.linkFile,
-  typeName: "LargeLinkProps",
-  resolver: repeatedFallbackResolver,
-  config: repeatedFallbackConfig,
-});
-resetFallbackBenchmarkStats(repeatedFallbackStats);
+  return root;
+};
 
-afterAll(() => {
-  warmSemanticService.dispose();
-  repeatedFallbackResolver.dispose();
-  leafInvalidationRegistry.dispose();
-  broadRebuildRegistry.dispose();
-  printFallbackBenchmarkNotes([firstFallbackStats, repeatedFallbackStats]);
+const strictTsconfig = JSON.stringify({
+  compilerOptions: {
+    target: "ES2023",
+    module: "ESNext",
+    moduleResolution: "Bundler",
+    strict: true,
+    skipLibCheck: true,
+  },
+  include: ["src/**/*.ts"],
 });
 
-describe("benchmarks", () => {
-  bench("parse simple interface", () => {
-    const source = fixture("simple-interface.ts");
-    generateDocsFromSource({
-      source,
-      typeName: "ButtonProps",
-      fileName: "simple-interface.ts",
-    });
-  });
-
-  bench("parse type alias with JSDoc", () => {
-    const source = fixture("type-alias.ts");
-    generateDocsFromSource({
-      source,
-      typeName: "ThemeConfig",
-      fileName: "type-alias.ts",
-    });
-  });
-
-  bench("parse nested objects", () => {
-    const source = fixture("nested-objects.ts");
-    generateDocsFromSource({
-      source,
-      typeName: "StyledProps",
-      fileName: "nested-objects.ts",
-    });
-  });
-
-  bench("parse generics", () => {
-    const source = fixture("generics.ts");
-    generateDocsFromSource({
-      source,
-      typeName: "GenericCollectionProps",
-      fileName: "generics.ts",
-    });
-  });
-
-  bench("parse advanced types", () => {
-    const source = fixture("advanced-types.ts");
-    generateDocsFromSource({
-      source,
-      typeName: "Config",
-      fileName: "advanced-types.ts",
-    });
-  });
-
-  bench("parse with JSDoc tags", () => {
-    const source = fixture("jsdoc-tags.ts");
-    generateDocsFromSource({
-      source,
-      typeName: "DocumentedProps",
-      fileName: "jsdoc-tags.ts",
-    });
-  });
-
-  bench("representative component props", () => {
-    const source = fixture("real-component-props.ts");
-    generateDocsFromSource({
-      source,
-      typeName: "ButtonProps",
-      fileName: "real-component-props.ts",
-    });
-  });
-
-  bench("file-based with cross-file resolution", () => {
-    generateDocs({
-      filePath: resolve(__dirname, "..", "fixtures", "cross-file", "button.ts"),
-      typeName: "ButtonProps",
-    });
-  });
-
-  bench("multi-level inheritance resolution", () => {
-    generateDocs({
-      filePath: resolve(__dirname, "..", "fixtures", "cross-file", "icon-button.ts"),
-      typeName: "IconButtonProps",
-    });
-  });
-
-  bench("alias and barrel-heavy resolution", () => {
-    generateDocs({
-      filePath: aliasBarrelFixture,
-      typeName: "ButtonProps",
-    });
-  });
-
-  bench("semantic service cold program creation", () => {
-    const service = new TypeScriptSemanticService({
-      config: resolveConfig(),
-      rootFiles: [semanticFixture],
-      currentDirectory: dirname(semanticFixture),
-    });
-    service.getProgram();
-    service.dispose();
-  });
-
-  bench("semantic service warm checker query", () => {
-    warmSemanticService.getTypeChecker();
-  });
-
-  bench("hybrid LinkProps semantic fallback", () => {
-    generateDocs({
-      filePath: hybridLinkPropsFixture,
-      typeName: "LinkProps",
-    });
-  });
-
-  bench("large static-only schema build baseline", () => {
-    generateDocs({
-      filePath: largeFallbackFixture.staticFile,
-      typeName: "StaticCardProps",
-      config: { analysis: "static" },
-    });
-  });
-
-  bench("large first semantic fallback schema build", () => {
-    const config = createFallbackBenchmarkConfig(firstFallbackStats);
-    const resolver = new TypeResolver(config);
-    runMeasuredFallbackBuild({
-      label: firstFallbackStats.label,
-      filePath: largeFallbackFixture.linkFile,
-      typeName: "LargeLinkProps",
-      resolver,
-      config,
-    });
-    resolver.dispose();
-  });
-
-  bench("large repeated semantic fallback schema build", () => {
-    runMeasuredFallbackBuild({
-      label: repeatedFallbackStats.label,
-      filePath: largeFallbackFixture.linkFile,
-      typeName: "LargeLinkProps",
-      resolver: repeatedFallbackResolver,
-      config: repeatedFallbackConfig,
-    });
-  });
-
-  bench("registry HMR invalidation", () => {
-    const registry = new TypeRegistry(resolveConfig(), { buildMode: "indexOnly" });
-    registry.initialize(hmrFixture.root);
-    registry.getSchema("LinkProps", hmrFixture.linkFile);
-    registry.registerConsumer({
-      consumerModule: hmrFixture.consumerFile,
-      typeName: "LinkProps",
-      sourceFile: hmrFixture.linkFile,
-    });
-    registry.invalidateFile(hmrFixture.nativeFile);
-    registry.dispose();
-  });
-
-  bench("large semantic fallback registry HMR invalidation", () => {
-    const registry = new TypeRegistry(resolveConfig(), { buildMode: "indexOnly" });
-    registry.initialize(largeFallbackFixture.root);
-    registry.getSchema("LargeLinkProps", largeFallbackFixture.linkFile);
-    registry.registerConsumer({
-      consumerModule: largeFallbackFixture.consumerFile,
-      typeName: "LargeLinkProps",
-      sourceFile: largeFallbackFixture.linkFile,
-    });
-    registry.invalidateFile(largeFallbackFixture.anchorFile);
-    registry.dispose();
-  });
-
-  bench("large registry indexOnly startup", () => {
-    const registry = new TypeRegistry(resolveConfig(), { buildMode: "indexOnly" });
-    registry.initialize(largeRegistryFixture.root);
-    registry.dispose();
-  });
-
-  bench("large registry indexOnly startup plus lazy schema build", () => {
-    const registry = new TypeRegistry(resolveConfig(), { buildMode: "indexOnly" });
-    registry.initialize(largeRegistryFixture.root);
-    registry.getSchema(largeRegistryFixture.targetTypeName, largeRegistryFixture.targetFile);
-    registry.dispose();
-  });
-
-  bench("large registry leaf dependency invalidation", () => {
-    leafInvalidationRegistry.invalidateFile(largeRegistryFixture.leafFile);
-  });
-
-  bench("large registry broad rebuild", () => {
-    broadRebuildRegistry.rebuild(largeRegistryFixture.root);
-  });
+const aliasBarrelRoot = writeRoot({
+  "tsconfig.json": JSON.stringify({
+    compilerOptions: {
+      baseUrl: ".",
+      paths: { "@types/*": ["src/types/*"] },
+    },
+  }),
+  "src/types/base.ts": [
+    "export interface BaseProps {",
+    "  /** Stable id. */",
+    "  id?: string",
+    "  /** Visual tone. */",
+    "  tone?: 'neutral' | 'brand'",
+    "}",
+  ].join("\n"),
+  "src/types/nested.ts": "export type { BaseProps as PublicBaseProps } from './base'\n",
+  "src/types/index.ts": "export * from './nested'\n",
+  "src/button.ts": [
+    "import type { PublicBaseProps } from '@types/index'",
+    "export interface ButtonProps extends PublicBaseProps {",
+    "  /** Button label. */",
+    "  label: string",
+    "  /** Disabled state. */",
+    "  disabled?: boolean",
+    "}",
+  ].join("\n"),
 });
 
-function createAliasBarrelFixture(): string {
-  const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-bench-alias-barrel-"));
-  const srcDir = join(root, "src");
-  const typesDir = join(srcDir, "types");
-  mkdirSync(typesDir, { recursive: true });
-
-  writeFileSync(
-    join(root, "tsconfig.json"),
-    JSON.stringify({
-      compilerOptions: {
-        baseUrl: ".",
-        paths: {
-          "@types/*": ["src/types/*"],
-        },
-      },
-    }),
-  );
-  writeFileSync(
-    join(typesDir, "base.ts"),
-    [
-      "export interface BaseProps {",
-      "  /** Stable id. */",
-      "  id?: string",
-      "  /** Visual tone. */",
-      "  tone?: 'neutral' | 'brand'",
-      "}",
-    ].join("\n"),
-  );
-  writeFileSync(
-    join(typesDir, "nested.ts"),
-    "export type { BaseProps as PublicBaseProps } from './base'\n",
-  );
-  writeFileSync(join(typesDir, "index.ts"), "export * from './nested'\n");
-
-  const buttonFile = join(srcDir, "button.ts");
-  writeFileSync(
-    buttonFile,
-    [
-      "import type { PublicBaseProps } from '@types/index'",
-      "export interface ButtonProps extends PublicBaseProps {",
-      "  /** Button label. */",
-      "  label: string",
-      "  /** Disabled state. */",
-      "  disabled?: boolean",
-      "}",
-    ].join("\n"),
-  );
-
-  return buttonFile;
-}
-
-function createSemanticFixture(): string {
-  const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-bench-semantic-"));
-  const filePath = join(root, "types.ts");
-  writeFileSync(
-    filePath,
-    [
+const semanticFile = join(
+  writeRoot({
+    "types.ts": [
       "export interface ButtonProps {",
       "  /** Button label. */",
       "  label: string",
@@ -328,488 +76,298 @@ function createSemanticFixture(): string {
       "  disabled?: boolean",
       "}",
     ].join("\n"),
-  );
-  return filePath.replace(/\\/g, "/");
-}
+  }),
+  "types.ts",
+);
 
-function createHybridLinkPropsFixture(): string {
-  const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-bench-hybrid-link-"));
-  const nativeFile = join(root, "native.ts");
-  const helperFile = join(root, "helper.ts");
-  const linkFile = join(root, "link.ts");
+const linkRoot = writeRoot({
+  "native.ts": [
+    "export interface AnchorProps {",
+    "  /** Link target URL. */",
+    "  href?: string",
+    "  /** Browser target. */",
+    "  target?: '_blank' | '_self'",
+    "}",
+  ].join("\n"),
+  "helper.ts": [
+    "import type { AnchorProps } from './native'",
+    "export type NativeProps<T extends 'a' | 'button'> = T extends 'a'",
+    "  ? AnchorProps",
+    "  : { disabled?: boolean }",
+  ].join("\n"),
+  "link.ts": [
+    "import type { NativeProps } from './helper'",
+    "export type LinkProps = {",
+    "  /** Accessible label. */",
+    "  label: string",
+    "} & NativeProps<'a'>",
+  ].join("\n"),
+});
 
-  writeFileSync(
-    nativeFile,
-    [
-      "export interface AnchorProps {",
-      "  /** Link target URL. */",
-      "  href?: string",
-      "  /** Browser target. */",
-      "  target?: '_blank' | '_self'",
-      "}",
-    ].join("\n"),
-  );
-  writeFileSync(
-    helperFile,
-    [
-      "import type { AnchorProps } from './native'",
-      "export type NativeProps<T extends 'a' | 'button'> = T extends 'a'",
-      "  ? AnchorProps",
-      "  : { disabled?: boolean }",
-    ].join("\n"),
-  );
-  writeFileSync(
-    linkFile,
-    [
-      "import type { NativeProps } from './helper'",
-      "export type LinkProps = {",
-      "  /** Accessible label. */",
-      "  label: string",
-      "} & NativeProps<'a'>",
-    ].join("\n"),
-  );
+const hmrRoot = writeRoot({
+  "native.ts": "export interface AnchorProps { href?: string }\n",
+  "helper.ts": [
+    "import type { AnchorProps } from './native'",
+    "export type NativeProps<T extends 'a'> = T extends 'a' ? AnchorProps : {}",
+  ].join("\n"),
+  "link.ts": [
+    "import type { NativeProps } from './helper'",
+    "export type LinkProps = { label: string } & NativeProps<'a'>",
+  ].join("\n"),
+});
 
-  return linkFile;
-}
-
-type LargeFallbackFixture = {
-  /**
-   * Project root containing the synthetic larger benchmark surface.
-   */
-  root: string;
-  /**
-   * File with the semantic-fallback target alias.
-   */
-  linkFile: string;
-  /**
-   * Native anchor props file used to test dependency invalidation.
-   */
-  anchorFile: string;
-  /**
-   * Static-only baseline file with a large plain interface.
-   */
-  staticFile: string;
-  /**
-   * Synthetic consumer module used by registry HMR benchmarks.
-   */
-  consumerFile: string;
+const largeSemanticFiles: Record<string, string> = {
+  "tsconfig.json": strictTsconfig,
+  "src/tokens/index.ts": Array.from(
+    { length: 72 },
+    (_value, index) => `export type { Token${index} } from './token-${index}'`,
+  ).join("\n"),
+  "src/tokens/theme.ts": [
+    "import type { Token0, Token1, Token2, Token3 } from './index'",
+    "export type ThemeSlot = Token0 | Token1 | Token2 | Token3",
+    "export type Density = 'compact' | 'comfortable'",
+  ].join("\n"),
+  "src/native/anchor.ts": [
+    "import type { Density, ThemeSlot } from '../tokens/theme'",
+    "export interface AnchorNativeProps {",
+    "  /** Link target URL. */",
+    "  href?: string",
+    "  /** Browser target. */",
+    "  target?: '_blank' | '_self'",
+    "  /** Relationship hint. */",
+    "  rel?: string",
+    "  /** Download filename. */",
+    "  download?: string",
+    "  /** Native ARIA label. */",
+    "  ariaLabel?: string",
+    "  /** Design token slot. */",
+    "  slot?: ThemeSlot",
+    "  /** Density variant. */",
+    "  density?: Density",
+    ...Array.from(
+      { length: 24 },
+      (_value, index) => `  /** Native data flag ${index}. */\n  dataFlag${index}?: boolean`,
+    ),
+    "}",
+  ].join("\n"),
+  "src/native/button.ts": [
+    "export interface ButtonNativeProps {",
+    "  /** Disabled state. */",
+    "  disabled?: boolean",
+    "  /** Button type. */",
+    "  type?: 'button' | 'submit'",
+    "}",
+  ].join("\n"),
+  "src/helpers/react-like.ts": [
+    "import type { AnchorNativeProps } from '../native/anchor'",
+    "import type { ButtonNativeProps } from '../native/button'",
+    "export type IntrinsicElementName = 'a' | 'button'",
+    "export type IntrinsicElementProps = {",
+    "  a: AnchorNativeProps",
+    "  button: ButtonNativeProps",
+    "}",
+    "export type ComponentPropsWithoutRef<T extends IntrinsicElementName> = IntrinsicElementProps[T]",
+  ].join("\n"),
+  "src/components/link.ts": [
+    "import type { ComponentPropsWithoutRef } from '../helpers/react-like'",
+    "export interface OwnLinkProps {",
+    "  /** Visible label. */",
+    "  label: string",
+    "  /** Current active state. */",
+    "  active?: boolean",
+    "}",
+    "export type LargeLinkProps = OwnLinkProps & Omit<ComponentPropsWithoutRef<'a'>, 'children'>",
+  ].join("\n"),
+  "src/components/static-card.ts": [
+    "export interface StaticCardProps {",
+    ...Array.from(
+      { length: 64 },
+      (_value, index) => `  /** Static property ${index}. */\n  prop${index}?: string`,
+    ),
+    "}",
+  ].join("\n"),
 };
 
-type FallbackBenchmarkStats = {
-  /**
-   * Human-readable benchmark path label.
-   */
-  label: string;
-  /**
-   * Number of measured schema builds.
-   */
-  runs: number;
-  /**
-   * Number of builds that reported semantic fallback through debug records.
-   */
-  fallbackCount: number;
-  /**
-   * Sum of measured schema build durations.
-   */
-  totalDurationMs: number;
-  /**
-   * Fastest measured schema build duration.
-   */
-  minDurationMs: number;
-  /**
-   * Slowest measured schema build duration.
-   */
-  maxDurationMs: number;
-};
-
-type RunMeasuredFallbackBuildOptions = {
-  /**
-   * Label used to find the stats bucket for this build.
-   */
-  label: string;
-  /**
-   * Type file used as the root schema request.
-   */
-  filePath: string;
-  /**
-   * Requested type name.
-   */
-  typeName: string;
-  /**
-   * Reused or cold resolver under measurement.
-   */
-  resolver: TypeResolver;
-  /**
-   * Config carrying benchmark debug instrumentation.
-   */
-  config: DocgenConfig;
-};
-
-function createFallbackBenchmarkStats(label: string): FallbackBenchmarkStats {
-  return {
-    label,
-    runs: 0,
-    fallbackCount: 0,
-    totalDurationMs: 0,
-    minDurationMs: Number.POSITIVE_INFINITY,
-    maxDurationMs: 0,
-  };
+for (let index = 0; index < 72; index++) {
+  largeSemanticFiles[`src/tokens/token-${index}.ts`] =
+    `export type Token${index} = 'token-${index}' | 'token-${index}-active'\n`;
 }
 
-function resetFallbackBenchmarkStats(stats: FallbackBenchmarkStats): void {
-  stats.runs = 0;
-  stats.fallbackCount = 0;
-  stats.totalDurationMs = 0;
-  stats.minDurationMs = Number.POSITIVE_INFINITY;
-  stats.maxDurationMs = 0;
-}
+const largeSemanticRoot = writeRoot(largeSemanticFiles);
+const largeLinkFile = join(largeSemanticRoot, "src", "components", "link.ts");
 
-function createFallbackBenchmarkConfig(stats: FallbackBenchmarkStats): DocgenConfig {
-  return resolveConfig({
-    experimentalDebug: (record) => {
-      if (record.kind !== "resolution") {
-        return;
-      }
+const largeProject = writeScaledProject(180);
+roots.push(largeProject.root);
 
-      if (!record.usedSemanticFallback) {
-        return;
-      }
+const repeatedSemanticConfig = resolveConfig();
+const repeatedSemanticResolver = new TypeResolver(repeatedSemanticConfig);
 
-      stats.fallbackCount++;
-    },
-  });
-}
-
-function runMeasuredFallbackBuild(options: RunMeasuredFallbackBuildOptions): void {
-  const { label, filePath, typeName, resolver, config } = options;
-  const stats = label === firstFallbackStats.label ? firstFallbackStats : repeatedFallbackStats;
-  const startedAt = performance.now();
-  const schema = generateDocsWithResolver({
-    filePath,
-    typeName,
+const buildLargeLink = (resolver: TypeResolver, config = resolver.config) => {
+  return buildDocSchema({
+    filePath: largeLinkFile,
+    typeName: "LargeLinkProps",
     resolver,
     config,
   });
-  const durationMs = performance.now() - startedAt;
-
-  if (!schema.entries[0]) {
-    throw new Error(`Benchmark schema build failed for ${typeName}`);
-  }
-
-  stats.runs++;
-  stats.totalDurationMs += durationMs;
-  stats.minDurationMs = Math.min(stats.minDurationMs, durationMs);
-  stats.maxDurationMs = Math.max(stats.maxDurationMs, durationMs);
-}
-
-function printFallbackBenchmarkNotes(statsList: FallbackBenchmarkStats[]): void {
-  for (const stats of statsList) {
-    if (stats.runs === 0) {
-      continue;
-    }
-
-    const average = stats.totalDurationMs / stats.runs;
-    console.info(
-      [
-        `[bench-note] ${stats.label}`,
-        `runs=${stats.runs}`,
-        `semanticFallbacks=${stats.fallbackCount}`,
-        `avgMs=${average.toFixed(3)}`,
-        `minMs=${stats.minDurationMs.toFixed(3)}`,
-        `maxMs=${stats.maxDurationMs.toFixed(3)}`,
-      ].join(" "),
-    );
-  }
-}
-
-function createLargeFallbackFixture(): LargeFallbackFixture {
-  const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-bench-large-fallback-"));
-  const srcDir = join(root, "src");
-  const nativeDir = join(srcDir, "native");
-  const helpersDir = join(srcDir, "helpers");
-  const tokenDir = join(srcDir, "tokens");
-  const componentsDir = join(srcDir, "components");
-
-  mkdirSync(nativeDir, { recursive: true });
-  mkdirSync(helpersDir, { recursive: true });
-  mkdirSync(tokenDir, { recursive: true });
-  mkdirSync(componentsDir, { recursive: true });
-
-  writeFileSync(
-    join(root, "tsconfig.json"),
-    JSON.stringify({
-      compilerOptions: {
-        target: "ES2023",
-        module: "ESNext",
-        moduleResolution: "Bundler",
-        strict: true,
-        skipLibCheck: true,
-      },
-      include: ["src/**/*.ts"],
-    }),
-  );
-
-  for (let index = 0; index < 72; index++) {
-    writeFileSync(
-      join(tokenDir, `token-${index}.ts`),
-      `export type Token${index} = 'token-${index}' | 'token-${index}-active'\n`,
-    );
-  }
-
-  writeFileSync(
-    join(tokenDir, "index.ts"),
-    Array.from({ length: 72 }, (_value, index) => {
-      return `export type { Token${index} } from './token-${index}'`;
-    }).join("\n"),
-  );
-
-  writeFileSync(
-    join(tokenDir, "theme.ts"),
-    [
-      "import type { Token0, Token1, Token2, Token3 } from './index'",
-      "export type ThemeSlot = Token0 | Token1 | Token2 | Token3",
-      "export type Density = 'compact' | 'comfortable'",
-    ].join("\n"),
-  );
-
-  const anchorFile = join(nativeDir, "anchor.ts");
-  writeFileSync(
-    anchorFile,
-    [
-      "import type { Density, ThemeSlot } from '../tokens/theme'",
-      "export interface AnchorNativeProps {",
-      "  /** Link target URL. */",
-      "  href?: string",
-      "  /** Browser target. */",
-      "  target?: '_blank' | '_self'",
-      "  /** Relationship hint. */",
-      "  rel?: string",
-      "  /** Download filename. */",
-      "  download?: string",
-      "  /** Native ARIA label. */",
-      "  ariaLabel?: string",
-      "  /** Design token slot. */",
-      "  slot?: ThemeSlot",
-      "  /** Density variant. */",
-      "  density?: Density",
-      ...Array.from({ length: 24 }, (_value, index) => {
-        return [`  /** Native data flag ${index}. */`, `  dataFlag${index}?: boolean`].join("\n");
-      }),
-      "}",
-    ].join("\n"),
-  );
-
-  writeFileSync(
-    join(nativeDir, "button.ts"),
-    [
-      "export interface ButtonNativeProps {",
-      "  /** Disabled state. */",
-      "  disabled?: boolean",
-      "  /** Button type. */",
-      "  type?: 'button' | 'submit'",
-      "}",
-    ].join("\n"),
-  );
-
-  writeFileSync(
-    join(helpersDir, "react-like.ts"),
-    [
-      "import type { AnchorNativeProps } from '../native/anchor'",
-      "import type { ButtonNativeProps } from '../native/button'",
-      "export type IntrinsicElementName = 'a' | 'button'",
-      "export type IntrinsicElementProps = {",
-      "  a: AnchorNativeProps",
-      "  button: ButtonNativeProps",
-      "}",
-      "export type ComponentPropsWithoutRef<T extends IntrinsicElementName> = IntrinsicElementProps[T]",
-    ].join("\n"),
-  );
-
-  const linkFile = join(componentsDir, "link.ts");
-  writeFileSync(
-    linkFile,
-    [
-      "import type { ComponentPropsWithoutRef } from '../helpers/react-like'",
-      "export interface OwnLinkProps {",
-      "  /** Visible label. */",
-      "  label: string",
-      "  /** Current active state. */",
-      "  active?: boolean",
-      "}",
-      "export type LargeLinkProps = OwnLinkProps & Omit<ComponentPropsWithoutRef<'a'>, 'children'>",
-    ].join("\n"),
-  );
-
-  const staticFile = join(componentsDir, "static-card.ts");
-  writeFileSync(
-    staticFile,
-    [
-      "export interface StaticCardProps {",
-      ...Array.from({ length: 64 }, (_value, index) => {
-        return [`  /** Static property ${index}. */`, `  prop${index}?: string`].join("\n");
-      }),
-      "}",
-    ].join("\n"),
-  );
-
-  const consumerFile = join(srcDir, "consumer.ts");
-  writeFileSync(consumerFile, "import { getDocs } from '@synthfall/oxc-ts-docgen'\n");
-
-  return {
-    root,
-    linkFile,
-    anchorFile,
-    staticFile,
-    consumerFile,
-  };
-}
-
-type LargeRegistryFixture = {
-  /**
-   * Project root with many indexed declarations.
-   */
-  root: string;
-  /**
-   * Leaf dependency used by the targeted invalidation benchmark.
-   */
-  leafFile: string;
-  /**
-   * File containing the lazily requested public schema type.
-   */
-  targetFile: string;
-  /**
-   * Lazily requested public schema type name.
-   */
-  targetTypeName: string;
-  /**
-   * Synthetic consumer module registered for HMR invalidation.
-   */
-  consumerFile: string;
 };
 
-function createLargeRegistryFixture(): LargeRegistryFixture {
-  const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-bench-large-registry-"));
-  const srcDir = join(root, "src");
-  const generatedDir = join(srcDir, "generated");
-  const componentsDir = join(srcDir, "components");
-  const sharedDir = join(srcDir, "shared");
+buildLargeLink(repeatedSemanticResolver, repeatedSemanticConfig);
+const warmResolver = new TypeResolver(resolveConfig());
+const warmSemanticService = warmResolver.getProjectSemanticService(semanticFile);
+warmSemanticService.ensureFile(semanticFile);
+warmSemanticService.getProgram();
+const leafRefreshProject = new DocgenProject({ config: resolveConfig() });
 
-  mkdirSync(generatedDir, { recursive: true });
-  mkdirSync(componentsDir, { recursive: true });
-  mkdirSync(sharedDir, { recursive: true });
+leafRefreshProject.getSchemaBuildResult({
+  typeName: "TargetProps",
+  sourceFile: largeProject.targetFile,
+});
 
-  writeFileSync(
-    join(root, "tsconfig.json"),
-    JSON.stringify({
-      compilerOptions: {
-        target: "ES2023",
-        module: "ESNext",
-        moduleResolution: "Bundler",
-        strict: true,
-        skipLibCheck: true,
-      },
-      include: ["src/**/*.ts"],
-    }),
-  );
+afterAll(() => {
+  warmResolver.dispose();
+  repeatedSemanticResolver.dispose();
+  leafRefreshProject.dispose();
 
-  const leafFile = join(sharedDir, "leaf-token.ts");
-  writeFileSync(
-    leafFile,
-    [
-      "export type LeafToken = 'base' | 'active'",
-      "export interface LeafSource {",
-      "  /** Leaf token. */",
-      "  token?: LeafToken",
-      "}",
-    ].join("\n"),
-  );
-
-  for (let index = 0; index < 180; index++) {
-    writeFileSync(
-      join(generatedDir, `model-${index}.ts`),
-      [
-        `export type ModelVariant${index} = 'primary' | 'secondary'`,
-        `export interface Model${index} {`,
-        "  /** Stable id. */",
-        "  id: string",
-        `  /** Model variant ${index}. */`,
-        `  variant?: ModelVariant${index}`,
-        "}",
-      ].join("\n"),
-    );
+  for (const root of roots) {
+    rmSync(root, {
+      force: true,
+      recursive: true,
+    });
   }
+});
 
-  for (let index = 0; index < 48; index++) {
-    writeFileSync(
-      join(componentsDir, `component-${index}.ts`),
-      [
-        "import type { LeafSource } from '../shared/leaf-token'",
-        `import type { Model${index} } from '../generated/model-${index}'`,
-        `export interface Component${index}Props extends LeafSource {`,
-        "  /** Component label. */",
-        "  label: string",
-        `  /** Linked model ${index}. */`,
-        `  model?: Model${index}`,
-        "}",
-      ].join("\n"),
-    );
-  }
+const refreshAfterBuild = (options: RefreshAfterBuildOptions) => {
+  const { sourceFile, typeName, file } = options;
 
-  const targetFile = join(componentsDir, "target.ts");
-  writeFileSync(
-    targetFile,
-    [
-      "import type { LeafSource } from '../shared/leaf-token'",
-      "import type { Model0 } from '../generated/model-0'",
-      "export interface TargetProps extends LeafSource {",
-      "  /** Target label. */",
-      "  label: string",
-      "  /** Primary model. */",
-      "  model?: Model0",
-      "}",
-    ].join("\n"),
-  );
+  const project = new DocgenProject({ config: resolveConfig() });
+  project.getSchemaBuildResult({
+    typeName,
+    sourceFile,
+  });
+  project.refreshFile(file);
+  project.dispose();
+};
 
-  const consumerFile = join(srcDir, "consumer.ts");
-  writeFileSync(consumerFile, "import { getDocs } from '@synthfall/oxc-ts-docgen'\n");
+describe("[Benchmark] Core", () => {
+  test.for([
+    ["parse simple interface", "simple-interface.ts", "ButtonProps"],
+    ["parse type alias with JSDoc", "type-alias.ts", "ThemeConfig"],
+    ["parse nested objects", "nested-objects.ts", "StyledProps"],
+    ["parse generics", "generics.ts", "GenericCollectionProps"],
+    ["parse advanced types", "advanced-types.ts", "Config"],
+    ["parse with JSDoc tags", "jsdoc-tags.ts", "DocumentedProps"],
+    ["representative component props", "real-component-props.ts", "ButtonProps"],
+  ])("%s", async ([name, fileName, typeName], { bench }) => {
+    const source = readFileSync(join(fixturesDir, fileName), "utf-8");
+    await bench(name, () => {
+      generateDocsFromSource({
+        source,
+        typeName,
+        fileName,
+      });
+    }).run();
+  });
 
-  return {
-    root,
-    leafFile,
-    targetFile,
-    targetTypeName: "TargetProps",
-    consumerFile,
-  };
-}
+  test.for([
+    ["file-based with cross-file resolution", "cross-file/button.ts", "ButtonProps"],
+    ["multi-level inheritance resolution", "cross-file/icon-button.ts", "IconButtonProps"],
+  ])("%s", async ([name, fileName, typeName], { bench }) => {
+    await bench(name, () => {
+      generateDocs({
+        filePath: join(fixturesDir, fileName),
+        typeName,
+      });
+    }).run();
+  });
 
-function createHmrFixture(): {
-  root: string;
-  nativeFile: string;
-  linkFile: string;
-  consumerFile: string;
-} {
-  const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-bench-hmr-"));
-  const nativeFile = join(root, "native.ts");
-  const helperFile = join(root, "helper.ts");
-  const linkFile = join(root, "link.ts");
-  const consumerFile = join(root, "consumer.ts");
+  test("Alias and barrel-heavy resolution", async ({ bench }) => {
+    await bench("Alias and barrel-heavy resolution", () => {
+      generateDocs({
+        filePath: join(aliasBarrelRoot, "src", "button.ts"),
+        typeName: "ButtonProps",
+      });
+    }).run();
+  });
 
-  writeFileSync(nativeFile, "export interface AnchorProps { href?: string }\n");
-  writeFileSync(
-    helperFile,
-    [
-      "import type { AnchorProps } from './native'",
-      "export type NativeProps<T extends 'a'> = T extends 'a' ? AnchorProps : {}",
-    ].join("\n"),
-  );
-  writeFileSync(
-    linkFile,
-    [
-      "import type { NativeProps } from './helper'",
-      "export type LinkProps = { label: string } & NativeProps<'a'>",
-    ].join("\n"),
-  );
-  writeFileSync(consumerFile, "import { getDocs } from '@synthfall/oxc-ts-docgen'\n");
+  test("Semantic service cold program creation", async ({ bench }) => {
+    await bench("Semantic service cold program creation", () => {
+      const resolver = new TypeResolver(resolveConfig());
+      const service = resolver.getProjectSemanticService(semanticFile);
+      service.ensureFile(semanticFile);
+      service.getProgram();
+      resolver.dispose();
+    }).run();
+  });
 
-  return { root, nativeFile, linkFile, consumerFile };
-}
+  test("Semantic service warm checker query", async ({ bench }) => {
+    await bench("Semantic service warm checker query", () => {
+      warmSemanticService.getProgram()?.getTypeChecker();
+    }).run();
+  });
+
+  test("Conditional LinkProps", async ({ bench }) => {
+    await bench("Conditional LinkProps", () => {
+      generateDocs({
+        filePath: join(linkRoot, "link.ts"),
+        typeName: "LinkProps",
+      });
+    }).run();
+  });
+
+  test("Large first semantic schema build", async ({ bench }) => {
+    await bench("Large first semantic schema build", () => {
+      const resolver = new TypeResolver(resolveConfig());
+      buildLargeLink(resolver);
+      resolver.dispose();
+    }).run();
+  });
+
+  test("Large repeated semantic schema build", async ({ bench }) => {
+    await bench("Large repeated semantic schema build", () => {
+      buildLargeLink(repeatedSemanticResolver, repeatedSemanticConfig);
+    }).run();
+  });
+
+  test("Project source refresh", async ({ bench }) => {
+    await bench("Project source refresh", () => {
+      refreshAfterBuild({
+        sourceFile: join(hmrRoot, "link.ts"),
+        typeName: "LinkProps",
+        file: join(hmrRoot, "native.ts"),
+      });
+    }).run();
+  });
+
+  test("Large semantic project refresh", async ({ bench }) => {
+    await bench("Large semantic project refresh", () => {
+      refreshAfterBuild({
+        sourceFile: largeLinkFile,
+        typeName: "LargeLinkProps",
+        file: join(largeSemanticRoot, "src", "native", "anchor.ts"),
+      });
+    }).run();
+  });
+
+  test("Large project first schema build", async ({ bench }) => {
+    await bench("Large project first schema build", () => {
+      const project = new DocgenProject({ config: resolveConfig() });
+      project.getSchemaBuildResult({
+        typeName: "TargetProps",
+        sourceFile: largeProject.targetFile,
+      });
+      project.dispose();
+    }).run();
+  });
+
+  test("Large project leaf dependency refresh", async ({ bench }) => {
+    await bench("Large project leaf dependency refresh", () => {
+      leafRefreshProject.refreshFile(largeProject.leafFile);
+    }).run();
+  });
+
+  test("Large project config refresh", async ({ bench }) => {
+    await bench("Large project config refresh", () => {
+      leafRefreshProject.refreshFile(largeProject.configFile);
+    }).run();
+  });
+});

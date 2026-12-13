@@ -1,15 +1,49 @@
-import type { DocEntry, DocgenProjectBuildResult, DocSchema } from "@synthfall/oxc-ts-docgen";
+import type { DocgenConfig, DocSchema } from "@synthfall/typescript-docgen";
 
-import { resolveConfig } from "@synthfall/oxc-ts-docgen";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { resolve } from "node:path";
-import { describe, it, expect } from "vitest";
+import { SourceMap } from "node:module";
+import { join, resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { parse as parseVueSfc } from "vue/compiler-sfc";
 
-import { TypeRegistry } from "../../src/registry/type-registry";
-import { transformGetDocs } from "../../src/transform/transform";
+import type { TransformOptions } from "../../src/transform";
+import type { TransformCompiler } from "../../src/transform/transform.types";
 
-const fixturesDir = resolve(
+import { normalize, writeProject } from "../../../docgen/tests/support/project.test-utils";
+import {
+  createInlineSchemaReplacement,
+  transformGetDocs as transformWithCompiler,
+  transformVueSfcGetDocs,
+} from "../../src/transform";
+import { createRegistry } from "../support/registry.test-utils";
+import {
+  consumerCode as consumer,
+  GET_DOCS_IMPORT as IMPORT,
+  parseInlineSchema,
+} from "../support/transform-project-fixture.test-utils";
+
+type TransformTestOptions = {
+  code: string;
+  id: string;
+  testOptions?: TestOptions;
+};
+
+type ExpectMappedMarkersOptions = {
+  result: {
+    code: string;
+    map: object;
+  };
+  id: string;
+  code: string;
+  markers: string[];
+};
+
+type TransformVueOptions = {
+  code: string;
+  id: string;
+  testOptions?: TestOptions;
+};
+
+const representativeDir = resolve(
   __dirname,
   "..",
   "..",
@@ -17,1366 +51,1059 @@ const fixturesDir = resolve(
   "docgen",
   "tests",
   "fixtures",
-  "cross-file",
+  "representative",
 );
-const pluginFixturesDir = resolve(__dirname, "..", "fixtures");
 
-type BuildResultFixtureOptions = {
-  /**
-   * Cache key to expose through the fake registry build result.
-   */
-  key: string;
-  /**
-   * Type name requested by the transform.
-   */
-  typeName: string;
-  /**
-   * Source file that owns the requested type.
-   */
-  sourceFile: string;
+const virtualImport = (binding: number, typeName: string): RegExp => {
+  return new RegExp(
+    `import __typescriptDocgenSchema${binding} from "virtual:typescript-docgen/schema\\?config=\\w+&source=[^"]+&type=${typeName}";`,
+  );
 };
 
-const createSemanticFallbackUnavailableResult = (
-  options: BuildResultFixtureOptions,
-): DocgenProjectBuildResult => {
-  const { key, typeName, sourceFile } = options;
-  const normalizedSourceFile = sourceFile.replace(/\\/g, "/");
-  const source = {
-    filePath: normalizedSourceFile,
-    line: 1,
-    column: 0,
-  };
-  const entry: DocEntry = {
-    name: typeName,
-    kind: "typeAlias",
-    description: "",
-    tags: {},
-    typeParameters: [],
-    properties: [],
-    type: { kind: "object", properties: [] },
-    source,
-  };
-  const schema: DocSchema = {
-    version: 1,
-    entries: [entry],
-  };
-  const resolution = {
-    status: "semanticFallbackRequired",
-    entry,
-    usedSemanticFallback: false,
-    fallbackReason: "semanticFallbackUnavailable",
-    diagnostics: [],
-  } satisfies DocgenProjectBuildResult["resolution"];
+type TestOptions = Omit<TransformOptions, "compiler"> & {
+  compiler?: TransformCompiler;
+  config?: Partial<DocgenConfig>;
+};
+
+const transform = (options: TransformTestOptions) => {
+  const { code, id, testOptions = {} } = options;
+
+  const { compiler, config, ...transformOptions } = testOptions;
+
+  return transformWithCompiler({
+    code,
+    id,
+    options: {
+      ...transformOptions,
+      compiler: compiler ?? createRegistry(config),
+    },
+  });
+};
+
+const collectMessages = () => {
+  const messages: string[] = [];
 
   return {
-    key,
-    cacheEntry: {
-      key,
-      filePath: normalizedSourceFile,
-      typeName,
-      entry,
-      schema,
-      resolution,
-      dependencyRecords: [],
-      diagnostics: [],
+    messages,
+    onUnresolved: (items: string[]) => {
+      return messages.push(...items);
     },
-    entry,
-    schema,
-    resolution,
-    dependencyRecords: [],
-    diagnostics: [],
-    rebuilt: true,
   };
 };
 
-describe("transformGetDocs", () => {
-  it("returns null when no getDocs call is present", () => {
-    const code = `const x = 1;`;
-    const result = transformGetDocs({ code: code, id: "/test.ts", config: {} });
-    expect(result).toBeNull();
+/**
+ * Writes a project with one empty consumer module and returns both paths.
+ */
+const writeConsumerProject = (files: Record<string, string>, consumerPath = "main.ts") => {
+  const root = writeProject({
+    ...files,
+    [consumerPath]: "",
   });
 
-  it("returns null when getDocs is not imported from docgen", () => {
-    const code = `
-      import { getDocs } from './my-lib'
-      const docs = getDocs<MyType>()
-    `;
-    const result = transformGetDocs({ code: code, id: "/test.ts", config: {} });
-    expect(result).toBeNull();
+  return {
+    root,
+    consumerFile: join(root, consumerPath),
+  };
+};
+
+const positionOf = (
+  source: string,
+  needle: string,
+): {
+  line: number;
+  column: number;
+} => {
+  const offset = source.indexOf(needle);
+
+  if (offset < 0) {
+    throw new Error(`Expected source to contain ${needle}`);
+  }
+
+  const before = source.slice(0, offset).split("\n");
+
+  return {
+    line: before.length - 1,
+    column: before.at(-1)?.length ?? 0,
+  };
+};
+
+const expectMappedMarkers = (options: ExpectMappedMarkersOptions) => {
+  const { result, id, code, markers } = options;
+
+  const sourceMap = new SourceMap({
+    ...(result.map as ConstructorParameters<typeof SourceMap>[0]),
+    file: id,
+    sourceRoot: "",
+    sourcesContent: [code],
   });
 
-  it("transforms getDocs call with a local type", () => {
-    const typesFile = resolve(fixturesDir, "types.ts");
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { ButtonSize } from '${typesFile.replace(/\\/g, "/")}'
-
-const docs = getDocs<ButtonSize>()
-console.log(docs)
-`;
-    const result = transformGetDocs({ code: code, id: "/test.ts", config: {} });
-    expect(result).not.toBeNull();
-    expect(result!.code).toContain("JSON.parse(");
-    expect(result!.code).not.toContain("getDocs");
-    expect(result!.deps.length).toBeGreaterThan(0);
-  });
-
-  it("transforms getDocs call and produces valid JSON", () => {
-    const typesFile = resolve(fixturesDir, "types.ts");
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { BaseProps } from '${typesFile.replace(/\\/g, "/")}'
-
-const docs = getDocs<BaseProps>()
-`;
-    const result = transformGetDocs({ code: code, id: "/test.ts", config: {} });
-    expect(result).not.toBeNull();
-    expect(result!.code).toContain("JSON.parse(");
-
-    const jsonMatch = result!.code.match(/JSON\.parse\(("[^"]*(?:\\.[^"]*)*")\)/);
-    expect(jsonMatch).not.toBeNull();
-
-    const innerJson = JSON.parse(jsonMatch![1]);
-    const parsed = typeof innerJson === "string" ? JSON.parse(innerJson) : innerJson;
-    expect(parsed.version).toBe(1);
-    expect(parsed.entries).toHaveLength(1);
-    expect(parsed.entries[0].name).toBe("BaseProps");
-    expect(parsed.entries[0].properties.length).toBeGreaterThan(0);
-  });
-
-  it("transforms object getDocs options and produces valid JSON", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-object-options-"));
-    const typesFile = resolve(root, "button.ts");
-    const consumerFile = resolve(root, "main.ts");
-    writeFileSync(typesFile, "export interface ButtonProps { label: string }\n");
-    writeFileSync(consumerFile, "");
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-
-const docs = getDocs({ path: './button', symbol: 'ButtonProps' })
-`;
-    const result = transformGetDocs({ code, id: consumerFile, config: {} });
-    expect(result).not.toBeNull();
-    expect(result!.code).toContain("JSON.parse(");
-    expect(result!.code).not.toContain("getDocs");
-    expect(result!.deps.map((dep) => dep.replace(/\\/g, "/"))).toContain(
-      typesFile.replace(/\\/g, "/"),
-    );
-
-    const jsonMatch = result!.code.match(/JSON\.parse\(("(?:[^"\\]|\\.)*")\)/);
-    expect(jsonMatch).not.toBeNull();
-    const parsed = JSON.parse(JSON.parse(jsonMatch![1]));
-    expect(parsed.entries[0].name).toBe("ButtonProps");
-    expect(parsed.entries[0].properties.map((prop: { name: string }) => prop.name)).toEqual([
-      "label",
-    ]);
-  });
-
-  it("does not compile imported generic getDocs targets that are not exported", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-private-generic-"));
-    const typesFile = resolve(root, "types.ts");
-    const consumerFile = resolve(root, "main.ts");
-    writeFileSync(typesFile, "interface PrivateProps { secret: string }\n");
-    writeFileSync(consumerFile, "");
-
-    const registry = new TypeRegistry(resolveConfig(), { buildMode: "indexOnly" });
-    registry.initialize(root);
-    const messages: string[] = [];
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { PrivateProps } from './types'
-
-const docs = getDocs<PrivateProps>()
-`;
-    const result = transformGetDocs({
-      code,
-      id: consumerFile,
-      config: {},
-      options: {
-        registry,
-        onUnresolved: (items) => messages.push(...items),
-      },
+  for (const marker of markers) {
+    const generated = positionOf(result.code, marker);
+    const original = positionOf(code, marker);
+    expect(sourceMap.findEntry(generated.line, generated.column)).toMatchObject({
+      originalLine: original.line,
+      originalColumn: original.column,
     });
+  }
+};
 
-    expect(result).not.toBeNull();
-    expect(result!.code).toBe(code);
-    expect(result!.deps.map((dep) => dep.replace(/\\/g, "/"))).toContain(
-      typesFile.replace(/\\/g, "/"),
-    );
-    expect(messages.join("\n")).toContain("target module does not export that type");
-    expect(registry.invalidateFile(typesFile).map((file) => file.replace(/\\/g, "/"))).toContain(
-      consumerFile.replace(/\\/g, "/"),
-    );
-  });
+const BUTTON = "export interface ButtonProps { label: string }\n";
+const LINK = "export interface LinkProps { href: string }\n";
 
-  it("tracks re-export traversal files for unresolved generic getDocs recovery", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-private-generic-barrel-"));
-    const baseFile = resolve(root, "base.ts");
-    const middleFile = resolve(root, "middle.ts");
-    const barrelFile = resolve(root, "index.ts");
-    const consumerFile = resolve(root, "main.ts");
-    writeFileSync(baseFile, "interface PrivateProps { secret: string }\n");
-    writeFileSync(middleFile, "export * from './base'\n");
-    writeFileSync(barrelFile, "export * from './middle'\n");
-    writeFileSync(consumerFile, "");
-
-    const registry = new TypeRegistry(resolveConfig(), { buildMode: "indexOnly" });
-    registry.initialize(root);
-    const messages: string[] = [];
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { PrivateProps } from './index'
-
-const docs = getDocs<PrivateProps>()
-`;
-    const result = transformGetDocs({
-      code,
-      id: consumerFile,
-      config: {},
-      options: {
-        registry,
-        onUnresolved: (items) => messages.push(...items),
-      },
+describe("[Transform] getDocs transform", () => {
+  describe("Inline schema serialization", () => {
+    it.each([
+      "</script>",
+      "</ScRiPt>",
+      "<!--",
+      String.raw`<`,
+      'backslash \\\\ and quote "',
+      "interpolation ${value} and line separator end",
+    ])("Preserves hostile text inside a Vue script: %s", (text) => {
+      const schema = { text };
+      const expression = createInlineSchemaReplacement(schema);
+      const sfc = `<script setup lang="ts">const docs = ${expression};</script><template><div /></template>`;
+      const parsed = parseVueSfc(sfc, {
+        filename: "hostile.vue",
+        sourceMap: false,
+      });
+      expect(parsed.errors).toEqual([]);
+      expect(parsed.descriptor.scriptSetup?.content).toContain(expression);
+      expect(Function(`return ${expression}`)()).toEqual(schema);
     });
-
-    expect(result).not.toBeNull();
-    const deps = result!.deps.map((dep) => dep.replace(/\\/g, "/"));
-    expect(deps).toEqual(
-      expect.arrayContaining([
-        barrelFile.replace(/\\/g, "/"),
-        middleFile.replace(/\\/g, "/"),
-        baseFile.replace(/\\/g, "/"),
-      ]),
-    );
-    expect(messages.join("\n")).toContain("target module does not export that type");
-    expect(registry.invalidateFile(baseFile).map((file) => file.replace(/\\/g, "/"))).toContain(
-      consumerFile.replace(/\\/g, "/"),
-    );
   });
 
-  it("does not compile object getDocs targets that are not exported", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-private-object-"));
-    const typesFile = resolve(root, "types.ts");
-    const consumerFile = resolve(root, "main.ts");
-    writeFileSync(typesFile, "interface PrivateProps { secret: string }\n");
-    writeFileSync(consumerFile, "");
-    const messages: string[] = [];
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-
-const docs = getDocs({ path: './types', symbol: 'PrivateProps' })
-`;
-    const result = transformGetDocs({
-      code,
-      id: consumerFile,
-      config: {},
-      options: { onUnresolved: (items) => messages.push(...items) },
-    });
-
-    expect(result).not.toBeNull();
-    expect(result!.code).toBe(code);
-    expect(result!.deps.map((dep) => dep.replace(/\\/g, "/"))).toContain(
-      typesFile.replace(/\\/g, "/"),
-    );
-    expect(messages.join("\n")).toContain("PrivateProps is not exported by the target module");
-    expect(() =>
-      transformGetDocs({
-        code,
-        id: consumerFile,
-        config: {},
-        options: { failOnUnresolved: true },
-      }),
-    ).toThrow(/PrivateProps is not exported by the target module/);
-  });
-
-  it("does not return unchanged transforms for object targets with unresolved modules", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-missing-object-module-"));
-    const consumerFile = resolve(root, "main.ts");
-    writeFileSync(consumerFile, "");
-    const messages: string[] = [];
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-
-const docs = getDocs({ path: './missing', symbol: 'MissingProps' })
-`;
-    const result = transformGetDocs({
-      code,
-      id: consumerFile,
-      config: {},
-      options: { onUnresolved: (items) => messages.push(...items) },
-    });
-
-    expect(result).toBeNull();
-    expect(messages.join("\n")).toContain("could not resolve the target module");
-  });
-
-  it("surfaces unavailable semantic fallback for registry-backed object targets", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-semantic-unavailable-"));
-    const typesFile = resolve(root, "types.ts");
-    const consumerFile = resolve(root, "main.ts");
-    const typeName = "BrokenProps";
-    writeFileSync(typesFile, "export type BrokenProps = MissingUtility<{ label: string }>\n");
-    writeFileSync(consumerFile, "");
-
-    const buildResult = createSemanticFallbackUnavailableResult({
-      key: `${typesFile.replace(/\\/g, "/")}:${typeName}`,
-      typeName,
-      sourceFile: typesFile,
-    });
-    const registry = {
-      getDiagnostics: () => [],
-      resolveImportedTypeSource: () => ({
-        filePath: typesFile.replace(/\\/g, "/"),
-        typeName,
-        sourceFiles: [typesFile.replace(/\\/g, "/")],
-      }),
-      resolveImportPath: () => typesFile.replace(/\\/g, "/"),
-      getSchemaBuildResult: () => buildResult,
-      registerFileDependency: () => undefined,
-      registerConsumer: () => undefined,
-    } as unknown as TypeRegistry;
-    const messages: string[] = [];
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-
-const docs = getDocs({ path: './types', symbol: 'BrokenProps' })
-`;
-    const result = transformGetDocs({
-      code,
-      id: consumerFile,
-      config: {},
-      options: {
-        registry,
-        onUnresolved: (items) => messages.push(...items),
-      },
-    });
-
-    expect(result).not.toBeNull();
-    expect(result!.code).toBe(code);
-    expect(result!.deps.map((dep) => dep.replace(/\\/g, "/"))).toContain(
-      typesFile.replace(/\\/g, "/"),
-    );
-    expect(messages.join("\n")).toContain("semantic fallback was unavailable");
-    expect(() =>
-      transformGetDocs({
-        code,
-        id: consumerFile,
-        config: {},
-        options: {
-          registry,
-          failOnUnresolved: true,
-        },
-      }),
-    ).toThrow(/semantic fallback was unavailable/);
-  });
-
-  it("transforms static batch getDocs registries and preserves metadata", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-batch-options-"));
-    const buttonFile = resolve(root, "button.ts");
-    const linkFile = resolve(root, "link.ts");
-    const consumerFile = resolve(root, "main.ts");
-    writeFileSync(buttonFile, "export interface ButtonProps { label: string }\n");
-    writeFileSync(linkFile, "export interface LinkProps { href: string }\n");
-    writeFileSync(consumerFile, "");
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-
-const targets = [
-  { id: 'button-props', typeName: 'ButtonProps', path: './button', symbol: 'ButtonProps' },
-  { id: 'link-props', typeName: 'LinkProps', path: './link', symbol: 'LinkProps' },
-] as const satisfies readonly Array<{
-  id: string
-  typeName: string
-  path: string
-  symbol: string
-}>
-
-const examples = getDocs(targets)
-`;
-    const result = transformGetDocs({ code, id: consumerFile, config: {} });
-    expect(result).not.toBeNull();
-    expect(result!.code).toContain("JSON.parse(");
-    expect(result!.code).not.toContain("getDocs(targets)");
-    const normalizedDeps = result!.deps.map((dep) => dep.replace(/\\/g, "/"));
-    expect(normalizedDeps).toContain(buttonFile.replace(/\\/g, "/"));
-    expect(normalizedDeps).toContain(linkFile.replace(/\\/g, "/"));
-
-    const jsonMatch = result!.code.match(/JSON\.parse\(("(?:[^"\\]|\\.)*")\)/);
-    expect(jsonMatch).not.toBeNull();
-    const parsed = JSON.parse(JSON.parse(jsonMatch![1]));
-    expect(parsed).toHaveLength(2);
-    expect(parsed[0].id).toBe("button-props");
-    expect(parsed[0].typeName).toBe("ButtonProps");
-    expect(parsed[0].path).toBeUndefined();
-    expect(parsed[0].symbol).toBeUndefined();
-    expect(parsed[0].docs.entries[0].name).toBe("ButtonProps");
-    expect(parsed[1].docs.entries[0].name).toBe("LinkProps");
-  });
-
-  it("does not compile batch getDocs targets that are not exported", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-private-batch-"));
-    const typesFile = resolve(root, "types.ts");
-    const consumerFile = resolve(root, "main.ts");
-    writeFileSync(
-      typesFile,
+  describe("TransformGetDocs", () => {
+    it.each([
+      ["without a getDocs call", "const x = 1;"],
+      ["with getDocs from another module", "import { getDocs } from './my-lib'\ngetDocs<A>()"],
       [
-        "export interface PublicProps { label: string }",
-        "interface PrivateProps { secret: string }",
-      ].join("\n"),
-    );
-    writeFileSync(consumerFile, "");
-    const messages: string[] = [];
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-
-const docs = getDocs([
-  { id: 'public', path: './types', symbol: 'PublicProps' },
-  { id: 'private', path: './types', symbol: 'PrivateProps' },
-] as const)
-`;
-    const result = transformGetDocs({
-      code,
-      id: consumerFile,
-      config: {},
-      options: { onUnresolved: (items) => messages.push(...items) },
+        "with getDocs from a docgen-like package",
+        "import { getDocs } from 'my-docgen-utils'\ngetDocs<A>()",
+      ],
+    ])("Leaves a module %s untouched", (_name, code) => {
+      expect(
+        transform({
+          code,
+          id: "/test.ts",
+        }),
+      ).toBeNull();
     });
 
-    expect(result).not.toBeNull();
-    expect(result!.code).toBe(code);
-    expect(result!.deps.map((dep) => dep.replace(/\\/g, "/"))).toContain(
-      typesFile.replace(/\\/g, "/"),
-    );
-    expect(messages.join("\n")).toContain("PrivateProps is not exported by the target module");
-  });
-
-  it("resolves object getDocs options through tsconfig path aliases and barrels", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-object-paths-"));
-    const componentsDir = resolve(root, "src", "components");
-    mkdirSync(componentsDir, { recursive: true });
-
-    const buttonFile = resolve(componentsDir, "button.ts");
-    const barrelFile = resolve(componentsDir, "index.ts");
-    const consumerFile = resolve(root, "src", "main.ts");
-    writeFileSync(
-      resolve(root, "tsconfig.json"),
-      JSON.stringify({
-        compilerOptions: {
-          baseUrl: ".",
-          paths: {
-            "@components": ["src/components/index.ts"],
-          },
-        },
-      }),
-    );
-    writeFileSync(buttonFile, "export interface ButtonProps { label: string }\n");
-    writeFileSync(barrelFile, "export type { ButtonProps as PublicButtonProps } from './button'\n");
-    writeFileSync(consumerFile, "");
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-
-const schema = getDocs({ path: '@components', symbol: 'PublicButtonProps' })
-`;
-    const result = transformGetDocs({ code, id: consumerFile, config: {} });
-    expect(result).not.toBeNull();
-    expect(result!.code).toContain("JSON.parse(");
-    expect(result!.deps.map((dep) => dep.replace(/\\/g, "/"))).toContain(
-      buttonFile.replace(/\\/g, "/"),
-    );
-
-    const jsonMatch = result!.code.match(/JSON\.parse\(("(?:[^"\\]|\\.)*")\)/);
-    expect(jsonMatch).not.toBeNull();
-    const parsed = JSON.parse(JSON.parse(jsonMatch![1]));
-    expect(parsed.entries[0].name).toBe("ButtonProps");
-  });
-
-  it("can transform batch getDocs calls into virtual schema module imports", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-batch-virtual-"));
-    const buttonFile = resolve(root, "button.ts");
-    const linkFile = resolve(root, "link.ts");
-    const consumerFile = resolve(root, "main.ts");
-    writeFileSync(buttonFile, "export interface ButtonProps { label: string }\n");
-    writeFileSync(linkFile, "export interface LinkProps { href: string }\n");
-    writeFileSync(consumerFile, "");
-
-    const code = `
-"use client";
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-
-const examples = getDocs([
-  { id: 'button-props', path: './button', symbol: 'ButtonProps' },
-  { id: 'link-props', path: './link', symbol: 'LinkProps' },
-] as const)
-`;
-    const result = transformGetDocs({
-      code,
-      id: consumerFile,
-      config: {},
-      options: {
-        outputMode: "virtual",
-        createVirtualModuleId: (request) => {
-          return `virtual:test-docgen?type=${request.typeName}&index=${request.index}`;
-        },
-      },
-    });
-
-    expect(result).not.toBeNull();
-    expect(result!.virtualModules).toHaveLength(2);
-    expect(result!.code).toContain('"use client";\nimport __oxcTsDocgenSchema0 from');
-    expect(result!.code).toContain('{"id":"button-props","docs":__oxcTsDocgenSchema0}');
-    expect(result!.code).toContain('{"id":"link-props","docs":__oxcTsDocgenSchema1}');
-    expect(result!.code).not.toContain("JSON.parse(");
-  });
-
-  it("transforms mixed generic object and batch getDocs calls independently", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-mixed-options-"));
-    const buttonFile = resolve(root, "button.ts");
-    const linkFile = resolve(root, "link.ts");
-    const consumerFile = resolve(root, "main.ts");
-    writeFileSync(buttonFile, "export interface ButtonProps { label: string }\n");
-    writeFileSync(linkFile, "export interface LinkProps { href: string }\n");
-    writeFileSync(consumerFile, "");
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { ButtonProps } from './button'
-
-const genericSchema = getDocs<ButtonProps>()
-const objectSchema = getDocs({ path: './link', symbol: 'LinkProps' })
-const examples = getDocs([{ id: 'button-props', path: './button', symbol: 'ButtonProps' }] as const)
-`;
-    const result = transformGetDocs({ code, id: consumerFile, config: {} });
-    expect(result).not.toBeNull();
-    expect(result!.code.match(/JSON\.parse/g)).toHaveLength(3);
-    expect(result!.code).not.toContain("getDocs<ButtonProps>");
-    expect(result!.code).not.toContain("getDocs({ path");
-    expect(result!.code).not.toContain("getDocs([{");
-  });
-
-  it("generates schema for the explicit getDocs type without component auto-detection", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-explicit-contract-"));
-    const typesFile = resolve(root, "link.tsx");
-    const consumerFile = resolve(root, "main.tsx");
-    writeFileSync(
-      typesFile,
-      [
-        "export interface LinkProps {",
-        "  /** Link destination. */",
-        "  href: string",
-        "}",
-        "",
-        "export interface InternalComponentProps {",
-        "  hidden: boolean",
-        "}",
-        "",
-        "export function Link(_props: InternalComponentProps) {",
-        "  return null",
-        "}",
-      ].join("\n"),
-    );
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { LinkProps } from './link'
-
-const docs = getDocs<LinkProps>()
-`;
-    const result = transformGetDocs({ code: code, id: consumerFile, config: {} });
-    expect(result).not.toBeNull();
-
-    const jsonMatch = result!.code.match(/JSON\.parse\(("(?:[^"\\]|\\.)*")\)/);
-    expect(jsonMatch).not.toBeNull();
-    const parsed = JSON.parse(JSON.parse(jsonMatch![1]));
-    expect(parsed.entries.map((entry: { name: string }) => entry.name)).toEqual(["LinkProps"]);
-    expect(parsed.entries[0].properties.map((prop: { name: string }) => prop.name)).toEqual([
-      "href",
-    ]);
-  });
-
-  it("can transform getDocs calls into virtual schema module imports", () => {
-    const typesFile = resolve(fixturesDir, "types.ts");
-    const code = `
-// leading comment
-"use client";
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { BaseProps } from '${typesFile.replace(/\\/g, "/")}'
-
-const docs = getDocs<BaseProps>()
-`;
-    const result = transformGetDocs({
-      code,
-      id: "/test.tsx",
-      config: {},
-      options: {
-        outputMode: "virtual",
-        createVirtualModuleId: (request) => {
-          const { typeName, sourceFile } = request;
-
-          return `virtual:test-docgen?type=${typeName}&source=${encodeURIComponent(sourceFile)}`;
-        },
-      },
-    });
-
-    expect(result).not.toBeNull();
-    expect(result!.virtualModules).toHaveLength(1);
-    expect(result!.code).toContain(
-      '// leading comment\n"use client";\nimport __oxcTsDocgenSchema0 from',
-    );
-    expect(result!.code).toContain("const docs = __oxcTsDocgenSchema0");
-    expect(result!.code).not.toContain("JSON.parse(");
-    expect(result!.code).not.toContain("getDocs<BaseProps>()");
-  });
-
-  it("compiles transitive related project types", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-related-"));
-    const typesFile = resolve(root, "button.ts");
-    const consumerFile = resolve(root, "main.tsx");
-    writeFileSync(
-      typesFile,
-      [
-        "export type TokenName = 'primary' | 'secondary'",
-        "export type InternalProps = {",
-        "  token: TokenName",
-        "}",
-        "export interface ButtonProps {",
-        "  internalProps?: InternalProps",
-        "}",
-      ].join("\n"),
-    );
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { ButtonProps } from './button'
-
-const docs = getDocs<ButtonProps>()
-`;
-    const result = transformGetDocs({ code: code, id: consumerFile, config: {} });
-    expect(result).not.toBeNull();
-
-    const jsonMatch = result!.code.match(/JSON\.parse\(("(?:[^"\\]|\\.)*")\)/);
-    expect(jsonMatch).not.toBeNull();
-    const parsed = JSON.parse(JSON.parse(jsonMatch![1]));
-    expect(parsed.related.map((entry: { name: string }) => entry.name)).toEqual([
-      "InternalProps",
-      "TokenName",
-    ]);
-  });
-
-  it("compiles playground-style hybrid docs with semantic props and related token types", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-release-surface-"));
-    const typesFile = resolve(root, "release-surface.ts");
-    const consumerFile = resolve(root, "main.tsx");
-    writeFileSync(
-      typesFile,
-      [
-        "export type ReactNode = string | number",
-        "export type ComponentPropsWithoutRef<T extends 'button'> = { disabled?: boolean }",
-        "export type TokenScale = 'space.100' | 'space.200'",
-        "export interface DesignTokens {",
-        "  /** Space token values. */",
-        "  space: Record<TokenScale, string>",
-        "}",
-        "export enum ControlTone {",
-        "  Neutral,",
-        "  Accent = 4,",
-        "  Computed = 1 + 2,",
-        "}",
-        "export type SaveHandler = (payload: { id: string }, ...changes: Array<{ path: TokenScale }>) => Promise<{ ok: boolean }>",
-        "export interface BaseControlProps {",
-        "  /** Rendered label. */",
-        "  label: ReactNode",
-        "}",
-        "export type ReleaseSurfaceProps = BaseControlProps &",
-        "  Omit<ComponentPropsWithoutRef<'button'>, keyof BaseControlProps> & {",
-        "    /** Visual tone. */",
-        "    tone?: ControlTone",
-        "    /** Token scale. */",
-        "    scale?: TokenScale",
-        "    /** Design token dictionary. */",
-        "    tokens?: DesignTokens",
-        "    /** Callback-heavy API. */",
-        "    onSave?: SaveHandler",
-        "  }",
-      ].join("\n"),
-    );
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { ReleaseSurfaceProps } from './release-surface'
-
-const docs = getDocs<ReleaseSurfaceProps>()
-`;
-    const result = transformGetDocs({ code: code, id: consumerFile, config: {} });
-    expect(result).not.toBeNull();
-
-    const jsonMatch = result!.code.match(/JSON\.parse\(("(?:[^"\\]|\\.)*")\)/);
-    expect(jsonMatch).not.toBeNull();
-    const parsed = JSON.parse(JSON.parse(jsonMatch![1]));
-    expect(parsed.entries[0].properties.map((prop: { name: string }) => prop.name)).toEqual([
-      "label",
-      "disabled",
-      "tone",
-      "scale",
-      "tokens",
-      "onSave",
-    ]);
-    expect(parsed.related.map((entry: { name: string }) => entry.name)).toEqual([
-      "ControlTone",
-      "DesignTokens",
-      "SaveHandler",
-      "TokenScale",
-    ]);
-
-    const label = parsed.entries[0].properties.find(
-      (prop: { name: string }) => prop.name === "label",
-    );
-    expect(label.type).toEqual({ kind: "reference", name: "ReactNode" });
-
-    const onSave = parsed.entries[0].properties.find(
-      (prop: { name: string }) => prop.name === "onSave",
-    );
-    expect(onSave.type).toMatchObject({
-      kind: "reference",
-      name: "SaveHandler",
-    });
-
-    const onSaveEntry = parsed.related.find(
-      (entry: { name: string }) => entry.name === "SaveHandler",
-    );
-    expect(onSaveEntry.type).toMatchObject({
-      kind: "function",
-      parameters: [
-        {
-          name: "payload",
-          type: {
-            kind: "object",
-            properties: [{ name: "id", type: { kind: "primitive", name: "string" } }],
-          },
-        },
-        {
-          name: "changes",
-          rest: true,
-          type: {
-            kind: "array",
-            elementType: {
-              kind: "object",
-              properties: [{ name: "path" }],
+    describe("Target forms", () => {
+      const files = {
+        "tsconfig.json": JSON.stringify({
+          compilerOptions: {
+            baseUrl: ".",
+            paths: {
+              "@components": ["src/components/index.ts"],
+              "@components/*": ["src/components/*"],
             },
           },
+        }),
+        "src/components/button.ts": BUTTON,
+        "src/components/index.ts":
+          "export type { ButtonProps as PublicButtonProps } from './button'\n",
+        "src/default.ts": "export default interface DefaultProps { label: string }\n",
+      };
+
+      it.each([
+        {
+          name: "a generic call",
+          lines: [
+            "import type { ButtonProps } from './components/button'",
+            "getDocs<ButtonProps>()",
+          ],
+          watched: "src/components/button.ts",
         },
-      ],
-      returnType: {
-        kind: "reference",
-        name: "Promise",
-        typeArguments: [
-          {
-            kind: "object",
-            properties: [{ name: "ok", type: { kind: "primitive", name: "boolean" } }],
-          },
-        ],
+        {
+          name: "an aliased getDocs import",
+          lines: [
+            "import { getDocs as docs } from '@synthfall/typescript-docgen'",
+            "import type { ButtonProps } from './components/button'",
+            "docs<ButtonProps>()",
+          ],
+          watched: "src/components/button.ts",
+        },
+        {
+          name: "an aliased type import",
+          lines: [
+            "import type { ButtonProps as Props } from './components/button'",
+            "getDocs<Props>()",
+          ],
+          watched: "src/components/button.ts",
+        },
+        {
+          name: "a directory barrel import",
+          lines: [
+            "import type { PublicButtonProps } from './components'",
+            "getDocs<PublicButtonProps>()",
+          ],
+          watched: "src/components/index.ts",
+        },
+        {
+          name: "a tsconfig path import",
+          lines: [
+            "import type { ButtonProps } from '@components/button'",
+            "getDocs<ButtonProps>()",
+          ],
+          watched: "src/components/button.ts",
+        },
+        {
+          name: "an object target",
+          lines: ["getDocs({ path: './components/button', symbol: 'ButtonProps' })"],
+          watched: "src/components/button.ts",
+        },
+        {
+          name: "an object target through a tsconfig path barrel",
+          lines: ["getDocs({ path: '@components', symbol: 'PublicButtonProps' })"],
+          watched: "src/components/button.ts",
+        },
+        {
+          name: "an object target for a default export",
+          lines: ["getDocs({ path: './default', symbol: 'default' })"],
+          entry: "DefaultProps",
+          watched: "src/default.ts",
+        },
+      ])("Inlines $name", ({ lines, entry = "ButtonProps", watched }) => {
+        const { root, consumerFile } = writeConsumerProject(files, "src/main.ts");
+        const code = lines[0].startsWith("import { getDocs")
+          ? lines.join("\n")
+          : consumer(...lines);
+        const result = transform({
+          code: `${code}\n`,
+          id: consumerFile,
+          testOptions: { failOnUnresolved: true },
+        });
+
+        expect(result!.code).not.toMatch(/getDocs[<(]|docs</);
+        expect(parseInlineSchema(result!.code).entries[0].name).toBe(entry);
+        expect(result!.deps).toContain(normalize(join(root, watched)));
+      });
+    });
+
+    it("Inlines a representative schema with its related types and watch dependencies", () => {
+      const { consumerFile } = writeConsumerProject({});
+      const code = consumer(
+        `import type { LinkProps } from '${normalize(join(representativeDir, "component.ts"))}'`,
+        "export const docs = getDocs<LinkProps>()",
+      );
+      const result = transform({
+        code,
+        id: consumerFile,
+        testOptions: { failOnUnresolved: true },
+      });
+      const schema = parseInlineSchema(result!.code);
+
+      expect(schema.entries[0].name).toBe("LinkProps");
+      expect(new Set(schema.related.map((entry: { name: string }) => entry.name))).toEqual(
+        new Set(["ControlTone", "DesignTokens", "SaveHandler", "TokenScale"]),
+      );
+      expect(result!.deps).toEqual(
+        expect.arrayContaining(
+          ["component.ts", "controls.ts", "tokens.ts"].map((file) =>
+            normalize(join(representativeDir, file)),
+          ),
+        ),
+      );
+    });
+
+    it("Inlines static batch registries and preserves metadata", () => {
+      const { root, consumerFile } = writeConsumerProject({
+        "button.ts": BUTTON,
+        "link.ts": LINK,
+      });
+      const code = consumer(
+        "const targets = [",
+        "  { id: 'button-props', typeName: 'ButtonProps', path: './button', symbol: 'ButtonProps' },",
+        "  { id: 'link-props', typeName: 'LinkProps', path: './link', symbol: 'LinkProps' },",
+        "] as const satisfies readonly Array<{ id: string; typeName: string; path: string; symbol: string }>",
+        "const examples = getDocs(targets)",
+      );
+      const result = transform({
+        code,
+        id: consumerFile,
+      });
+
+      expect(result!.code).not.toContain("getDocs(targets)");
+      expect(result!.deps).toEqual(
+        expect.arrayContaining([
+          normalize(join(root, "button.ts")),
+          normalize(join(root, "link.ts")),
+        ]),
+      );
+      const parsed = parseInlineSchema(result!.code);
+      expect(parsed).toHaveLength(2);
+      expect(parsed[0]).toMatchObject({
+        id: "button-props",
+        typeName: "ButtonProps",
+      });
+      expect(parsed[0].path).toBeUndefined();
+      expect(parsed[0].symbol).toBeUndefined();
+      expect(parsed[0].docs.entries[0].name).toBe("ButtonProps");
+      expect(parsed[1].docs.entries[0].name).toBe("LinkProps");
+    });
+
+    it("Transforms mixed generic, object, and batch calls independently", () => {
+      const { consumerFile } = writeConsumerProject({
+        "button.ts": BUTTON,
+        "link.ts": LINK,
+      });
+      const code = consumer(
+        "import type { ButtonProps } from './button'",
+        "const genericSchema = getDocs<ButtonProps>()",
+        "const objectSchema = getDocs({ path: './link', symbol: 'LinkProps' })",
+        "const examples = getDocs([{ id: 'button-props', path: './button', symbol: 'ButtonProps' }] as const)",
+      );
+      const result = transform({
+        code,
+        id: consumerFile,
+      });
+
+      expect(result!.code.match(/JSON\.parse/g)).toHaveLength(3);
+      expect(result!.code).not.toMatch(/getDocs[<(]/);
+    });
+
+    it.each<{
+      name: string;
+      files: Record<string, string>;
+      lines: string[];
+      message: string;
+      watched: string[];
+    }>([
+      {
+        name: "an imported generic target that is not exported",
+        files: { "types.ts": "interface PrivateProps { secret: string }\n" },
+        lines: ["import type { PrivateProps } from './types'", "getDocs<PrivateProps>()"],
+        message: "target module does not export that type",
+        watched: ["types.ts"],
       },
+      {
+        name: "a generic target hidden behind re-export traversal",
+        files: {
+          "base.ts": "interface PrivateProps { secret: string }\n",
+          "middle.ts": "export * from './base'\n",
+          "index.ts": "export * from './middle'\n",
+        },
+        lines: ["import type { PrivateProps } from './index'", "getDocs<PrivateProps>()"],
+        message: "target module does not export that type",
+        watched: ["index.ts", "middle.ts", "base.ts"],
+      },
+      {
+        name: "an object target that is not exported",
+        files: { "types.ts": "interface PrivateProps { secret: string }\n" },
+        lines: ["getDocs({ path: './types', symbol: 'PrivateProps' })"],
+        message: "PrivateProps is not exported by the target module",
+        watched: ["types.ts"],
+      },
+      {
+        name: "a batch target that is not exported",
+        files: {
+          "types.ts":
+            "export interface PublicProps { label: string }\ninterface PrivateProps { secret: string }\n",
+        },
+        lines: [
+          "getDocs([",
+          "  { id: 'public', path: './types', symbol: 'PublicProps' },",
+          "  { id: 'private', path: './types', symbol: 'PrivateProps' },",
+          "] as const)",
+        ],
+        message: "PrivateProps is not exported by the target module",
+        watched: ["types.ts"],
+      },
+      {
+        name: "a default-only symbol requested by name",
+        files: { "base.ts": "export default interface Props { label: string }\n" },
+        lines: ["getDocs({ path: './base', symbol: 'Props' })"],
+        message: "Props is not exported by the target module",
+        watched: ["base.ts"],
+      },
+      {
+        name: "a default export requested through a star re-export",
+        files: {
+          "base.ts": "export default interface Props { label: string }\n",
+          "barrel.ts": "export * from './base'\n",
+        },
+        lines: ["getDocs({ path: './barrel', symbol: 'default' })"],
+        message: "default is not exported by the target module",
+        watched: ["barrel.ts"],
+      },
+    ])("Keeps $name unresolved and recoverable", ({ files, lines, message, watched }) => {
+      const { root, consumerFile } = writeConsumerProject(files);
+      const code = consumer(...lines);
+      const registry = createRegistry();
+      const { messages, onUnresolved } = collectMessages();
+      const result = transform({
+        code,
+        id: consumerFile,
+        testOptions: {
+          compiler: registry,
+          onUnresolved,
+        },
+      });
+
+      expect(result!.code).toBe(code);
+      expect(result!.deps).toEqual(
+        expect.arrayContaining(watched.map((file) => normalize(join(root, file)))),
+      );
+      expect(messages.join("\n")).toContain(message);
+      expect(registry.invalidateFile(join(root, watched.at(-1)!)).map(normalize)).toContain(
+        normalize(consumerFile),
+      );
+      expect(() => {
+        return transform({
+          code,
+          id: consumerFile,
+          testOptions: { failOnUnresolved: true },
+        });
+      }).toThrow(message);
     });
-  });
 
-  it("compiles schemas with generic property substitutions", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-generics-"));
-    const typesFile = resolve(root, "types.ts");
-    const consumerFile = resolve(root, "main.tsx");
-    writeFileSync(
-      typesFile,
-      ["export interface Box<T> {", "  value: T", "}", "export type StringBox = Box<string>"].join(
-        "\n",
-      ),
-    );
+    it("Fails a production transform only for diagnostics of its own schemas", () => {
+      const root = writeProject({
+        "broken.ts": "export interface Broken {\n",
+        "consumer-types.ts":
+          "import type { Broken } from './broken'\nexport interface Consumer { value: Broken }\n",
+        "clean.ts": "export interface Clean { label: string }\n",
+        "broken-docs.ts": "",
+        "clean-docs.ts": "",
+      });
+      const registry = createRegistry();
+      const options = {
+        compiler: registry,
+        failOnUnresolved: true,
+      };
 
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { StringBox } from './types'
-
-const docs = getDocs<StringBox>()
-`;
-    const result = transformGetDocs({ code: code, id: consumerFile, config: {} });
-    expect(result).not.toBeNull();
-
-    const jsonMatch = result!.code.match(/JSON\.parse\(("(?:[^"\\]|\\.)*")\)/);
-    expect(jsonMatch).not.toBeNull();
-    const parsed = JSON.parse(JSON.parse(jsonMatch![1]));
-    expect(parsed.entries[0].properties[0].type).toEqual({
-      kind: "primitive",
-      name: "string",
+      expect(() => {
+        return transform({
+          code: consumer("getDocs({ path: './consumer-types', symbol: 'Consumer' })"),
+          id: join(root, "broken-docs.ts"),
+          testOptions: options,
+        });
+      }).toThrow(/source-parse-failed/);
+      expect(
+        transform({
+          code: consumer("getDocs({ path: './clean', symbol: 'Clean' })"),
+          id: join(root, "clean-docs.ts"),
+          testOptions: options,
+        })?.code,
+      ).toContain("JSON.parse(");
     });
-  });
 
-  it("compiles getDocs for named aliases that wrap supported utility types", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-utility-alias-"));
-    const baseFile = resolve(root, "base.ts");
-    const typesFile = resolve(root, "types.ts");
-    const consumerFile = resolve(root, "main.tsx");
-    writeFileSync(
-      baseFile,
-      [
-        "export interface BaseButtonProps {",
-        "  /** Visible label. */",
-        "  label?: string",
-        "  /** Disabled state. */",
-        "  disabled?: boolean",
-        "}",
-      ].join("\n"),
-    );
-    writeFileSync(
-      typesFile,
-      [
-        "import type { BaseButtonProps } from './base'",
-        "export type ButtonProps = Required<BaseButtonProps>",
-      ].join("\n"),
-    );
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { ButtonProps } from './types'
-
-const docs = getDocs<ButtonProps>()
-`;
-    const result = transformGetDocs({ code, id: consumerFile, config: {} });
-    expect(result).not.toBeNull();
-
-    const jsonMatch = result!.code.match(/JSON\.parse\(("(?:[^"\\]|\\.)*")\)/);
-    expect(jsonMatch).not.toBeNull();
-    const parsed = JSON.parse(JSON.parse(jsonMatch![1]));
-    expect(parsed.entries[0].properties.map((prop: { name: string }) => prop.name)).toEqual([
-      "label",
-      "disabled",
-    ]);
-    expect(
-      parsed.entries[0].properties.map((prop: { optional: boolean }) => prop.optional),
-    ).toEqual([false, false]);
-    expect(result!.deps.map((dep) => dep.replace(/\\/g, "/"))).toContain(
-      typesFile.replace(/\\/g, "/"),
-    );
-  });
-
-  it("compiles unsupported object-like aliases through semantic fallback", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-unsupported-alias-"));
-    const typesFile = resolve(root, "types.ts");
-    const consumerFile = resolve(root, "main.tsx");
-    writeFileSync(
-      typesFile,
-      [
-        "export declare function createButtonProps(): {",
-        "  /** Visible label. */",
-        "  label: string",
-        "  /** Disabled state. */",
-        "  disabled?: boolean",
-        "}",
-        "export type ButtonProps = ReturnType<typeof createButtonProps>",
-      ].join("\n"),
-    );
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { ButtonProps } from './types'
-
-const docs = getDocs<ButtonProps>()
-`;
-    const result = transformGetDocs({ code, id: consumerFile, config: {} });
-    expect(result).not.toBeNull();
-
-    const jsonMatch = result!.code.match(/JSON\.parse\(("(?:[^"\\]|\\.)*")\)/);
-    expect(jsonMatch).not.toBeNull();
-    const parsed = JSON.parse(JSON.parse(jsonMatch![1]));
-    expect(parsed.entries[0].properties.map((prop: { name: string }) => prop.name)).toEqual([
-      "label",
-      "disabled",
-    ]);
-    expect(parsed.entries[0].properties.map((prop: { name: string }) => prop.name)).not.toContain(
-      "__unresolved",
-    );
-  });
-
-  it("records dependency on the source file", () => {
-    const typesFile = resolve(fixturesDir, "types.ts");
-    const normalizedTypesFile = typesFile.replace(/\\/g, "/");
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { ButtonSize } from '${normalizedTypesFile}'
-
-const docs = getDocs<ButtonSize>()
-`;
-    const result = transformGetDocs({ code: code, id: "/test.ts", config: {} });
-    expect(result).not.toBeNull();
-    const normalizedDeps = result!.deps.map((d) => d.replace(/\\/g, "/"));
-    expect(normalizedDeps).toContain(normalizedTypesFile);
-  });
-
-  it("transforms aliased getDocs imports", () => {
-    const typesFile = resolve(fixturesDir, "types.ts");
-    const code = `
-import { getDocs as docs } from '@synthfall/oxc-ts-docgen'
-import type { BaseProps } from '${typesFile.replace(/\\/g, "/")}'
-
-const schema = docs<BaseProps>()
-`;
-    const result = transformGetDocs({ code: code, id: "/test.ts", config: {} });
-    expect(result).not.toBeNull();
-    expect(result!.code).toContain("JSON.parse(");
-    expect(result!.code).not.toContain("docs<BaseProps>()");
-  });
-
-  it("resolves aliased imported type names to their exported declaration", () => {
-    const typesFile = resolve(fixturesDir, "types.ts");
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { BaseProps as Props } from '${typesFile.replace(/\\/g, "/")}'
-
-const schema = getDocs<Props>()
-`;
-    const result = transformGetDocs({ code: code, id: "/test.ts", config: {} });
-    expect(result).not.toBeNull();
-    expect(result!.code).toContain("JSON.parse(");
-
-    const jsonMatch = result!.code.match(/JSON\.parse\(("[^"]*(?:\\.[^"]*)*")\)/);
-    expect(jsonMatch).not.toBeNull();
-    const parsed = JSON.parse(JSON.parse(jsonMatch![1]));
-    expect(parsed.entries[0].name).toBe("BaseProps");
-  });
-
-  it("does not transform getDocs from unrelated docgen-like packages", () => {
-    const typesFile = resolve(fixturesDir, "types.ts");
-    const code = `
-import { getDocs } from 'my-docgen-utils'
-import type { BaseProps } from '${typesFile.replace(/\\/g, "/")}'
-
-const schema = getDocs<BaseProps>()
-`;
-    const result = transformGetDocs({ code: code, id: "/test.ts", config: {} });
-    expect(result).toBeNull();
-  });
-
-  it("does not transform shadowed getDocs calls", () => {
-    const typesFile = resolve(fixturesDir, "types.ts");
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { BaseProps } from '${typesFile.replace(/\\/g, "/")}'
-
-function local() {
-  const getDocs = <T>() => ({})
-  return getDocs<BaseProps>()
-}
-
-const schema = getDocs<BaseProps>()
-`;
-    const result = transformGetDocs({ code: code, id: "/test.ts", config: {} });
-    expect(result).not.toBeNull();
-    expect(result!.code.match(/JSON\.parse/g)).toHaveLength(1);
-    expect(result!.code).toContain("return getDocs<BaseProps>()");
-  });
-
-  it("does not transform getDocs calls shadowed in nested scopes", () => {
-    const typesFile = resolve(fixturesDir, "types.ts");
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { BaseProps } from '${typesFile.replace(/\\/g, "/")}'
-
-{
-  const getDocs = <T>() => ({})
-  getDocs<BaseProps>()
-}
-
-const withParam = (getDocs: <T>() => unknown) => getDocs<BaseProps>()
-
-class Example {
-  render(getDocs: <T>() => unknown) {
-    return getDocs<BaseProps>()
-  }
-}
-
-const schema = getDocs<BaseProps>()
-`;
-    const result = transformGetDocs({ code: code, id: "/test.ts", config: {} });
-    expect(result).not.toBeNull();
-    expect(result!.code.match(/JSON\.parse/g)).toHaveLength(1);
-    expect(result!.code).toContain("getDocs<BaseProps>()");
-    expect(result!.code).toContain("return getDocs<BaseProps>()");
-  });
-
-  it("resolves directory imports to index files", () => {
-    const typesDir = resolve(pluginFixturesDir, "directory-types");
-    const normalizedTypesDir = typesDir.replace(/\\/g, "/");
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { DirectoryProps } from '${normalizedTypesDir}'
-
-const schema = getDocs<DirectoryProps>()
-`;
-    const result = transformGetDocs({ code: code, id: "/test.ts", config: {} });
-    expect(result).not.toBeNull();
-    expect(result!.code).toContain("JSON.parse(");
-    expect(result!.deps.map((d) => d.replace(/\\/g, "/"))).toContain(
-      `${normalizedTypesDir}/index.ts`,
-    );
-  });
-
-  it("resolves getDocs type imports through tsconfig paths aliases", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-paths-"));
-    const componentsDir = resolve(root, "src", "components");
-    mkdirSync(componentsDir, { recursive: true });
-
-    const buttonFile = resolve(componentsDir, "button.ts");
-    const consumerFile = resolve(root, "src", "main.ts");
-    writeFileSync(
-      resolve(root, "tsconfig.json"),
-      JSON.stringify({
-        compilerOptions: {
-          baseUrl: ".",
-          paths: {
-            "@components/*": ["src/components/*"],
+    it("Watches every candidate file of a missing object target", () => {
+      const { root, consumerFile } = writeConsumerProject({});
+      const { messages, onUnresolved } = collectMessages();
+      const depsFor = (path: string) => {
+        return transform({
+          code: consumer(`getDocs({ path: '${path}', symbol: 'Props' })`),
+          id: consumerFile,
+          testOptions: {
+            onUnresolved,
           },
+        })?.deps;
+      };
+      const candidates = (...paths: string[][]) => {
+        return expect.arrayContaining(paths.map((path) => normalize(join(root, ...path))));
+      };
+
+      expect(depsFor("./missing")).toEqual(candidates(["missing.ts"], ["missing", "index.ts"]));
+      expect(depsFor("./aliased.js")).toEqual(
+        candidates(["aliased.ts"], ["aliased.js", "index.ts"]),
+      );
+      expect(depsFor("./directory.v2")).toEqual(candidates(["directory.v2", "index.ts"]));
+      expect(messages.join("\n")).toContain("could not resolve the target module");
+    });
+
+    it("Watches the resolved file when a relative target is excluded as external", () => {
+      const { root, consumerFile } = writeConsumerProject({
+        "node_modules/local-types/index.ts": "export interface Props { label: string }",
+      });
+      const code = consumer("getDocs({ path: './node_modules/local-types', symbol: 'Props' })");
+      const result = transform({
+        code,
+        id: consumerFile,
+      });
+
+      expect(result?.code).toBe(code);
+      expect(result?.deps).toContain(normalize(join(root, "node_modules/local-types/index.ts")));
+    });
+
+    it("Imports virtual schema modules after directives with source maps", () => {
+      const { consumerFile } = writeConsumerProject({ "button.ts": BUTTON }, "main.tsx");
+      const code = [
+        "// leading comment",
+        '"use client";',
+        IMPORT,
+        "import type { ButtonProps } from './button'",
+        "const docs = getDocs<ButtonProps>()",
+        "",
+      ].join("\n");
+      const result = transform({
+        code,
+        id: consumerFile,
+        testOptions: { outputMode: "virtual" },
+      });
+
+      expect(result!.code).toMatch(
+        /^\/\/ leading comment\n"use client";\nimport __typescriptDocgenSchema0/,
+      );
+      expect(result!.code).toMatch(virtualImport(0, "ButtonProps"));
+      expect(result!.code).toContain("const docs = __typescriptDocgenSchema0");
+      expect(result!.code).not.toContain("JSON.parse(");
+      expect(result!.map.mappings).not.toBe("");
+      expect(result!.map.sources).toEqual([normalize(consumerFile)]);
+      expect(result!.map.sourcesContent).toEqual([code]);
+    });
+
+    it("Binds virtual batch schemas to their metadata", () => {
+      const { consumerFile } = writeConsumerProject({
+        "button.ts": BUTTON,
+        "link.ts": LINK,
+      });
+      const code = [
+        '"use client";',
+        IMPORT,
+        "const examples = getDocs([",
+        "  { id: 'button-props', path: './button', symbol: 'ButtonProps' },",
+        "  { id: 'link-props', path: './link', symbol: 'LinkProps' },",
+        "] as const)",
+      ].join("\n");
+      const result = transform({
+        code,
+        id: consumerFile,
+        testOptions: { outputMode: "virtual" },
+      });
+
+      expect(result!.code).toMatch(virtualImport(0, "ButtonProps"));
+      expect(result!.code).toMatch(virtualImport(1, "LinkProps"));
+      const script = result!.code.replace(/import __typescriptDocgenSchema\d+ from [^;]+;/g, "");
+      const buttonSchema: DocSchema = {
+        version: 1,
+        entries: [],
+      };
+      const linkSchema: DocSchema = {
+        version: 1,
+        entries: [],
+      };
+      const examples = Function(
+        "__typescriptDocgenSchema0",
+        "__typescriptDocgenSchema1",
+        `${script}\nreturn examples;`,
+      )(buttonSchema, linkSchema);
+      expect(examples).toEqual([
+        {
+          id: "button-props",
+          docs: buttonSchema,
         },
-      }),
-    );
-    writeFileSync(buttonFile, "export interface ButtonProps { label: string }\n");
-    writeFileSync(consumerFile, "");
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { ButtonProps } from '@components/button'
-
-const schema = getDocs<ButtonProps>()
-`;
-    const result = transformGetDocs({ code: code, id: consumerFile, config: {} });
-    expect(result).not.toBeNull();
-    expect(result!.code).toContain("JSON.parse(");
-    expect(result!.deps.map((d) => d.replace(/\\/g, "/"))).toContain(
-      buttonFile.replace(/\\/g, "/"),
-    );
-  });
-
-  it("resolves getDocs type imports through barrel re-exports", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-barrel-"));
-    const srcDir = resolve(root, "src");
-    mkdirSync(srcDir, { recursive: true });
-
-    const buttonFile = resolve(srcDir, "button.ts");
-    const barrelFile = resolve(srcDir, "index.ts");
-    const consumerFile = resolve(srcDir, "main.ts");
-    writeFileSync(buttonFile, "export interface ButtonProps { label: string }\n");
-    writeFileSync(barrelFile, "export type { ButtonProps as PublicButtonProps } from './button'\n");
-    writeFileSync(consumerFile, "");
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { PublicButtonProps } from './index'
-
-const schema = getDocs<PublicButtonProps>()
-`;
-    const result = transformGetDocs({ code: code, id: consumerFile, config: {} });
-    expect(result).not.toBeNull();
-    expect(result!.code).toContain("JSON.parse(");
-    expect(result!.deps.map((d) => d.replace(/\\/g, "/"))).toContain(
-      buttonFile.replace(/\\/g, "/"),
-    );
-  });
-
-  it("preserves getDocs imports when some calls remain unresolved in dev transforms", () => {
-    const typesFile = resolve(fixturesDir, "types.ts");
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { BaseProps } from '${typesFile.replace(/\\/g, "/")}'
-
-const known = getDocs<BaseProps>()
-const missing = getDocs<MissingProps>()
-`;
-    const result = transformGetDocs({ code: code, id: "/test.ts", config: {} });
-    expect(result).not.toBeNull();
-    expect(result!.code).toContain("JSON.parse(");
-    expect(result!.code).toContain("import { getDocs } from '@synthfall/oxc-ts-docgen'");
-    expect(result!.code).toContain("getDocs<MissingProps>()");
-  });
-
-  it("throws in strict mode when getDocs calls cannot be resolved", () => {
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-
-const missing = getDocs<MissingProps>()
-`;
-    expect(() =>
-      transformGetDocs({
-        code: code,
-        id: "/test.ts",
-        config: {},
-        options: { failOnUnresolved: true },
-      }),
-    ).toThrow("could not compile all getDocs() calls");
-  });
-
-  it("throws in strict mode for non-plain getDocs type arguments", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-composite-"));
-    const typesFile = resolve(root, "types.ts");
-    const consumerFile = resolve(root, "main.ts");
-    mkdirSync(root, { recursive: true });
-    writeFileSync(typesFile, "export interface ButtonProps { label: string }\n");
-
-    const intersectionCode = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { ButtonProps } from './types'
-
-const schema = getDocs<ButtonProps & { extra: string }>()
-`;
-
-    expect(() =>
-      transformGetDocs({
-        code: intersectionCode,
-        id: consumerFile,
-        config: {},
-        options: { failOnUnresolved: true },
-      }),
-    ).toThrow(/plain named type reference.*Name the type first/s);
-
-    const genericCode = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { ButtonProps } from './types'
-
-const schema = getDocs<Readonly<ButtonProps>>()
-`;
-
-    expect(() =>
-      transformGetDocs({
-        code: genericCode,
-        id: consumerFile,
-        config: {},
-        options: { failOnUnresolved: true },
-      }),
-    ).toThrow(/plain named type reference.*Name the type first/s);
-  });
-
-  it("reports suggested fixes for non-plain getDocs type arguments in dev diagnostics", () => {
-    const messages: string[] = [];
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-
-const schema = getDocs<Readonly<ButtonProps>>()
-`;
-
-    const result = transformGetDocs({
-      code,
-      id: "/test.ts",
-      config: {},
-      options: { onUnresolved: (items) => messages.push(...items) },
-    });
-
-    expect(result).toBeNull();
-    expect(messages.join("\n")).toMatch(/plain named type reference.*Name the type first/s);
-  });
-
-  it("reports dynamic getDocs options as unresolved", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-dynamic-options-"));
-    const consumerFile = resolve(root, "main.ts");
-    writeFileSync(consumerFile, "");
-    const messages: string[] = [];
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-
-const path = getPath()
-const schema = getDocs({ path, symbol: 'ButtonProps' })
-`;
-
-    const result = transformGetDocs({
-      code,
-      id: consumerFile,
-      config: {},
-      options: { onUnresolved: (items) => messages.push(...items) },
-    });
-
-    expect(result).toBeNull();
-    expect(messages.join("\n")).toContain("target object values must be static JSON primitives");
-  });
-
-  it("keeps getDocs option calls unresolved when extra arguments are present", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-extra-options-"));
-    const consumerFile = resolve(root, "main.ts");
-    writeFileSync(consumerFile, "");
-    const messages: string[] = [];
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-
-const schema = getDocs({ path: './button', symbol: 'ButtonProps' }, trackUsage())
-`;
-
-    const result = transformGetDocs({
-      code,
-      id: consumerFile,
-      config: {},
-      options: { onUnresolved: (items) => messages.push(...items) },
-    });
-
-    expect(result).toBeNull();
-    expect(messages.join("\n")).toContain("must pass exactly one static object or array argument");
-  });
-
-  it("does not resolve getDocs registries through shadowed local identifiers", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-shadowed-targets-"));
-    const buttonFile = resolve(root, "button.ts");
-    const consumerFile = resolve(root, "main.ts");
-    writeFileSync(buttonFile, "export interface ButtonProps { label: string }\n");
-    writeFileSync(consumerFile, "");
-    const messages: string[] = [];
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-
-const targets = [{ id: 'button-props', path: './button', symbol: 'ButtonProps' }] as const
-
-function loadDocs() {
-  const targets = getRuntimeTargets()
-  return getDocs(targets)
-}
-`;
-
-    const result = transformGetDocs({
-      code,
-      id: consumerFile,
-      config: {},
-      options: { onUnresolved: (items) => messages.push(...items) },
-    });
-
-    expect(result).toBeNull();
-    expect(messages.join("\n")).toContain("must pass a static object or array argument");
-  });
-
-  it("throws in strict mode for dynamic getDocs options", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-strict-dynamic-options-"));
-    const consumerFile = resolve(root, "main.ts");
-    writeFileSync(consumerFile, "");
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-
-const path = getPath()
-const schema = getDocs({ path, symbol: 'ButtonProps' })
-`;
-
-    expect(() =>
-      transformGetDocs({
-        code,
-        id: consumerFile,
-        config: {},
-        options: { failOnUnresolved: true },
-      }),
-    ).toThrow("could not compile all getDocs() calls");
-  });
-
-  it("includes missing explicit tsconfig diagnostics in strict unresolved errors", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-missing-tsconfig-"));
-    const consumerFile = resolve(root, "src", "main.ts");
-    mkdirSync(resolve(root, "src"), { recursive: true });
-    writeFileSync(consumerFile, "");
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { ButtonProps } from '@shared/button'
-
-const schema = getDocs<ButtonProps>()
-`;
-
-    expect(() =>
-      transformGetDocs({
-        code,
-        id: consumerFile,
-        config: { tsconfig: resolve(root, "missing.tsconfig.json") },
-        options: { failOnUnresolved: true },
-      }),
-    ).toThrow(/tsconfig-not-found.*missing\.tsconfig\.json/s);
-  });
-
-  it("includes invalid tsconfig diagnostics in strict unresolved errors", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-invalid-tsconfig-"));
-    const consumerFile = resolve(root, "src", "main.ts");
-    const tsconfigFile = resolve(root, "tsconfig.json");
-    mkdirSync(resolve(root, "src"), { recursive: true });
-    writeFileSync(consumerFile, "");
-    writeFileSync(tsconfigFile, "{ invalid json");
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { ButtonProps } from '@shared/button'
-
-const schema = getDocs<ButtonProps>()
-`;
-
-    expect(() =>
-      transformGetDocs({
-        code,
-        id: consumerFile,
-        config: { tsconfig: tsconfigFile },
-        options: { failOnUnresolved: true },
-      }),
-    ).toThrow(/tsconfig-invalid.*tsconfig\.json/s);
-  });
-
-  it("includes unsupported tsconfig shape diagnostics in strict unresolved errors", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-unsupported-tsconfig-"));
-    const consumerFile = resolve(root, "src", "main.ts");
-    const tsconfigFile = resolve(root, "tsconfig.json");
-    mkdirSync(resolve(root, "src"), { recursive: true });
-    writeFileSync(consumerFile, "");
-    writeFileSync(
-      tsconfigFile,
-      JSON.stringify({
-        compilerOptions: {
-          baseUrl: 123,
+        {
+          id: "link-props",
+          docs: linkSchema,
         },
-      }),
-    );
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { ButtonProps } from '@shared/button'
-
-const schema = getDocs<ButtonProps>()
-`;
-
-    expect(() =>
-      transformGetDocs({
-        code,
-        id: consumerFile,
-        config: { tsconfig: tsconfigFile },
-        options: { failOnUnresolved: true },
-      }),
-    ).toThrow(/tsconfig-unsupported.*baseUrl must be a string/s);
-  });
-
-  it("reports dev unresolved diagnostics without transforming recoverable calls", () => {
-    const root = mkdtempSync(resolve(tmpdir(), "oxc-docgen-transform-dev-diagnostics-"));
-    const consumerFile = resolve(root, "src", "main.ts");
-    const messages: string[] = [];
-    mkdirSync(resolve(root, "src"), { recursive: true });
-    writeFileSync(consumerFile, "");
-
-    const code = `
-import { getDocs } from '@synthfall/oxc-ts-docgen'
-import type { ButtonProps } from '@shared/button'
-
-const schema = getDocs<ButtonProps>()
-`;
-
-    const result = transformGetDocs({
-      code,
-      id: consumerFile,
-      config: { tsconfig: resolve(root, "missing.tsconfig.json") },
-      options: { onUnresolved: (items) => messages.push(...items) },
+      ]);
+      expect(examples[0].docs).toBe(buttonSchema);
+      expect(examples[1].docs).toBe(linkSchema);
     });
 
-    expect(result).toBeNull();
-    expect(messages.join("\n")).toMatch(/tsconfig-not-found.*missing\.tsconfig\.json/s);
+    it("Applies call and import edits in original coordinates", () => {
+      const { consumerFile } = writeConsumerProject({ "button.ts": BUTTON });
+      const code = [
+        "const docs = getDocs<ButtonProps>()",
+        IMPORT,
+        "import type { ButtonProps } from './button'",
+        "export const marker = 'unchanged'",
+        "",
+      ].join("\n");
+      const result = transform({
+        code,
+        id: consumerFile,
+      });
+
+      expect(result!.code).toContain("import type { ButtonProps } from './button'");
+      expect(result!.code).not.toContain("getDocs<ButtonProps>()");
+      expect(parseInlineSchema(result!.code).entries[0].name).toBe("ButtonProps");
+      expect(result!.map.sourcesContent).toEqual([code]);
+      expectMappedMarkers({
+        result: result!,
+        id: consumerFile,
+        code,
+        markers: ["export const marker = 'unchanged'"],
+      });
+    });
+
+    it.each([
+      {
+        name: "retains a getDocs import that is also used as a runtime value",
+        lines: [
+          "import type { ButtonProps } from './button'",
+          "export const compileDocs = getDocs",
+          "export const docs = getDocs<ButtonProps>()",
+        ],
+        kept: [IMPORT, "export const compileDocs = getDocs"],
+      },
+      {
+        name: "keeps side-effect and mixed docgen imports",
+        lines: [
+          "import '@synthfall/typescript-docgen'",
+          "import { generateDocs } from '@synthfall/typescript-docgen'",
+          "import type { ButtonProps } from './button'",
+          "export const docs = getDocs<ButtonProps>()",
+          "void generateDocs",
+        ],
+        kept: ["import '@synthfall/typescript-docgen'", "import { generateDocs }"],
+      },
+    ])("$name", ({ lines, kept }) => {
+      const { consumerFile } = writeConsumerProject({ "button.ts": BUTTON });
+      const result = transform({
+        code: consumer(...lines),
+        id: consumerFile,
+      });
+
+      for (const text of kept) {
+        expect(result!.code).toContain(text);
+      }
+
+      expect(result!.code).toContain("export const docs = JSON.parse(");
+    });
+
+    it("Allocates virtual bindings around pre-existing generated-name lookalikes", () => {
+      const { consumerFile } = writeConsumerProject({ "button.ts": BUTTON });
+      const code = consumer(
+        "import type { ButtonProps } from './button'",
+        "const __typescriptDocgenSchema0 = 'occupied'",
+        "const docs = getDocs<ButtonProps>()",
+      );
+      const result = transform({
+        code,
+        id: consumerFile,
+        testOptions: { outputMode: "virtual" },
+      });
+
+      expect(result!.code).toContain("import __typescriptDocgenSchema1 from");
+      expect(result!.code).toContain("const docs = __typescriptDocgenSchema1");
+    });
+
+    it("Rejects generic targets shadowed by nested type declarations", () => {
+      const { consumerFile } = writeConsumerProject({ "button.ts": BUTTON });
+      const code = consumer(
+        "import type { ButtonProps } from './button'",
+        "function demo() { type ButtonProps = { local: number }; return getDocs<ButtonProps>() }",
+        "function generic<ButtonProps>() { return getDocs<ButtonProps>() }",
+        "const docs = getDocs<ButtonProps>()",
+      );
+      const { messages, onUnresolved } = collectMessages();
+      const result = transform({
+        code,
+        id: consumerFile,
+        testOptions: { onUnresolved },
+      });
+
+      expect(result?.code.match(/JSON\.parse/g)).toHaveLength(1);
+      expect(result?.code).toContain("return getDocs<ButtonProps>()");
+      expect(
+        messages.filter((message) => message.includes("nested type declaration")),
+      ).toHaveLength(2);
+      expect(() => {
+        return transform({
+          code,
+          id: consumerFile,
+          testOptions: { failOnUnresolved: true },
+        });
+      }).toThrow(/nested type declaration/);
+    });
+
+    it("Does not transform getDocs calls shadowed by local bindings", () => {
+      const { consumerFile } = writeConsumerProject({ "button.ts": BUTTON });
+      const code = consumer(
+        "import type { ButtonProps } from './button'",
+        "function local() { const getDocs = <T>() => ({}); return getDocs<ButtonProps>() }",
+        "{ const getDocs = <T>() => ({}); getDocs<ButtonProps>() }",
+        "const withParam = (getDocs: <T>() => unknown) => getDocs<ButtonProps>()",
+        "class Example { render(getDocs: <T>() => unknown) { return getDocs<ButtonProps>() } }",
+        "function laterLocal() { const value = getDocs<ButtonProps>(); function getDocs<T>() { return {} } return value }",
+        "const schema = getDocs<ButtonProps>()",
+      );
+      const result = transform({
+        code,
+        id: consumerFile,
+      });
+
+      expect(result!.code.match(/JSON\.parse/g)).toHaveLength(1);
+      expect(result!.code.match(/getDocs<ButtonProps>\(\)/g)).toHaveLength(5);
+    });
+
+    it("Keeps unresolved calls and their import in development and fails in production", () => {
+      const { consumerFile } = writeConsumerProject({ "button.ts": BUTTON });
+      const code = consumer(
+        "import type { ButtonProps } from './button'",
+        "const known = getDocs<ButtonProps>()",
+        "const missing = getDocs<MissingProps>()",
+      );
+      const result = transform({
+        code,
+        id: consumerFile,
+      });
+
+      expect(result!.code).toContain("JSON.parse(");
+      expect(result!.code).toContain(IMPORT);
+      expect(result!.code).toContain("getDocs<MissingProps>()");
+      expect(() => {
+        return transform({
+          code,
+          id: consumerFile,
+          testOptions: { failOnUnresolved: true },
+        });
+      }).toThrow("could not compile all getDocs() calls");
+    });
+
+    it.each([
+      {
+        name: "an intersection type argument",
+        lines: [
+          "import type { ButtonProps } from './button'",
+          "getDocs<ButtonProps & { extra: string }>()",
+        ],
+        message: /plain named type reference.*Name the type first/s,
+      },
+      {
+        name: "a generic type argument",
+        lines: ["import type { ButtonProps } from './button'", "getDocs<Readonly<ButtonProps>>()"],
+        message: /plain named type reference.*Name the type first/s,
+      },
+      {
+        name: "dynamic option values",
+        lines: ["const path = getPath()", "getDocs({ path, symbol: 'ButtonProps' })"],
+        message: /target object values must be static JSON primitives/,
+      },
+      {
+        name: "cyclic top-level aliases",
+        lines: ["const first = second", "const second = first", "getDocs(first)"],
+        message: /must pass a static object or array argument/,
+      },
+      {
+        name: "extra arguments",
+        lines: ["getDocs({ path: './button', symbol: 'ButtonProps' }, trackUsage())"],
+        message: /must pass exactly one static object or array argument/,
+      },
+      {
+        name: "a registry shadowed by a local identifier",
+        lines: [
+          "const targets = [{ id: 'button-props', path: './button', symbol: 'ButtonProps' }] as const",
+          "function loadDocs() { const targets = getRuntimeTargets(); return getDocs(targets) }",
+        ],
+        message: /must pass a static object or array argument/,
+      },
+    ])("Reports $name as unresolved", ({ lines, message }) => {
+      const { consumerFile } = writeConsumerProject({ "button.ts": BUTTON });
+      const code = consumer(...lines);
+      const { messages, onUnresolved } = collectMessages();
+
+      expect(
+        transform({
+          code,
+          id: consumerFile,
+          testOptions: { onUnresolved },
+        }),
+      ).toBeNull();
+      expect(messages.join("\n")).toMatch(message);
+      expect(() => {
+        return transform({
+          code,
+          id: consumerFile,
+          testOptions: { failOnUnresolved: true },
+        });
+      }).toThrow("could not compile all getDocs() calls");
+    });
+
+    it.each([
+      {
+        name: "a missing explicit tsconfig",
+        source: undefined,
+        message: /tsconfig-not-found.*tsconfig\.json/s,
+      },
+      {
+        name: "an invalid tsconfig",
+        source: "{ invalid json",
+        message: /tsconfig-invalid.*tsconfig\.json/s,
+      },
+      {
+        name: "an unsupported tsconfig shape",
+        source: JSON.stringify({ compilerOptions: { baseUrl: 123 } }),
+        message: /tsconfig-unsupported.*baseUrl must be a string/s,
+      },
+    ])("Includes $name diagnostics in unresolved reports", ({ source, message }) => {
+      const { root, consumerFile } = writeConsumerProject(
+        source === undefined ? {} : { "tsconfig.json": source },
+        "src/main.ts",
+      );
+      const config = { tsconfig: join(root, "tsconfig.json") };
+      const code = consumer(
+        "import type { ButtonProps } from '@shared/button'",
+        "getDocs<ButtonProps>()",
+      );
+      const { messages, onUnresolved } = collectMessages();
+
+      expect(
+        transform({
+          code,
+          id: consumerFile,
+          testOptions: {
+            config,
+            onUnresolved,
+          },
+        }),
+      ).toBeNull();
+      expect(messages.join("\n")).toMatch(message);
+      expect(() => {
+        return transform({
+          code,
+          id: consumerFile,
+          testOptions: {
+            config,
+            failOnUnresolved: true,
+          },
+        });
+      }).toThrow(message);
+    });
+  });
+
+  describe("TransformVueSfcGetDocs", () => {
+    const TYPES = `${BUTTON}${LINK}`;
+    const transformVue = (options: TransformVueOptions) => {
+      const { code, id, testOptions = {} } = options;
+
+      const { compiler, config, ...rest } = testOptions;
+
+      return transformVueSfcGetDocs({
+        code,
+        id,
+        options: {
+          ...rest,
+          compiler: compiler ?? createRegistry(config),
+        },
+      });
+    };
+
+    it("Plans both script blocks with one source-wide binding allocator", () => {
+      const { consumerFile } = writeConsumerProject({ "types.ts": TYPES }, "Docs.vue");
+      const code = `<script lang="ts">
+${IMPORT}
+import type { ButtonProps } from './types'
+export const buttonDocs = getDocs<ButtonProps>()
+</script>
+<script setup lang="ts">
+${IMPORT}
+import type { LinkProps } from './types'
+const __typescriptDocgenSchema0 = 'occupied'
+const linkDocs = getDocs<LinkProps>()
+</script>
+<template><div /></template>
+`;
+      const result = transformVue({
+        code,
+        id: consumerFile,
+        testOptions: { outputMode: "virtual" },
+      });
+
+      expect(result!.code).toContain("buttonDocs = __typescriptDocgenSchema1");
+      expect(result!.code).toContain("linkDocs = __typescriptDocgenSchema2");
+      expect(result!.code).toMatch(virtualImport(1, "ButtonProps"));
+      expect(result!.code).toMatch(virtualImport(2, "LinkProps"));
+      expect(result!.code).toContain("<template><div /></template>");
+      expect(result!.map.mappings).not.toBe("");
+      expect(result!.map.sources).toEqual([normalize(consumerFile)]);
+      expect(result!.map.sourcesContent).toEqual([code]);
+    });
+
+    it("Transforms setup and normal scripts in reverse source order", () => {
+      const { consumerFile } = writeConsumerProject({ "types.ts": TYPES }, "Reverse.vue");
+      const code = `<script setup lang="ts">\n${IMPORT}\nimport type { ButtonProps } from './types'\nconst button = getDocs<ButtonProps>()\n</script>\n<script lang="ts">\n${IMPORT}\nimport type { LinkProps } from './types'\nexport const link = getDocs<LinkProps>()\n</script><template><div /></template>`;
+      const result = transformVue({
+        code,
+        id: consumerFile,
+        testOptions: { outputMode: "virtual" },
+      });
+
+      expect(result?.code).toMatch(virtualImport(0, "ButtonProps"));
+      expect(result?.code).toMatch(virtualImport(1, "LinkProps"));
+      expect(result?.code).toContain("const button = __typescriptDocgenSchema0");
+      expect(result?.code).toContain("export const link = __typescriptDocgenSchema1");
+    });
+
+    it.each([
+      [
+        "commented script tags",
+        `<!-- <script lang="ts">${IMPORT}; getDocs<MissingProps>()</script> -->\n<template><div /></template>`,
+      ],
+      [
+        "script-like template and style content",
+        `<template><div>getDocs&lt;MissingProps&gt;()</div></template><style>.getDocs { color: red }</style>`,
+      ],
+      [
+        "unsupported languages",
+        `<script lang="coffee">getDocs<MissingProps>()</script><template><div /></template>`,
+      ],
+      [
+        "external scripts",
+        `<script src="./external.ts" lang="ts"></script><template><div /></template>`,
+      ],
+      [
+        "string literals",
+        `<script>const text = 'getDocs<MissingProps>()'</script><template><div /></template>`,
+      ],
+      [
+        "malformed duplicate scripts",
+        `<script>getDocs<MissingProps>()</script><script>getDocs<MissingProps>()</script><template><div /></template>`,
+      ],
+    ])("Skips %s", (_name, code) => {
+      expect(
+        transformVue({
+          code,
+          id: "/Skipped.vue",
+          testOptions: { failOnUnresolved: true },
+        }),
+      ).toBeNull();
+    });
+
+    /* TypeScript does not read `.vue` files, so a type declared in the SFC itself is not a target. */
+    it("Leaves a type declared in the SFC itself unresolved", () => {
+      const code = `<script setup lang="ts">\n${IMPORT}\ninterface LocalProps { label: string }\nconst docs = getDocs<LocalProps>()\n</script><template><div /></template>`;
+      const consumerFile = join(writeProject({ "Local.vue": code }), "Local.vue");
+      const { messages, onUnresolved } = collectMessages();
+      const unresolved = /getDocs<LocalProps> could not be resolved from .*Local\.vue/;
+
+      expect(
+        transformVue({
+          code,
+          id: consumerFile,
+          testOptions: { onUnresolved },
+        }),
+      ).toBeNull();
+      expect(messages).toEqual([expect.stringMatching(unresolved)]);
+      expect(() => {
+        return transformVue({
+          code,
+          id: consumerFile,
+          testOptions: { failOnUnresolved: true },
+        });
+      }).toThrow(unresolved);
+    });
+
+    it.each(["", ' lang="js"', ' lang="jsx"', ' lang="ts"', ' lang="tsx"'])(
+      "Transforms a script with language attribute %s",
+      (attribute) => {
+        const { consumerFile } = writeConsumerProject({ "types.ts": BUTTON }, "Docs.vue");
+        const code = `<script${attribute}>\n${IMPORT}\nexport const docs = getDocs({ path: './types', symbol: 'ButtonProps' })\n</script><template><div /></template>`;
+
+        expect(
+          transformVue({
+            code,
+            id: consumerFile,
+          })?.code,
+        ).toContain("export const docs = JSON.parse(");
+      },
+    );
+
+    it("Uses the correct script offset when an attribute contains a quoted greater-than sign", () => {
+      const { consumerFile } = writeConsumerProject({ "types.ts": BUTTON }, "Quoted.vue");
+      const code = `<script lang="ts" data-note="a > b">\n${IMPORT}\nimport type { ButtonProps } from './types'\nexport const docs = getDocs<ButtonProps>()\n</script><template><div /></template>`;
+      const result = transformVue({
+        code,
+        id: consumerFile,
+      });
+
+      expect(result?.code).toContain("export const docs = JSON.parse(");
+      expect(result?.code).toContain('data-note="a > b"');
+    });
+
+    it("Keeps inline hostile documentation inside a complete script", () => {
+      const { consumerFile } = writeConsumerProject(
+        {
+          "types.ts":
+            "export interface ButtonProps {\n  /** closes </script> and <!-- safely */\n  label: string\n}\n",
+        },
+        "Hostile.vue",
+      );
+      const code = `<template><div>Привет</div></template>\n<script lang="ts">\n${IMPORT}\nimport type { ButtonProps } from './types'\nexport const docs = getDocs<ButtonProps>()\n</script>\n<style>.tail { color: red }</style>\n`;
+      const result = transformVue({
+        code,
+        id: consumerFile,
+      });
+      const parsed = parseVueSfc(result!.code, {
+        filename: "Hostile.vue",
+        sourceMap: false,
+      });
+
+      expect(parsed.errors).toEqual([]);
+      expect(parsed.descriptor.script?.content).toContain("export const docs = JSON.parse(");
+      const expression = result!.code.match(/JSON\.parse\((.+?)\)/s)?.[0];
+      const schema = Function(`return ${expression}`)() as DocSchema;
+      expect(schema.entries[0].properties[0].description).toBe("closes </script> and <!-- safely");
+      expect(result!.code).toContain("<style>.tail { color: red }</style>");
+      expect(result!.map.sourcesContent).toEqual([code]);
+      expectMappedMarkers({
+        result: result!,
+        id: consumerFile,
+        code,
+        markers: ["export const docs", "<style>.tail"],
+      });
+    });
+
+    it.each(
+      (["inline", "virtual"] as const).flatMap((outputMode) => {
+        return [
+          {
+            outputMode,
+            name: "script delimiters",
+            metadata: {
+              title: "closes </script> and <!-- safely",
+              "</ScRiPt>": "key",
+            },
+          },
+          {
+            outputMode,
+            name: "special JSON keys",
+            metadata: {
+              "": "empty key",
+              ["__proto__"]: "ordinary metadata",
+            },
+          },
+        ];
+      }),
+    )("Preserves $name in $outputMode batches", ({ outputMode, metadata }) => {
+      const { root, consumerFile } = writeConsumerProject({ "types.ts": BUTTON }, "Batch.vue");
+      const target = JSON.stringify({
+        path: "./types",
+        symbol: "ButtonProps",
+        ...metadata,
+      }).replaceAll("<", "\\u003c");
+      const code = `<script>\n${IMPORT};\nconst examples = getDocs([${target}]);\n</script><template><div /></template>`;
+      const compiler = createRegistry();
+
+      expect(parseVueSfc(code).errors).toEqual([]);
+      const result = transformVue({
+        code,
+        id: consumerFile,
+        testOptions: {
+          compiler,
+          outputMode,
+          failOnUnresolved: true,
+        },
+      });
+      const parsed = parseVueSfc(result!.code);
+      expect(parsed.errors).toEqual([]);
+      const script = parsed.descriptor.script!.content.replace(
+        /import __typescriptDocgenSchema0 from [^;]+;/,
+        "",
+      );
+      const schema = compiler.getSchema("ButtonProps", join(root, "types.ts"));
+      const examples = Function("__typescriptDocgenSchema0", `${script}\nreturn examples;`)(schema);
+      expect(examples).toEqual([
+        {
+          ...metadata,
+          docs: schema,
+        },
+      ]);
+      expect(Object.getPrototypeOf(examples[0])).toBe(Object.prototype);
+    });
   });
 });

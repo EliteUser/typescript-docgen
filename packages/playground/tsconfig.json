@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "esnext",
+    "lib": ["ES2023", "DOM"],
+    "types": ["vite/client"],
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "verbatimModuleSyntax": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "tsBuildInfoFile": "../../node_modules/.cache/tsc/playground.tsbuildinfo",
+    "paths": {
+      "@synthfall/typescript-docgen": ["../docgen/src/index.ts"],
+      "@synthfall/typescript-docgen-vite": ["../vite-plugin/src/index.ts"]
+    },
+    "strict": true,
+    "erasableSyntaxOnly": true,
+    "jsx": "react-jsx"
+  },
+  "references": [{ "path": "../docgen" }, { "path": "../vite-plugin" }],
+  "include": ["src"]
+}

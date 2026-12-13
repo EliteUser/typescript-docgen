@@ -17,7 +17,7 @@
   "references": [
     { "path": "./packages/docgen" },
     { "path": "./packages/vite-plugin" },
-    { "path": "./playground" }
+    { "path": "./packages/playground" }
   ],
   "include": []
 }

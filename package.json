@@ -1,33 +1,40 @@
 {
-  "name": "oxc-ts-docgen",
+  "name": "typescript-docgen",
   "version": "0.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "pnpm --filter playground run dev",
     "build": "pnpm -r run build",
-    "typecheck": "tsc -b --pretty false --force",
+    "typecheck": "tsc -b --pretty false --force && pnpm typecheck:tests",
+    "typecheck:tests": "tsc -p packages/docgen/tests/tsconfig.json --pretty false && tsc -p packages/vite-plugin/tests/tsconfig.json --pretty false",
     "test": "vitest run",
+    "bench": "vitest bench --run",
+    "perf:check": "vitest run --config vitest.performance.config.ts",
     "lint": "oxlint .",
     "format": "oxfmt .",
+    "format:check": "oxfmt --check .",
+    "security:check": "pnpm audit --audit-level moderate",
     "prepare": "husky",
     "changeset": "changeset",
     "release:version": "changeset version",
-    "release:check": "pnpm build && node scripts/check-release-artifacts.mjs",
+    "release:check": "pnpm build && node scripts/check-release.mjs",
     "release:publish": "pnpm release:check && changeset publish"
   },
   "devDependencies": {
-    "@changesets/cli": "^2.31.0",
-    "@types/node": "^24.12.4",
+    "@changesets/cli": "^3.0.3",
+    "@types/node": "^24.19.2",
+    "@vitejs/plugin-vue": "^6.0.10",
     "husky": "^9.1.7",
-    "oxfmt": "^0.56.0",
-    "oxlint": "^1.71.0",
-    "tsdown": "^0.22.0",
+    "oxfmt": "^0.77.0",
+    "oxlint": "^1.92.0",
+    "tsdown": "^0.23.7",
     "typescript": "~6.0.3",
-    "vitest": "^4.1.7"
+    "vitest": "^5.1.0",
+    "vue": "^3.5.45"
   },
   "engines": {
-    "node": ">=22.18.0"
+    "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
   },
-  "packageManager": "pnpm@11.9.0"
+  "packageManager": "pnpm@12.18.0"
 }

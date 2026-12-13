@@ -1,50 +1,92 @@
-export type SourceRange = {
-  start: number;
-  end: number;
+import type { VirtualModuleRequest, VirtualSchemaReplacement } from "./transform-writer.types";
+
+import { TRANSFORM_WRITER } from "./transform-writer.constants";
+
+const createVirtualDocModuleId = (options: VirtualModuleRequest): string => {
+  const { sourceFile, typeName, configHash } = options;
+
+  const params = new URLSearchParams({
+    config: configHash,
+    source: sourceFile,
+    type: typeName,
+  });
+
+  return `${TRANSFORM_WRITER.VIRTUAL_DOC_MODULE_PREFIX}?${params.toString()}`;
 };
-export type VirtualModuleRequest = {
-  consumerFile: string;
-  sourceFile: string;
-  typeName: string;
-  localTypeName: string;
-  index: number;
+
+export const isVirtualDocModuleId = (id: string): boolean => {
+  return id.startsWith(`${TRANSFORM_WRITER.VIRTUAL_DOC_MODULE_PREFIX}?`);
 };
-export type VirtualSchemaReplacement = {
-  importStatement: string;
-  moduleId: string;
-  replacement: string;
+
+export const toResolvedVirtualDocModuleId = (id: string): string => {
+  return `\0${id}`;
 };
-export type ReplaceRangeOptions = {
-  code: string;
-  range: SourceRange;
-  replacement: string;
-};
-export const replaceRange = (options: ReplaceRangeOptions): string => {
-  const { code, range, replacement } = options;
-  return code.slice(0, range.start) + replacement + code.slice(range.end);
-};
-export const removeRanges = (code: string, ranges: SourceRange[]): string => {
-  let transformed = code;
-  for (let index = ranges.length - 1; index >= 0; index--) {
-    const range = ranges[index];
-    transformed = replaceRange({ code: transformed, range, replacement: "" });
+
+export const parseVirtualDocModuleId = (id: string): VirtualModuleRequest | undefined => {
+  const publicId = id.startsWith(TRANSFORM_WRITER.RESOLVED_VIRTUAL_DOC_MODULE_PREFIX)
+    ? id.slice(1)
+    : id;
+
+  if (!isVirtualDocModuleId(publicId)) {
+    return undefined;
   }
-  return transformed;
+
+  const params = new URLSearchParams(
+    publicId.slice(TRANSFORM_WRITER.VIRTUAL_DOC_MODULE_PREFIX.length + 1),
+  );
+  const configHash = params.get("config");
+  const sourceFile = params.get("source");
+  const typeName = params.get("type");
+
+  if (!configHash || !sourceFile || !typeName) {
+    return undefined;
+  }
+
+  return {
+    configHash,
+    sourceFile,
+    typeName,
+  };
 };
+
 export const createInlineSchemaReplacement = (schema: unknown): string => {
   const json = JSON.stringify(schema);
-  return `JSON.parse(${JSON.stringify(json)})`;
+  const literal = JSON.stringify(json).replaceAll("<", "\\u003c");
+
+  return `JSON.parse(${literal})`;
 };
+
 export const createVirtualSchemaReplacement = (
   request: VirtualModuleRequest,
-  createVirtualModuleId?: (request: VirtualModuleRequest) => string,
+  bindingName: string,
 ): VirtualSchemaReplacement => {
-  const replacement = `__oxcTsDocgenSchema${request.index}`;
-  const moduleId =
-    createVirtualModuleId?.(request) ?? `virtual:oxc-ts-docgen/schema/${request.index}`;
+  const moduleId = createVirtualDocModuleId(request);
+
   return {
-    importStatement: `import ${replacement} from ${JSON.stringify(moduleId)};`,
-    moduleId,
-    replacement,
+    importStatement: `import ${bindingName} from ${JSON.stringify(moduleId)};`,
+    replacement: bindingName,
+  };
+};
+
+/**
+ * Generated names never collide with any identifier-like text already in `source`. Inline output
+ * never asks for one, so the source is scanned on the first request.
+ */
+export const createVirtualBindingAllocator = (source: string): (() => string) => {
+  let identifiers: Set<string> | undefined;
+  let index = 0;
+
+  return () => {
+    identifiers ??= new Set(source.match(/[A-Za-z_$][\w$]*/g) ?? []);
+
+    let candidate = `${TRANSFORM_WRITER.VIRTUAL_BINDING_PREFIX}${index++}`;
+
+    while (identifiers.has(candidate)) {
+      candidate = `${TRANSFORM_WRITER.VIRTUAL_BINDING_PREFIX}${index++}`;
+    }
+
+    identifiers.add(candidate);
+
+    return candidate;
   };
 };
