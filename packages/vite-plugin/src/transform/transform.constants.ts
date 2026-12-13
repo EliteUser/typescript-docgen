@@ -1,4 +1,4 @@
-import type { ImportedTypeStatus } from "./transform.types";
+import type { ImportedTypeStatus, SourcePosition } from "./transform.types";
 
 type ImportedTypeUnresolvedOptions = {
   label: string;
@@ -12,6 +12,11 @@ type StaticSymbolUnexportedOptions = {
   path: string;
   symbol: string;
 };
+
+export const FILE_START = {
+  line: 1,
+  column: 1,
+} as const satisfies SourcePosition;
 
 /**
  * Texts of unresolved `getDocs()` calls: warnings under `vite serve`, part of an error under `vite
@@ -27,20 +32,18 @@ export const WarningMessages = {
   SCHEMA_UNRESOLVED: (label: string, sourceFile: string) => {
     return `${label} could not be resolved from ${sourceFile}`;
   },
-  OPTIONS_UNSUPPORTED: (start: number, reason: string | undefined) => {
-    return `getDocs options at ${start} ${reason}.`;
+  OPTIONS_UNSUPPORTED: (reason: string | undefined) => {
+    return `getDocs options ${reason}.`;
   },
-  TYPE_ARGUMENT_MISSING: (start: number) => {
-    return `getDocs call at ${start} is missing a type argument`;
-  },
-  TYPE_ARGUMENT_NOT_NAMED: (typeArgText: string, start: number) => {
+  TYPE_ARGUMENT_MISSING: "getDocs call is missing a type argument",
+  TYPE_ARGUMENT_NOT_NAMED: (typeArgText: string) => {
     return [
-      `getDocs<${typeArgText}> at ${start} must use a plain named type reference.`,
+      `getDocs<${typeArgText}> must use a plain named type reference.`,
       "Name the type first, then call getDocs<Name>().",
     ].join(" ");
   },
-  NESTED_TYPE: (label: string, start: number) => {
-    return `${label} at ${start} refers to a nested type declaration`;
+  NESTED_TYPE: (label: string) => {
+    return `${label} refers to a nested type declaration`;
   },
   IMPORTED_TYPE_UNRESOLVED: (options: ImportedTypeUnresolvedOptions) => {
     const { label, importedName, importSource, status } = options;

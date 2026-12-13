@@ -28,6 +28,7 @@ export type TransformCompiler = Pick<
   | "getConfigHash"
   | "getDiagnostics"
   | "getSchemaBuildResult"
+  | "toClientSchema"
   | "registerConsumer"
   | "registerConsumerModule"
   | "registerFileDependency"
@@ -58,6 +59,14 @@ export type TransformGetDocsOptions = {
    */
   lang?: ScriptLang;
   options: TransformOptions;
+};
+
+/**
+ * One-based position in the module source.
+ */
+export type SourcePosition = {
+  line: number;
+  column: number;
 };
 
 /**

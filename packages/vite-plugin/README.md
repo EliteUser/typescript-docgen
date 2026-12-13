@@ -97,14 +97,20 @@ const registry = getDocs([
 ```
 
 Inline type expressions are intentionally unsupported. Name the type first, then
-call `getDocs<Name>()`.
+call `getDocs<Name>()`. For invalid arguments and nested declarations, the plugin
+reports the call site as `file:line:column` (starting at 1). In Vue this refers to the
+whole `.vue` file, including the lines before the script block.
 
 ## Source Paths
 
-Every `filePath` in a compiled schema is relative to the Vite root and uses `/`, so
-the output does not contain the build machine's directories. A file outside the root
-starts with `../`; on Windows a file on another drive keeps its absolute path. The
-Node API and the CLI return absolute paths.
+The plugin makes `source.filePath` and `target.filePath` relative to the Vite root
+and uses `/` as the separator. A file outside the root starts with `../`. On Windows
+a file on another drive keeps its absolute path. Custom JSDoc tag values and batch
+metadata pass through unchanged, even if they contain a `filePath` key.
+
+File-based `generateDocs()` and the CLI return absolute source paths. When generating
+from a string without `fileName`, a declaration can use `anonymous.ts` while a property
+uses an absolute path. Pass an absolute `fileName` for consistent paths.
 
 ## Options
 

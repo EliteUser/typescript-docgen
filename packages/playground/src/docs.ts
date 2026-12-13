@@ -30,6 +30,11 @@ export const examples = getDocs([
     symbol: "ComponentUnionProps",
   },
   {
+    title: "GenericUnionProps",
+    path: "./examples",
+    symbol: "GenericUnionProps",
+  },
+  {
     title: "DomainProps",
     path: "./examples",
     symbol: "ComponentDomainProps",

@@ -41,6 +41,7 @@ describe("[API] Documentation generation", () => {
       typeName: "Props",
     });
     const entry = schema.entries[0];
+
     expect(entry.type).toMatchObject({
       kind: "union",
       members: [
@@ -69,6 +70,7 @@ describe("[API] Documentation generation", () => {
       typeName: "Props",
     });
     const entry = schema.entries[0];
+
     expect(entry.typeParameters).toMatchObject([
       {
         name: "T",
@@ -84,6 +86,23 @@ describe("[API] Documentation generation", () => {
   });
 
   describe("Schema generation", () => {
+    it.each([undefined, join(process.cwd(), "sample.ts").replaceAll("\\", "/")])(
+      "Preserves declaration and property paths for fileName %s",
+      (fileName) => {
+        const schema = generateDocsFromSource({
+          fileName,
+          source: "export interface Props { label: string }",
+          typeName: "Props",
+        });
+        const entry = schema.entries[0];
+
+        expect(entry.source.filePath).toBe(fileName ?? "anonymous.ts");
+        expect(entry.properties[0].source.filePath).toBe(
+          fileName ?? join(process.cwd(), "anonymous.ts").replaceAll("\\", "/"),
+        );
+      },
+    );
+
     it.each([
       [
         "indexed access",

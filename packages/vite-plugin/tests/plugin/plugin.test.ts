@@ -1057,37 +1057,120 @@ ${consumerCode("import type { LinkProps } from './types'", "const linkDocs = get
     }, 15_000);
   });
 
+  describe("Call positions", () => {
+    it.each(["\n", "\r\n"])("Reports each invalid call with %j line endings", async (eol) => {
+      const root = writeProject({});
+      const id = join(root, "consumer.tsx");
+      const { transform, warnings } = setupPlugin({ root });
+      const code = consumerCode(
+        "/*привет*/ getDocs()",
+        "  getDocs<string>()",
+        "getDocs(dynamic)",
+        "function f(){ type Local = {}; getDocs<Local>() }",
+      ).replaceAll("\n", eol);
+
+      await transform(code, id);
+      const warning = warnings.join("\n");
+
+      expect(warning).toContain(`${id}:2:12 getDocs call`);
+      expect(warning).toContain(`${id}:3:3 getDocs<string>`);
+      expect(warning).toContain(`${id}:4:1 getDocs options`);
+      expect(warning).toContain(`${id}:5:32 getDocs<Local>`);
+    });
+
+    it("Counts lines and columns of both Vue script blocks from the start of the file", async () => {
+      const root = writeProject({});
+      const id = join(root, "Example.vue");
+      const { transform, warnings } = setupPlugin({ root });
+      const code = [
+        "<template />",
+        "<script lang='ts'>getDocs(); import { getDocs } from '@synthfall/typescript-docgen'</script>",
+        "<script setup lang='ts'>",
+        consumerCode("  getDocs()"),
+        "</script>",
+      ].join("\n");
+
+      await transform(code, id);
+      const warning = warnings.join("\n");
+
+      expect(warning).toContain(`${id}:2:19 getDocs call`);
+      expect(warning).toContain(`${id}:5:3 getDocs call`);
+    });
+
+    it("Includes the position in build errors", async () => {
+      const root = writeProject({});
+      const id = join(root, "consumer.ts");
+      const { transform } = setupPlugin({
+        root,
+        command: "build",
+      });
+      const code = "getDocs(); import { getDocs } from '@synthfall/typescript-docgen'";
+
+      await expect(transform(code, id)).rejects.toThrow(`${id}:1:1 getDocs call`);
+    });
+  });
+
   describe("Source paths", () => {
+    const ASSET_TAG = {
+      filePath: "/images/a.svg",
+      nested: [
+        {
+          source: { filePath: "/source" },
+          target: { filePath: "/target" },
+        },
+      ],
+    };
+
+    const setupButtonProject = (folder: string, outputMode: DocgenPluginOptions["outputMode"]) => {
+      const workspace = writeProject({
+        [`${folder}/ui/item.ts`]: "export interface Item { outer: string }\n",
+        [`${folder}/app/item.ts`]: "export interface Item { inner: string }\n",
+        [`${folder}/app/button.ts`]: [
+          "import type { Item } from './item'",
+          "import type { Item as OuterItem } from '../ui/item'",
+          "/** @asset icon */",
+          "export interface ButtonProps { inner: Item; outer: OuterItem }",
+        ].join("\n"),
+      });
+      const root = join(workspace, folder, "app");
+      const { plugin, transform } = setupPlugin({
+        root,
+        pluginOptions: {
+          outputMode,
+          tags: {
+            asset: () => {
+              return ASSET_TAG;
+            },
+          },
+        },
+      });
+
+      return {
+        transform: async (code: string): Promise<string> => {
+          return (await transform(code, join(root, "main.tsx")))!.code;
+        },
+        loadVirtual: async (code: string): Promise<DocSchema> => {
+          const id = `\0${virtualModuleId(code)}`;
+
+          return parseInlineSchema((await getHook(plugin, "load").call({}, id)) as string);
+        },
+      };
+    };
+
+    const readSchema = async (
+      folder: string,
+      outputMode: DocgenPluginOptions["outputMode"],
+    ): Promise<DocSchema> => {
+      const { transform, loadVirtual } = setupButtonProject(folder, outputMode);
+      const code = await transform(BUTTON_CONSUMER);
+
+      return outputMode === "virtual" ? loadVirtual(code) : parseInlineSchema(code);
+    };
+
     it.each(["inline", "virtual"] as const)(
       "Are relative to the Vite root and keep links resolvable in %s mode",
       async (outputMode) => {
-        const readSchema = async (): Promise<DocSchema> => {
-          const workspace = writeProject({
-            "ui/item.ts": "export interface Item { outer: string }\n",
-            "app/item.ts": "export interface Item { inner: string }\n",
-            "app/button.ts": [
-              "import type { Item } from './item'",
-              "import type { Item as OuterItem } from '../ui/item'",
-              "export interface ButtonProps { inner: Item; outer: OuterItem }",
-            ].join("\n"),
-          });
-          const root = join(workspace, "app");
-          const { plugin, transform } = setupPlugin({
-            root,
-            pluginOptions: { outputMode },
-          });
-          const { code } = (await transform(BUTTON_CONSUMER, join(root, "main.tsx")))!;
-
-          return parseInlineSchema(
-            outputMode === "inline"
-              ? code
-              : ((await getHook(plugin, "load").call(
-                  {} as never,
-                  `\0${virtualModuleId(code)}`,
-                )) as string),
-          );
-        };
-        const schema = await readSchema();
+        const schema = await readSchema("project", outputMode);
 
         expect(schema.entries[0].source.filePath).toBe("button.ts");
         expect(schema.entries[0].properties.map(({ type }) => type)).toMatchObject([
@@ -1104,7 +1187,26 @@ ${consumerCode("import type { LinkProps } from './types'", "const linkDocs = get
             ["Item", "../ui/item.ts", "outer"],
           ]),
         );
-        expect(await readSchema()).toEqual(schema);
+        expect(schema.entries[0].tags.asset).toEqual(ASSET_TAG);
+        expect(await readSchema("deeper/nested/project", outputMode)).toEqual(schema);
+      },
+    );
+
+    it.each(["inline", "virtual"] as const)(
+      "Are the same in a batch and leave its metadata as written in %s mode",
+      async (outputMode) => {
+        const { transform, loadVirtual } = setupButtonProject("project", outputMode);
+        const code = await transform(
+          consumerCode(
+            "export const docs = getDocs([{ path: './button', symbol: 'ButtonProps', filePath: '/images/meta.svg' }])",
+          ),
+        );
+        const schema = await readSchema("project", outputMode);
+
+        expect(code).toContain("/images/meta.svg");
+        expect(
+          outputMode === "virtual" ? await loadVirtual(code) : parseInlineSchema(code)[0].docs,
+        ).toEqual(schema);
       },
     );
   });

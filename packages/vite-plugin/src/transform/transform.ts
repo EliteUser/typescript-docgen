@@ -7,6 +7,7 @@ import { parseSync } from "oxc-parser";
 import type { GetDocsCall, GetDocsStaticTarget } from "../scanner";
 import type {
   ImportedTypeStatus,
+  SourcePosition,
   TransformCompiler,
   TransformEdit,
   TransformGetDocsOptions,
@@ -25,7 +26,7 @@ import {
   createVirtualBindingAllocator,
   createVirtualSchemaReplacement,
 } from "./transform-writer";
-import { ErrorMessages, WarningMessages } from "./transform.constants";
+import { ErrorMessages, FILE_START, WarningMessages } from "./transform.constants";
 
 /**
  * A getDocs target resolved to a schema request, or the reason it cannot produce one together with
@@ -87,7 +88,13 @@ export const transformGetDocs = (input: TransformGetDocsOptions): TransformResul
   });
 };
 
-export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformPlan | null => {
+/**
+ * `codeStart` is where `code` begins in the module: a Vue script block starts inside its SFC.
+ */
+export const planGetDocsTransform = (
+  input: TransformGetDocsOptions,
+  codeStart: SourcePosition = FILE_START,
+): TransformPlan | null => {
   const { code, id, lang, options } = input;
 
   if (!code.includes("getDocs")) {
@@ -122,6 +129,15 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
   let isWatchUnchanged = false;
   const allocateVirtualBinding =
     options.allocateVirtualBinding ?? createVirtualBindingAllocator(code);
+
+  const reportCall = (start: number, message: string): void => {
+    const lines = code.slice(0, start).split(/\r\n|[\r\n\u2028\u2029]/u);
+    const { length: lastLineLength } = lines[lines.length - 1];
+    const line = codeStart.line + lines.length - 1;
+    const column = (lines.length === 1 ? codeStart.column : 1) + lastLineLength;
+
+    unresolved.push(`${id}:${line}:${column} ${message}`);
+  };
 
   const compile = (target: Target): CompiledTarget | undefined => {
     deps.push(...target.deps);
@@ -178,7 +194,7 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
     const { schema, sourceFile, typeName } = compiled;
 
     if (options.outputMode !== "virtual") {
-      return createInlineSchemaReplacement(schema);
+      return createInlineSchemaReplacement(compiler.toClientSchema(schema));
     }
 
     const virtual = createVirtualSchemaReplacement(
@@ -204,7 +220,7 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
       });
 
       if (typeof target === "string") {
-        unresolved.push(target);
+        reportCall(call.start, target);
 
         return undefined;
       }
@@ -215,7 +231,7 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
     }
 
     if (!call.targets) {
-      unresolved.push(WarningMessages.OPTIONS_UNSUPPORTED(call.start, call.unsupportedReason));
+      reportCall(call.start, WarningMessages.OPTIONS_UNSUPPORTED(call.unsupportedReason));
 
       return undefined;
     }
@@ -243,7 +259,7 @@ export const planGetDocsTransform = (input: TransformGetDocsOptions): TransformP
         call.targets.map((target, index) => {
           return {
             ...target.metadata,
-            docs: compiled[index].schema,
+            docs: compiler.toClientSchema(compiled[index].schema),
           };
         }),
       );
@@ -350,17 +366,17 @@ const resolveGenericTarget = (
   const { call, currentFile, compiler } = options;
 
   if (!call.typeArgText) {
-    return WarningMessages.TYPE_ARGUMENT_MISSING(call.start);
+    return WarningMessages.TYPE_ARGUMENT_MISSING;
   }
 
   if (!call.typeName) {
-    return WarningMessages.TYPE_ARGUMENT_NOT_NAMED(call.typeArgText, call.start);
+    return WarningMessages.TYPE_ARGUMENT_NOT_NAMED(call.typeArgText);
   }
 
   const label = WarningMessages.GENERIC_LABEL(call.typeName);
 
   if (call.hasNestedTypeBinding) {
-    return WarningMessages.NESTED_TYPE(label, call.start);
+    return WarningMessages.NESTED_TYPE(label);
   }
 
   if (!call.typeImport) {

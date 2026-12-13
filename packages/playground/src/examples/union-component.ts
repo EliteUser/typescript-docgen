@@ -59,3 +59,12 @@ type ComponentMultipleBranchProps = ComponentUnionBaseProps & {
 };
 
 export type ComponentUnionProps = ComponentSingleBranchProps | ComponentMultipleBranchProps;
+
+type Box<T> = {
+  /**
+   * Value stored in the box.
+   */
+  value: T;
+};
+
+export type GenericUnionProps = Box<string> | Box<number>;

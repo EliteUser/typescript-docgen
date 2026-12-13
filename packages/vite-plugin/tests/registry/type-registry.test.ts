@@ -8,6 +8,19 @@ import { createRegistry } from "../support/registry.test-utils";
 const PROPS_SOURCE = "export interface Props { label: string }\n";
 
 describe("[Registry] TypeRegistry consumer ownership", () => {
+  it("Keeps absolute paths in the cached schema and dependencies", () => {
+    const root = writeProject({ "types.ts": PROPS_SOURCE });
+    const file = join(root, "types.ts");
+    const registry = createRegistry({}, root);
+    const result = registry.getSchemaBuildResult("Props", file)!;
+    const client = registry.toClientSchema(result.schema!);
+    const cached = registry.getSchemaBuildResult("Props", file)?.schema;
+
+    expect(client.entries[0].source.filePath).toBe("types.ts");
+    expect(cached?.entries[0].source.filePath).toBe(normalize(file));
+    expect(result.dependencies).toContain(normalize(file));
+  });
+
   it("Returns type consumers affected by a source refresh", () => {
     const root = writeProject({ "types.ts": PROPS_SOURCE });
     const typesFile = join(root, "types.ts");

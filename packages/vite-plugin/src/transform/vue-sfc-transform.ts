@@ -43,15 +43,18 @@ export const transformVueSfcGetDocs = (
     const lang = getScriptLang(block);
     const plan =
       lang &&
-      planGetDocsTransform({
-        code: block.content,
-        id,
-        lang,
-        options: {
-          ...options,
-          allocateVirtualBinding,
+      planGetDocsTransform(
+        {
+          code: block.content,
+          id,
+          lang,
+          options: {
+            ...options,
+            allocateVirtualBinding,
+          },
         },
-      });
+        block.loc.start,
+      );
 
     if (!plan) {
       continue;

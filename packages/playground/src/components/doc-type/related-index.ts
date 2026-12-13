@@ -38,6 +38,36 @@ export const buildRelatedIndex = (related: DocEntry[] = []): RelatedIndex => {
   };
 };
 
+export const getVariants = (type: DocType, related: RelatedIndex): DocEntry[] => {
+  if (type.kind !== "union" || type.members.length < 2) {
+    return [];
+  }
+
+  const variants = new Set<DocEntry>();
+
+  for (const member of type.members) {
+    if (member.kind !== "reference" || !member.target || member.typeArguments?.length) {
+      return [];
+    }
+
+    const entry = related.byTarget.get(targetKey(member.target.filePath, member.target.name));
+
+    if (
+      !entry ||
+      entry.kind === "enum" ||
+      !entry.properties.length ||
+      entry.typeParameters.length ||
+      variants.has(entry)
+    ) {
+      return [];
+    }
+
+    variants.add(entry);
+  }
+
+  return [...variants];
+};
+
 export const findRelatedEntry = (
   reference: Extract<DocType, { kind: "reference" }>,
   related: RelatedIndex,

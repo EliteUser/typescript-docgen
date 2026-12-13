@@ -1,10 +1,20 @@
+import type { DocEntry } from "@synthfall/typescript-docgen";
+
 import { Fragment, StrictMode, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 
 import { ArgTable } from "./components/arg-table";
-import { buildRelatedIndex, DocTypeView } from "./components/doc-type";
+import { buildRelatedIndex, DocTypeView, getVariants } from "./components/doc-type";
 import { examples } from "./docs";
 import styles from "./styles.module.css";
+
+const getVariantLabel = (variant: DocEntry, variants: DocEntry[]): string => {
+  const { name, source } = variant;
+
+  const isNameShared = variants.some((item) => item !== variant && item.name === name);
+
+  return isNameShared ? `${name} (${source.filePath})` : name;
+};
 
 const App = () => {
   const [selectedTitle, setSelectedTitle] = useState<string>(examples[0].title);
@@ -14,19 +24,8 @@ const App = () => {
   const docs = selectedExample.docs;
   const entry = docs.entries[0];
   const related = useMemo(() => buildRelatedIndex(docs.related), [docs]);
-  const members = entry?.type.kind === "union" ? entry.type.members : [];
-  const variants = members.flatMap((member) => {
-    if (member.kind !== "reference" || !member.target) {
-      return [];
-    }
-    const { name, filePath } = member.target;
-    const target = docs.related?.find(
-      (item) => item.name === name && item.source.filePath === filePath,
-    );
-    return target?.properties.length && target.kind !== "enum" ? [target] : [];
-  });
-  const choices =
-    variants.length === members.length && variants.length > 1 ? [entry, ...variants] : [];
+  const variants = entry ? getVariants(entry.type, related) : [];
+  const choices = variants.length ? [entry, ...variants] : [];
   const active = choices[branch] ?? entry;
 
   return (
@@ -100,6 +99,14 @@ const App = () => {
                 <span className={styles.entryCount}>{active.properties.length} props</span>
               </div>
 
+              {entry.type.kind === "union" && !choices.length && (
+                <div className={styles.variants}>
+                  <code>
+                    <DocTypeView type={entry.type} related={related} />
+                  </code>
+                </div>
+              )}
+
               {choices.length > 0 && (
                 <div className={styles.variants} role="group" aria-label="Union variants">
                   {choices.map((choice, index) => (
@@ -110,11 +117,12 @@ const App = () => {
                       className={`${styles.navItem} ${choice === active ? styles.navItemSelected : ""}`}
                       onClick={() => setBranch(index)}
                     >
-                      {index === 0 ? "All properties" : choice.name}
+                      {index === 0 ? "All properties" : getVariantLabel(choice, variants)}
                     </button>
                   ))}
                 </div>
               )}
+
               <div className={styles.card}>
                 <ArgTable key={branch} properties={active.properties} related={related} />
               </div>

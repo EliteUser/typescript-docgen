@@ -231,19 +231,48 @@ For `size?: ButtonSize` the property holds
 ### Show Union Variants
 
 For a union of object types, `properties` is one merged table: a property missing from
-some variant is optional, and its type joins the types of all variants. When the variants
-are named, `type` keeps them as references, so each can have a table of its own:
+some variant is optional, and its type joins the types of all variants. Offer separate
+tables only when every member points to a distinct named object with visible properties
+and the declaration can be shown without substituting type arguments.
 
 ```ts
 // type Props = Single | Many
 export const getVariants = (schema: DocSchema): DocEntry[] => {
   const { type } = schema.entries[0];
-  const members = type.kind === "union" ? type.members : [];
-  const variants = members.map((member) => findEntry(schema, member));
 
-  return variants.every((entry) => entry !== undefined) ? variants : [];
+  if (type.kind !== "union" || type.members.length < 2) {
+    return [];
+  }
+
+  const variants = new Set<DocEntry>();
+
+  for (const member of type.members) {
+    if (member.kind !== "reference" || !member.target || member.typeArguments?.length) {
+      return [];
+    }
+
+    const entry = findEntry(schema, member);
+
+    if (
+      !entry ||
+      entry.kind === "enum" ||
+      !entry.properties.length ||
+      entry.typeParameters.length ||
+      variants.has(entry)
+    ) {
+      return [];
+    }
+
+    variants.add(entry);
+  }
+
+  return [...variants];
 };
 ```
+
+For `Box<string> | Box<number>`, keep the merged table and render both references
+with their type arguments. Both links lead to the same `Box<T>` declaration.
+If two different files declare `Item`, include the file paths in the tab labels.
 
 A union inside an intersection, `Base & (Single | Many)`, gives only the merged table.
 When its properties depend on each other, say so in their JSDoc.
@@ -271,6 +300,10 @@ The package also exports schema/config types, preset names,
 `generateDocsFromSource()`, and `generateDocsResultFromSource()` for a JSON-safe
 result containing `schema`, `dependencies`, and `diagnostics`. `dependencies` also
 lists files that do not exist: creating one would change where an import leads.
+
+File-based `generateDocs()` and the CLI return absolute source paths. With either
+string API, omitting `fileName` can give you `anonymous.ts` for the declaration and
+an absolute path for its properties. Pass an absolute `fileName` for consistent paths.
 
 Each of these calls builds a TypeScript program of its own; only the TypeScript
 library files stay parsed between calls. A tool that asks for many types of one

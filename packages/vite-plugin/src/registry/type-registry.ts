@@ -72,27 +72,25 @@ export class TypeRegistry {
 
     return [...consumers];
   }
-  getSchema(typeName: string, sourceFile: string): DocSchema | undefined {
-    return this.getSchemaBuildResult(typeName, sourceFile)?.schema;
-  }
   /**
-   * The build result with the schema as the client gets it: source paths are relative to the Vite
-   * root. Dependencies and diagnostics keep absolute paths.
+   * The schema as the client gets it.
    */
+  getSchema(typeName: string, sourceFile: string): DocSchema | undefined {
+    const schema = this.getSchemaBuildResult(typeName, sourceFile)?.schema;
+
+    return schema && this.toClientSchema(schema);
+  }
   getSchemaBuildResult(typeName: string, sourceFile: string): DocgenProjectBuildResult | undefined {
-    const result = this.project.getSchemaBuildResult({
+    return this.project.getSchemaBuildResult({
       sourceFile,
       typeName,
     });
-
-    if (!result?.schema) {
-      return result;
-    }
-
-    return {
-      ...result,
-      schema: toClientSchema(result.schema, this.rootDir),
-    };
+  }
+  /**
+   * A copy of a schema from core's cache with source paths relative to the Vite root.
+   */
+  toClientSchema(schema: DocSchema): DocSchema {
+    return toClientNode(schema, this.rootDir) as DocSchema;
   }
   resolveImportedType(options: DocgenProjectResolveImportedTypeOptions): DocgenProjectImportedType {
     return this.project.resolveImportedType(options);
@@ -120,14 +118,30 @@ export class TypeRegistry {
 }
 
 /**
- * Copies the schema, which core keeps in its cache, with paths that do not depend on the machine.
+ * Tag values belong to the user and stay as they are. Everywhere else in a schema `filePath` is a
+ * source path.
  */
-const toClientSchema = (schema: DocSchema, rootDir: string): DocSchema => {
-  const json = JSON.stringify(schema, (key, value: unknown) => {
-    return key === "filePath" && typeof value === "string" && isAbsolute(value)
-      ? normalizePath(relative(rootDir, value))
-      : value;
-  });
+const toClientNode = (node: unknown, rootDir: string): unknown => {
+  if (Array.isArray(node)) {
+    return node.map((item) => toClientNode(item, rootDir));
+  }
 
-  return JSON.parse(json) as DocSchema;
+  if (typeof node !== "object" || node === null) {
+    return node;
+  }
+
+  const entries: [string, unknown][] = Object.entries(node);
+  const copy: Record<string, unknown> = {};
+
+  for (const [key, value] of entries) {
+    if (key === "tags") {
+      copy[key] = value;
+    } else if (key === "filePath" && typeof value === "string" && isAbsolute(value)) {
+      copy[key] = normalizePath(relative(rootDir, value));
+    } else {
+      copy[key] = toClientNode(value, rootDir);
+    }
+  }
+
+  return copy;
 };
