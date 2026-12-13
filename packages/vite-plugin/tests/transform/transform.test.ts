@@ -528,15 +528,51 @@ describe("[Transform] getDocs transform", () => {
       expect(result?.deps).toContain(normalize(join(root, "node_modules/local-types/index.ts")));
     });
 
-    it("Imports virtual schema modules after directives with source maps", () => {
+    it.each([
+      ["LF with semicolon", "\n", '// leading comment\n"use client";'],
+      ["LF without semicolon", "\n", '"use client"'],
+      ["CRLF with semicolon", "\r\n", '"use client";'],
+      ["CRLF without semicolon", "\r\n", '"use client"'],
+      ["multiple directives", "\r\n", '"use strict";\r\n/* comment */ "use client" // tail'],
+      ["shebang", "\n", "#!/usr/bin/env node"],
+      ["shebang and directive", "\r\n", '#!/usr/bin/env node\r\n"use client"'],
+    ])("Imports virtual schemas after the prologue (%s)", (_, eol, prologue) => {
       const { consumerFile } = writeConsumerProject({ "button.ts": BUTTON }, "main.tsx");
       const code = [
-        "// leading comment",
-        '"use client";',
+        prologue,
         IMPORT,
         "import type { ButtonProps } from './button'",
         "const docs = getDocs<ButtonProps>()",
         "",
+      ].join(eol);
+      const result = transform({
+        code,
+        id: consumerFile,
+        testOptions: { outputMode: "virtual" },
+      });
+
+      const prefix = prologue + eol + "import __typescriptDocgenSchema0";
+      expect(result!.code.slice(0, prefix.length)).toBe(prefix);
+      expect(result!.code).toMatch(virtualImport(0, "ButtonProps"));
+      expect(result!.code).toContain("const docs = __typescriptDocgenSchema0");
+      expect(result!.code).not.toContain("JSON.parse(");
+      expect(result!.map.mappings).not.toBe("");
+      expect(result!.map.sources).toEqual([normalize(consumerFile)]);
+      expect(result!.map.sourcesContent).toEqual([code]);
+      expectMappedMarkers({ result: result!, id: consumerFile, code, markers: ["const docs"] });
+    });
+
+    it.each([
+      ["", "// @ts-expect-error\nconst x: number = 'x'"],
+      ['"use client"\r\n', "/*#__PURE__*/ init()"],
+      ['"use client";', "/*#__PURE__*/ init()"],
+    ])("Keeps annotations attached to the first statement (%#)", (prefix, annotated) => {
+      const { consumerFile } = writeConsumerProject({ "button.ts": BUTTON });
+      const code = [
+        prefix + annotated,
+        IMPORT,
+        "import type { ButtonProps } from './button'",
+        "const docs = getDocs<ButtonProps>()",
       ].join("\n");
       const result = transform({
         code,
@@ -544,15 +580,28 @@ describe("[Transform] getDocs transform", () => {
         testOptions: { outputMode: "virtual" },
       });
 
-      expect(result!.code).toMatch(
-        /^\/\/ leading comment\n"use client";\nimport __typescriptDocgenSchema0/,
-      );
       expect(result!.code).toMatch(virtualImport(0, "ButtonProps"));
-      expect(result!.code).toContain("const docs = __typescriptDocgenSchema0");
-      expect(result!.code).not.toContain("JSON.parse(");
-      expect(result!.map.mappings).not.toBe("");
-      expect(result!.map.sources).toEqual([normalize(consumerFile)]);
-      expect(result!.map.sourcesContent).toEqual([code]);
+      expect(result!.code).toContain(annotated);
+    });
+
+    it("Keeps annotated mixed imports and a trailing line comment in virtual mode", () => {
+      const { consumerFile } = writeConsumerProject({ "button.ts": BUTTON });
+      const annotated =
+        "// @ts-ignore\nimport { getDocs, generateDocs } from '@synthfall/typescript-docgen'";
+      const code = [
+        annotated,
+        "import type { ButtonProps } from './button'",
+        "const docs = getDocs<ButtonProps>() // tail",
+      ].join("\n");
+      const result = transform({
+        code,
+        id: consumerFile,
+        testOptions: { outputMode: "virtual" },
+      });
+
+      expect(result!.code).toContain(annotated);
+      expect(result!.code).toContain("const docs = __typescriptDocgenSchema0 // tail\n");
+      expect(result!.code).toMatch(virtualImport(0, "ButtonProps"));
     });
 
     it("Binds virtual batch schemas to their metadata", () => {
