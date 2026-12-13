@@ -211,6 +211,11 @@ The React preset display rule (`React.ReactNode` → `ReactNode`) is applied onc
 `buildSemanticReference`. Presets match a declaration by its file
 (`getPresetDeclarationFile`), so they never cover project or unresolved types; user
 `ignoreTypes` match by name, either the declared one or the one an import gives.
+Properties the author includes by name (`Pick` keys, `children` of `PropsWithChildren`)
+pass presets and `externalTypes: "reference"`. The checker does not tell them from
+mass-inherited ones, so `findExplicitNames` reads their names from the written type. It
+follows a type argument only where the generic type takes its properties, and reads a
+declaration once per set of names its arguments bring.
 
 `maxDepth` counts nesting the same way in the checker and the authored walk. Past
 it an authored object literal is left to the checker, which keeps named types as

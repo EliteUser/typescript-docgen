@@ -660,6 +660,70 @@ describe("[Resolver] generateDocs resolution", () => {
     }
   });
 
+  it("Documents props picked from a package with their own metadata", () => {
+    const root = writeProject({
+      "node_modules/external-lib/package.json": JSON.stringify({ types: "index.d.ts" }),
+      "node_modules/external-lib/index.d.ts": [
+        "export interface Tone { value: string }",
+        "export interface ExternalProps {",
+        "  /** Color tone. */",
+        "  readonly tone?: Tone",
+        "  hidden: string",
+        "}",
+      ].join("\n"),
+      "src/button.ts": [
+        "import type { ExternalProps } from 'external-lib'",
+        "export type ButtonProps = Pick<ExternalProps, 'tone'> & { label: string }",
+      ].join("\n"),
+    });
+    const { properties } = generateDocs({
+      filePath: join(root, "src", "button.ts"),
+      typeName: "ButtonProps",
+    }).entries[0];
+
+    expect(properties).toMatchObject([
+      {
+        name: "tone",
+        type: {
+          kind: "reference",
+          name: "Tone",
+        },
+        optional: true,
+        readonly: true,
+        description: "Color tone.",
+        source: {
+          filePath: normalize(join(root, "node_modules", "external-lib", "index.d.ts")),
+          line: 4,
+        },
+      },
+      { name: "label" },
+    ]);
+  });
+
+  it("Describes a picked prop by every union branch that has it", () => {
+    const root = writeProject({
+      "node_modules/external-lib/package.json": JSON.stringify({ types: "index.d.ts" }),
+      "node_modules/external-lib/index.d.ts":
+        "export interface First { tone: string }\nexport interface Second { tone: number }\n",
+      "src/button.ts": [
+        "import type { First, Second } from 'external-lib'",
+        "export type ButtonProps = (Second & { kind: 2 }) | (Pick<First, 'tone'> & { kind: 1 })",
+      ].join("\n"),
+    });
+    const { properties } = generateDocs({
+      filePath: join(root, "src", "button.ts"),
+      typeName: "ButtonProps",
+    }).entries[0];
+
+    expect(properties.find(({ name }) => name === "tone")).toMatchObject({
+      optional: false,
+      type: {
+        kind: "union",
+        members: [{ name: "number" }, { name: "string" }],
+      },
+    });
+  });
+
   it.each([
     [
       "unresolved",

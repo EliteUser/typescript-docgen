@@ -9,8 +9,8 @@ import { assertMedianUnder, writeScaledProject } from "../support/perf.test-util
 import { writeFiles } from "../support/project.test-utils";
 
 /*
- * One-off generation, the first schema of a large project, an edit to it, a configuration change,
- * and a start from the disk cache.
+ * One-off generation, repeated type parts, the first schema of a large project, an edit to it, a
+ * configuration change, and a start from the disk cache.
  */
 const large = writeScaledProject(1_000);
 
@@ -18,6 +18,19 @@ const largeTarget = {
   sourceFile: large.targetFile,
   typeName: "TargetProps",
 };
+
+/*
+ * Each level uses the previous one twice, so a walk that repeats a part it already read doubles with
+ * every level.
+ */
+const repeatedAliases = [
+  "type Same<T> = T",
+  "type Level0<T> = T & T",
+  ...Array.from({ length: 15 }, (_, index) => {
+    return `type Level${index + 1}<T> = Level${index}<T> & Same<Level${index}<T>>`;
+  }),
+  "export type Target = Level15<{ own: string }>",
+].join("\n");
 
 const crossFileRoot = mkdtempSync(join(tmpdir(), "typescript-docgen-perf-cross-file-"));
 
@@ -62,6 +75,22 @@ describe("[Performance] Core budgets", () => {
             "export interface ButtonProps { /** Label. */ label: string; disabled?: boolean }",
           fileName: "button.ts",
           typeName: "ButtonProps",
+        });
+      },
+    });
+  });
+
+  it("Keeps a type built from repeated aliases under 60 ms", () => {
+    assertMedianUnder({
+      label: "repeated aliases",
+      budgetMs: 60,
+      warmups: 3,
+      samples: 5,
+      operation: () => {
+        generateDocsFromSource({
+          source: repeatedAliases,
+          fileName: "aliases.ts",
+          typeName: "Target",
         });
       },
     });

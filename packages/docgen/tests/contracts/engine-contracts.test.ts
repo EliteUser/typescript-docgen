@@ -2519,6 +2519,64 @@ export {}
       expect(propertyOf(target, "both")?.type).toMatchObject({ kind: "intersection" });
     });
 
+    it.each<[string, string, string[], object?]>([
+      [
+        "Required",
+        "type A = { x?: string | null | undefined }\nexport type Target = Required<A>",
+        ["string", "null"],
+      ],
+      [
+        "a parent made of Required and Pick",
+        "type Size = 's' | 'm'\ntype A = { x?: Size | undefined }\nexport interface Target extends Required<Pick<A, 'x'>> {}",
+        ["Size"],
+      ],
+      [
+        "a written -?",
+        "type A = { x?: string | undefined }\nexport type Target = { [K in keyof A]-?: A[K] }",
+        ["string"],
+      ],
+      [
+        "a plain required property",
+        "export type Target = { x: string | undefined }",
+        ["string", "undefined"],
+      ],
+      [
+        "Required over a required property",
+        "type A = { x: string | undefined }\nexport type Target = Required<A>",
+        ["string", "undefined"],
+      ],
+      [
+        "Required with exactOptionalPropertyTypes",
+        "type A = { x?: string | undefined }\nexport type Target = Required<A>",
+        ["string", "undefined"],
+        { exactOptionalPropertyTypes: true },
+      ],
+    ])(
+      "Shows undefined only where the checker keeps it: %s",
+      (_name, source, expected, options = {}) => {
+        const target = entryOf({
+          files: {
+            "tsconfig.json": JSON.stringify({
+              compilerOptions: {
+                strict: true,
+                ...options,
+              },
+            }),
+            "types.ts": source,
+          },
+          sourceFile: "types.ts",
+          typeName: "Target",
+        });
+        const property = propertyOf(target, "x");
+        const type = property?.type;
+
+        expect(property?.optional).toBe(false);
+        expect(type?.kind === "union" ? type.members : [type]).toMatchObject(
+          expected.map((name) => ({ name })),
+        );
+      },
+    );
+
     it("Prefers the default of the intersection member that overrides a property", () => {
       const target = entry(
         [

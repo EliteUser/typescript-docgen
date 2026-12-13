@@ -5,7 +5,7 @@ import type { DocFnParam, DocProperty, DocType } from "../schema";
 import type { SemanticResolverContext } from "./semantic-doc-type-builder.types";
 import type { JSDocData } from "./semantic-source.types";
 
-import { normalizeBooleanLiteralUnion, removeIntrinsicUnionMembers } from "../model";
+import { flattenUnion, normalizeBooleanLiteralUnion, removeIntrinsicUnionMembers } from "../model";
 import { isExternalPath } from "../utils";
 import {
   buildSemanticDocType,
@@ -303,6 +303,11 @@ export const buildSemanticProperty = (options: BuildSemanticPropertyOptions): Do
       type,
       depth,
     });
+  /* `-?` removes the `undefined` that the declaration still has in its authored type. */
+  const hasStaleUndefined =
+    flattenUnion(docType).some((member) => {
+      return member.kind === "intrinsic" && member.name === "undefined";
+    }) && !context.checker.isTypeAssignableTo(context.checker.getUndefinedType(), type);
   const declaration = declarations[0];
   const source = declaration
     ? semanticSourceLocation(declaration)
@@ -314,7 +319,7 @@ export const buildSemanticProperty = (options: BuildSemanticPropertyOptions): Do
 
   return {
     name: getSemanticPropertyName(context.ts, symbol),
-    type: isOptional ? removeUndefinedFromDocType(docType) : docType,
+    type: isOptional || hasStaleUndefined ? removeUndefinedFromDocType(docType) : docType,
     optional: isOptional,
     readonly: isReadonlyProperty(context.ts, symbol, declaration),
     description: jsdoc.description,

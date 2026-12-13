@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import type { DocgenPresetName } from "../../src/index";
+import type { DocgenConfig, DocgenPresetName } from "../../src/index";
 
 import {
   DEFAULT_CONFIG,
@@ -20,6 +20,37 @@ const reactPackage = (types: string): Record<string, string> => {
     }),
     "node_modules/react/index.d.ts": types,
   };
+};
+
+const REACT_TYPES = `
+  export type ReactNode = string | number | null
+  export interface AriaAttributes { 'aria-hidden'?: boolean; 'aria-label'?: string }
+  export interface HTMLAttributes<T> extends AriaAttributes {
+    children?: ReactNode
+    id?: string
+    onClick?: (event: T) => void
+  }
+  export type LabelProps = Pick<AriaAttributes, 'aria-label'>
+  export type PropsWithChildren<P = unknown> = P & { children?: ReactNode }
+`;
+
+const targetNames = (declarations: string, config: Partial<DocgenConfig> = {}): string[] => {
+  const root = writeProject({
+    ...reactPackage(REACT_TYPES),
+    "target.ts": [
+      "import type * as React from 'react'",
+      "import type { AriaAttributes, HTMLAttributes, LabelProps, PropsWithChildren } from 'react'",
+      "import type { AriaAttributes as Aria, PropsWithChildren as WithKids } from 'react'",
+      declarations,
+    ].join("\n"),
+  });
+  const schema = generateDocs({
+    filePath: join(root, "target.ts"),
+    typeName: "Target",
+    config,
+  });
+
+  return schema.entries[0].properties.map((property) => property.name).sort();
 };
 
 describe("[Config] Presets", () => {
@@ -541,4 +572,157 @@ describe("[Config] Presets", () => {
     expect(byName.has("size")).toBe(false);
     expect(byName.has("rows")).toBe(false);
   });
+
+  it.each([
+    ["Pick", "type Target = Pick<AriaAttributes, 'aria-label'> & { own: 1 }", ["aria-label"]],
+    [
+      "Pick with aliased keys",
+      "type Keys = 'aria-label' | ('id')\ntype Target = Pick<HTMLAttributes<Element>, Keys> & { own: 1 }",
+      ["aria-label", "id"],
+    ],
+    [
+      "Pick next to a mass key set",
+      "type Target = Pick<HTMLAttributes<Element>, keyof AriaAttributes | 'id'> & { own: 1 }",
+      ["id"],
+    ],
+    [
+      "Pick inside other utilities of a parent",
+      "type Base = Readonly<Partial<Pick<AriaAttributes, 'aria-label'>>>\ninterface Target extends Omit<Base, 'x'> { own: 1 }",
+      ["aria-label"],
+    ],
+    ["PropsWithChildren", "interface Target extends PropsWithChildren { own: 1 }", ["children"]],
+    ["generic PropsWithChildren", "type Target = PropsWithChildren<{ own: 1 }>", ["children"]],
+    ["renamed PropsWithChildren", "type Target = WithKids<{ own: 1 }>", ["children"]],
+    [
+      "qualified PropsWithChildren",
+      "type Target = React.PropsWithChildren<{ own: 1 }>",
+      ["children"],
+    ],
+    [
+      "PropsWithChildren passed to a project wrapper",
+      "type Wrap<B> = B & Omit<HTMLAttributes<Element>, keyof B>\ntype Target = Wrap<PropsWithChildren<{ own: 1 }>>",
+      ["children"],
+    ],
+    [
+      "PropsWithChildren of one union branch",
+      "type Target = (PropsWithChildren & { own: 1 }) | (HTMLAttributes<Element> & { own: 2 })",
+      ["children"],
+    ],
+    [
+      "a project alias with a key parameter",
+      "type Select<K extends keyof AriaAttributes> = Pick<AriaAttributes, K>\ntype Target = Select<'aria-label'> & { own: 1 }",
+      ["aria-label"],
+    ],
+    [
+      "nested project wrappers",
+      "type Wrap<B> = { [K in keyof B]: B[K] } & HTMLAttributes<Element>\ntype Target = Wrap<Wrap<PropsWithChildren<{ own: 1 }>>>",
+      ["children"],
+    ],
+  ])("Shows external props included by %s", (_name, declarations, names) => {
+    expect(targetNames(declarations)).toEqual([...names, "own"]);
+  });
+
+  it.each([
+    ["a parent", "interface Target extends HTMLAttributes<Element> { own: 1 }"],
+    ["Omit", "type Target = Omit<HTMLAttributes<Element>, 'id'> & { own: 1 }"],
+    ["Pick of every key", "type Target = Pick<AriaAttributes, keyof AriaAttributes> & { own: 1 }"],
+    [
+      "Pick used by a property",
+      "type Target = HTMLAttributes<Element> & { own: Pick<HTMLAttributes<Element>, 'id'> }",
+    ],
+    [
+      "a project type named Pick",
+      "type Pick<T, K extends keyof T> = { [P in K]: T[P] }\ntype Target = Pick<AriaAttributes, 'aria-label'> & { own: 1 }",
+    ],
+    [
+      "a project type named PropsWithChildren",
+      "namespace Own { export type PropsWithChildren<T> = T & HTMLAttributes<Element> }\ntype Target = Own.PropsWithChildren<{ own: 1 }>",
+    ],
+    [
+      "Pick passed to Record",
+      "type Target = HTMLAttributes<Element> & Record<'own', Pick<AriaAttributes, 'aria-label'>>",
+    ],
+    [
+      "Pick passed to a wrapper that uses it for a property",
+      "type Box<T> = { own: T }\ntype Target = HTMLAttributes<Element> & Box<Pick<HTMLAttributes<Element>, 'id'>>",
+    ],
+    [
+      "a parent after Omit removes the named prop",
+      "type Base = PropsWithChildren<{ own: 1 }>\ntype Target = Omit<Base, 'children'> & HTMLAttributes<Element>",
+    ],
+    [
+      "a parent after Omit removes the named prop by a computed key",
+      "type Base = PropsWithChildren<{ own: 1 }>\ntype Target = Omit<Base, keyof { children: 1 }> & HTMLAttributes<Element>",
+    ],
+    [
+      "a generic wrapper that omits an explicit key",
+      "type Without<T, K> = Omit<T, keyof K>\ntype Base = Pick<AriaAttributes, 'aria-label'> & { own: 1 }\ntype Target = HTMLAttributes<Element> & Without<Base, AriaAttributes>",
+    ],
+    ["Pick written inside a package", "type Target = LabelProps & { own: 1 }"],
+    [
+      "an inner Pick whose key the outer one drops",
+      "type Inner = Pick<HTMLAttributes<Element>, 'id' | 'onClick'> & { own: 1 }\ntype Target = HTMLAttributes<Element> & Pick<Inner, 'own'>",
+    ],
+    [
+      "PropsWithChildren whose children Pick drops",
+      "type Target = HTMLAttributes<Element> & Pick<PropsWithChildren<{ own: 1 }>, 'own'>",
+    ],
+  ])("Hides external props included by %s", (_name, declarations) => {
+    expect(targetNames(declarations)).toEqual(["own"]);
+  });
+
+  it.each([
+    ["Pick", "type Target = Pick<HTMLAttributes<Element>, 'id' | 'aria-label'> & { own: 1 }"],
+    [
+      "Pick in a generic alias",
+      "type Select<T, K extends keyof T> = Pick<T, K>\ntype Target = Select<HTMLAttributes<Element>, 'id' | 'aria-label'> & { own: 1 }",
+    ],
+  ])("Hides only what an ignored type declares itself from %s", (_name, declarations) => {
+    expect(targetNames(declarations, { ignoreTypes: ["HTMLAttributes"] })).toEqual([
+      "aria-label",
+      "own",
+    ]);
+  });
+
+  it.each([
+    ["an alias", "type Base = Pick<Aria, 'aria-label'>\ntype Target = Base & { own: 1 }", {}],
+    [
+      "a parent",
+      "interface Base extends Aria {}\ninterface Target extends Base { own: 1 }",
+      {
+        externalTypes: "resolve",
+        presets: [],
+      },
+    ],
+  ] satisfies [string, string, Partial<DocgenConfig>][])(
+    "Ignores a type by the name its import gives it in %s",
+    (_name, declarations, config) => {
+      expect(targetNames(declarations, { ...config, ignoreTypes: ["Aria"] })).toEqual(["own"]);
+    },
+  );
+
+  it("Survives a key alias that refers to itself", () => {
+    const declarations =
+      "type Keys = Keys | 'id'\ntype Target = Pick<HTMLAttributes<Element>, Keys> & { own: 1 }";
+
+    expect(targetNames(declarations)).toContain("own");
+  });
+
+  it.each([
+    ["no react preset", { presets: ["typescript", "dom"] }, ["aria-label", "children", "own"]],
+    ["no presets", { presets: [] }, ["aria-label", "children", "own"]],
+    ["externalTypes resolve", { externalTypes: "resolve" }, ["aria-label", "children", "own"]],
+    ["externalTypes ignore", { externalTypes: "ignore" }, ["own"]],
+    ["an ignored source of Pick", { ignoreTypes: ["AriaAttributes"] }, ["children", "own"]],
+    ["an ignored PropsWithChildren", { ignoreTypes: ["PropsWithChildren"] }, ["aria-label", "own"]],
+    ["skipPropsFromExternalFiles", { skipPropsFromExternalFiles: true }, ["own"]],
+  ] satisfies [string, Partial<DocgenConfig>, string[]][])(
+    "Applies %s to explicitly included props",
+    (_name, config, names) => {
+      const declarations =
+        "type Target = HTMLAttributes<Element> & Pick<AriaAttributes, 'aria-label'> & PropsWithChildren & { own: 1 }";
+
+      expect(targetNames(declarations, config)).toEqual(names);
+    },
+  );
 });
