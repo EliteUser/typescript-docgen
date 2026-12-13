@@ -349,11 +349,18 @@ Common options:
   resolve, is not covered.
 - `ignoreTypes`: type names to keep out of expanded output, matched by name wherever
   they are declared: the declared name, a qualified one, or the name an import
-  gives the type.
+  gives the type. An ignored type hides the properties it declares itself, not the
+  ones it inherits.
 - `maxDepth`: how deep nested anonymous objects expand; a deeper one shows as text.
   Named types stay references at any depth.
 - `tsconfig`: TypeScript project config for module and semantic resolution.
-- `externalTypes`: `ignore`, `reference`, or `resolve`.
+- `externalTypes`: `ignore`, `reference`, or `resolve`. Properties inherited from an
+  installed package show only with `resolve`, unless a preset covers them. The ones
+  you include by name show with `reference` too, whatever the presets: keys written in
+  `Pick<AriaAttributes, "aria-label">`, directly, through an alias, or as an argument of a
+  generic alias, and `children` of React's `PropsWithChildren`. Computed keys such as
+  `keyof T` do not count as named, also in a `Pick` from `PropsWithChildren`. In a
+  union such a property is described by every branch that has it.
 - `outputMode`: `inline` or `virtual`.
 - `cache`: keep schemas in Vite's `cacheDir` between dev server runs (default
   `true`). See [Dev Server Cache](#dev-server-cache).

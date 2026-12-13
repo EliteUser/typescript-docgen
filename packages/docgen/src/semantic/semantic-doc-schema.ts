@@ -2,7 +2,7 @@ import type * as TypeScript from "typescript";
 
 import { resolve as resolvePath } from "node:path";
 
-import type { DocgenConfig } from "../config";
+import type { DocgenConfig, DocgenPresetName } from "../config";
 import type { TypeResolver } from "../resolver";
 import type {
   DocEntry,
@@ -17,7 +17,7 @@ import type { ResolverDiagnostic } from "../utils";
 import type { SemanticResolverContext } from "./semantic-doc-type-builder.types";
 import type { SemanticReferenceLinks, SemanticTargetDeclaration } from "./semantic-reference.types";
 
-import { isIgnoredTypeName } from "../config";
+import { isIgnoredTypeName, isPresetDeclarationFile } from "../config";
 import {
   createUnionDocType,
   uniqueDocTypesBy,
@@ -116,6 +116,26 @@ type IsIgnoredPropertyContainerOptions = {
   context: SemanticResolverContext;
   declaration: TypeScript.Node | undefined;
   ignoredByLocalName: ReadonlySet<TypeScript.Node>;
+
+  /**
+   * An explicitly included property is hidden only by `ignoreTypes`, not by presets.
+   */
+  isExplicit?: boolean;
+};
+
+/**
+ * The names each type parameter in scope brings.
+ */
+type TypeArgumentNames = ReadonlyMap<TypeScript.Symbol, readonly string[]>;
+
+type FindExplicitNamesOptions = {
+  context: SemanticResolverContext;
+  declarations: readonly TypeScript.Node[];
+
+  /**
+   * Gets the types met under an ignored name in the declarations the documented type is built from.
+   */
+  ignoredByLocalName: Set<TypeScript.Node>;
 };
 
 type BuildObjectAliasTypeOptions = {
@@ -654,6 +674,11 @@ const buildEntryProperties = (
   const owners = new Set<TypeScript.Node>(targetDeclarations);
   const ownNames = new Set<string>();
   const ignoredByLocalName = findIgnoredByLocalName(context, targetDeclarations);
+  const explicitNames = findExplicitNames({
+    context,
+    declarations: targetDeclarations,
+    ignoredByLocalName,
+  });
   const isOwn = (declaration: TypeScript.Node) => {
     return Boolean(ts.findAncestor(declaration, (node) => owners.has(node)));
   };
@@ -668,6 +693,7 @@ const buildEntryProperties = (
           context,
           declaration: candidate.declarations[0],
           ignoredByLocalName,
+          isExplicit: explicitNames.has(candidate.symbol.name),
         });
       })
       .map((candidate) => {
@@ -713,7 +739,9 @@ const buildEntryProperties = (
       rows.splice(next < 0 ? rows.length : next, 0, row);
     }
 
-    return rows.filter((property) => shouldKeepSemanticProperty(property, config));
+    return rows.filter((property) => {
+      return explicitNames.has(property.name) || shouldKeepSemanticProperty(property, config);
+    });
   };
   const properties = type.isUnion()
     ? mergeUnionMembers(getOrderedUnionMembers(context, type).map(buildMember))
@@ -877,7 +905,7 @@ const buildUnresolvedDiagnostic = (
 };
 
 const isIgnoredPropertyContainer = (options: IsIgnoredPropertyContainerOptions): boolean => {
-  const { context, declaration, ignoredByLocalName } = options;
+  const { context, declaration, ignoredByLocalName, isExplicit } = options;
 
   const { ts } = context;
   const container = ts.findAncestor(
@@ -892,7 +920,9 @@ const isIgnoredPropertyContainer = (options: IsIgnoredPropertyContainerOptions):
         isIgnoredTypeName({
           config: context.config,
           name: container.name.text,
-          file: getPresetDeclarationFile(context.links.program, declaration),
+          file: isExplicit
+            ? undefined
+            : getPresetDeclarationFile(context.links.program, declaration),
         })
     : false;
 };
@@ -932,6 +962,178 @@ const findIgnoredByLocalName = (
   declarations.forEach(visit);
 
   return ignored;
+};
+
+/**
+ * The properties the author included by name: keys written in a `Pick` and `children` of React's
+ * `PropsWithChildren`. The checker does not tell them from mass-inherited ones, so they come from
+ * the written type, only through the parts that give the type its own properties.
+ */
+const findExplicitNames = (options: FindExplicitNamesOptions): Set<string> => {
+  const { context, declarations, ignoredByLocalName } = options;
+
+  const { ts, checker, config, links } = context;
+  const read = new Map<TypeScript.Node, Map<string, readonly string[]>>();
+
+  /* A declaration is read once per set of argument names: reading it on every path to it doubles the
+   * work with each level of repeated parts. */
+  const readDeclaration = (
+    declaration: TypeScript.TypeAliasDeclaration | TypeScript.InterfaceDeclaration,
+    typeArguments: readonly (readonly string[])[],
+  ): readonly string[] => {
+    const results = read.get(declaration) ?? new Map<string, readonly string[]>();
+    const key = JSON.stringify(typeArguments);
+    const known = results.get(key);
+
+    if (known) {
+      return known;
+    }
+
+    /* A type that refers to itself adds nothing. */
+    read.set(declaration, results.set(key, []));
+
+    const scope = new Map<TypeScript.Symbol, readonly string[]>();
+
+    declaration.typeParameters?.forEach((parameter, index) => {
+      const symbol = checker.getSymbolAtLocation(parameter.name);
+
+      if (symbol) {
+        scope.set(symbol, typeArguments[index] ?? visitAll([parameter.default], scope));
+      }
+    });
+
+    const parts = ts.isTypeAliasDeclaration(declaration)
+      ? [declaration.type]
+      : (declaration.heritageClauses ?? []).flatMap((clause) => [...clause.types]);
+    const names = visitAll(parts, scope);
+    results.set(key, names);
+
+    return names;
+  };
+
+  const visitReference = (
+    node: TypeScript.TypeReferenceNode | TypeScript.ExpressionWithTypeArguments,
+    scope: TypeArgumentNames,
+  ): readonly string[] => {
+    const name = ts.isTypeReferenceNode(node) ? node.typeName : node.expression;
+    const symbol = resolveSymbol(context, name);
+    const argument = symbol && scope.get(symbol);
+
+    if (argument) {
+      return argument;
+    }
+
+    if (!symbol?.declarations) {
+      return [];
+    }
+
+    if (
+      isIgnoredTypeName({
+        config,
+        name: name.getText(),
+        file: undefined,
+      })
+    ) {
+      symbol.declarations.forEach((declaration) => ignoredByLocalName.add(declaration));
+
+      return [];
+    }
+
+    const typeArguments = (node.typeArguments ?? []).map((type) => visitAll([type], scope));
+    const [source, keys] = typeArguments;
+    const keysNode = node.typeArguments?.[1];
+    const file = getPresetDeclarationFile(links.program, symbol.declarations[0]);
+    const isHelper = (helper: string, preset: DocgenPresetName): boolean => {
+      return (
+        symbol.name === helper && file !== undefined && isPresetDeclarationFile([preset], file)
+      );
+    };
+
+    if (keysNode && isHelper("Pick", "typescript")) {
+      return keys;
+    }
+
+    if (keysNode && isHelper("Omit", "typescript")) {
+      /* The checker knows computed keys, the names know the keys behind a type parameter. */
+      const omitted = checker.getTypeFromTypeNode(keysNode);
+
+      return source.filter((key) => {
+        return (
+          !keys.includes(key) &&
+          !checker.isTypeAssignableTo(checker.getStringLiteralType(key), omitted)
+        );
+      });
+    }
+
+    const names = symbol.declarations.flatMap((declaration) => {
+      return ts.isTypeAliasDeclaration(declaration) || ts.isInterfaceDeclaration(declaration)
+        ? readDeclaration(declaration, typeArguments)
+        : [];
+    });
+
+    /* A wrapper can drop keys through `Omit<T, keyof K>` only after K is instantiated. */
+    if (
+      names.length &&
+      typeArguments.length &&
+      isProjectSemanticDeclaration(symbol.declarations[0])
+    ) {
+      const result = checker.getTypeFromTypeNode(node);
+
+      if (result.flags & ts.TypeFlags.Object) {
+        return names.filter((key) => checker.getPropertyOfType(result, key));
+      }
+    }
+
+    return isProjectSemanticDeclaration(node) && isHelper("PropsWithChildren", "react")
+      ? ["children", ...names]
+      : names;
+  };
+
+  const visit = (node: TypeScript.Node, scope: TypeArgumentNames): readonly string[] => {
+    if (ts.isTypeReferenceNode(node) || ts.isExpressionWithTypeArguments(node)) {
+      return visitReference(node, scope);
+    }
+
+    if (ts.isParenthesizedTypeNode(node)) {
+      return visit(node.type, scope);
+    }
+
+    if (ts.isIntersectionTypeNode(node) || ts.isUnionTypeNode(node)) {
+      return visitAll(node.types, scope);
+    }
+
+    /* `{ [K in keyof T]: … }` keeps the properties of `T`. */
+    if (ts.isMappedTypeNode(node)) {
+      const keys = node.typeParameter.constraint;
+
+      return keys && ts.isTypeOperatorNode(keys) ? visit(keys.type, scope) : [];
+    }
+
+    /* Only the keys of `Pick` and `Omit` lead to a literal; a package writes them for itself. */
+    return ts.isLiteralTypeNode(node) &&
+      ts.isStringLiteral(node.literal) &&
+      isProjectSemanticDeclaration(node)
+      ? [node.literal.text]
+      : [];
+  };
+
+  /* Sorted and without repeats, so equal sets of names give one key above. */
+  const visitAll = (
+    nodes: readonly (TypeScript.Node | undefined)[],
+    scope: TypeArgumentNames,
+  ): readonly string[] => {
+    const names = nodes.flatMap((node) => (node ? visit(node, scope) : []));
+
+    return [...new Set(names)].sort();
+  };
+
+  const names = declarations.flatMap((declaration) => {
+    return ts.isTypeAliasDeclaration(declaration) || ts.isInterfaceDeclaration(declaration)
+      ? readDeclaration(declaration, [])
+      : [];
+  });
+
+  return new Set(config.externalTypes === "ignore" ? [] : names);
 };
 
 const buildObjectAliasType = (options: BuildObjectAliasTypeOptions): DocType => {
