@@ -27,7 +27,7 @@ const errorMessage = (error) => (error instanceof Error ? error.message : String
 
 /**
  * Packs the publishable packages, installs them into a temporary consumer, and checks the installed
- * CLI, declarations, ESM/CJS entries, and Vite builds.
+ * CLI, declarations, `import` and `require()` of the ESM entries, and Vite builds.
  */
 const checkPackedConsumer = ({ packageDirs, workspaceRoot, viteVersion }) => {
   const consumerDir = mkdtempSync(join(tmpdir(), "typescript-docgen-release-"));
@@ -207,14 +207,20 @@ const runPackedConsumerSmokeTests = (consumerDir) => {
       `<!doctype html><html><body><script type="module" src="/src/${vue ? "vue-entry.js" : "main.ts"}"></script></body></html>\n`,
     );
     for (const outputMode of ["inline", "virtual"]) {
+      /* Vite loads a `.cts` config through `require`, as it does in a package without `type`. */
+      const configFile = vue ? "vite.config.mjs" : "vite.config.cts";
       writeFileSync(
-        join(consumerDir, "vite.config.mjs"),
+        join(consumerDir, configFile),
         `import { defineConfig } from "vite";
 ${vue ? 'import vue from "@vitejs/plugin-vue";\n' : ""}import { docgenPlugin } from "${VITE}";
 export default defineConfig({ build: { modulePreload: false }, plugins: [docgenPlugin({ outputMode: "${outputMode}" })${vue ? ", vue()" : ""}] });
 `,
       );
-      runConsumerTool(consumerDir, join("vite", "bin", "vite.js"), ["build"]);
+      runConsumerTool(consumerDir, join("vite", "bin", "vite.js"), [
+        "build",
+        "--config",
+        configFile,
+      ]);
       verifyPackedViteOutput(consumerDir);
     }
   }
@@ -293,19 +299,11 @@ const checkPackage = (packageDir, manifest) => {
   if (manifest.name !== CORE) {
     return;
   }
-  const rootExport = manifest.exports?.["."];
-  for (const filePath of new Set([
-    manifest.types,
-    rootExport?.import?.types,
-    rootExport?.require?.types,
-  ])) {
-    if (!filePath) {
-      continue;
-    }
-    const source = readFileSync(join(workspaceRoot, packageDir, filePath), "utf-8");
-    if (/\bTypeScript\.\w|from "typescript"/.test(source)) {
-      failures.push(`${packageName} declaration ${filePath} exposes internal TypeScript types.`);
-    }
+  const source = readFileSync(join(workspaceRoot, packageDir, manifest.types), "utf-8");
+  if (/\bTypeScript\.\w|from "typescript"/.test(source)) {
+    failures.push(
+      `${packageName} declaration ${manifest.types} exposes internal TypeScript types.`,
+    );
   }
 };
 

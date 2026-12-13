@@ -99,6 +99,13 @@ const registry = getDocs([
 Inline type expressions are intentionally unsupported. Name the type first, then
 call `getDocs<Name>()`.
 
+## Source Paths
+
+Every `filePath` in a compiled schema is relative to the Vite root and uses `/`, so
+the output does not contain the build machine's directories. A file outside the root
+starts with `../`; on Windows a file on another drive keeps its absolute path. The
+Node API and the CLI return absolute paths.
+
 ## Options
 
 `docgenPlugin()` accepts the core docgen config plus Vite adapter options:
@@ -135,6 +142,14 @@ target module cannot be resolved from the consumer file. Dev mode keeps the
 original `getDocs()` call in place for recoverable cases and watches the target
 module or traversed re-export files. Build mode fails so incomplete schemas are not
 shipped.
+
+Two cases need a manual step:
+
+- **A schema shows old types after a package is installed or updated.** Restart the dev
+  server. It rereads packages by itself only when the lockfile is inside the Vite root
+  and `cache` is on. In a monorepo the lockfile is usually above the root.
+- **`vite build --watch` does not rebuild after a missing target file is created.** Save
+  the file that calls `getDocs()`. The dev server recovers without this.
 
 ## Requirements
 

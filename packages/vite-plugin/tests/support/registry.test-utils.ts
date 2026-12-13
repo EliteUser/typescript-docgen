@@ -17,7 +17,10 @@ afterEach(() => {
  * A registry disposed after the current test.
  */
 export const createRegistry = (config: Partial<DocgenConfig> = {}): TypeRegistry => {
-  const registry = new TypeRegistry(resolveConfig(config));
+  const registry = new TypeRegistry({
+    config: resolveConfig(config),
+    rootDir: process.cwd(),
+  });
   registries.push(registry);
 
   return registry;

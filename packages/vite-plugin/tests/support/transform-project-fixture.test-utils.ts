@@ -23,7 +23,10 @@ type WarmTransformProject = {
  */
 export const createWarmTransformProject = (): WarmTransformProject => {
   const fixture = createTransformProjectFixture();
-  const registry = new TypeRegistry(resolveConfig());
+  const registry = new TypeRegistry({
+    config: resolveConfig(),
+    rootDir: fixture.root,
+  });
   registry.getSchema("TargetProps", fixture.targetFile);
 
   return {

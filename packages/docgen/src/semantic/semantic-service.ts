@@ -527,6 +527,7 @@ export class TypeScriptSemanticService {
       fileExists: this.ts.sys.fileExists,
       directoryExists: this.ts.sys.directoryExists,
       getDirectories: this.ts.sys.getDirectories,
+      realpath: this.ts.sys.realpath,
     };
     const previous = this.languageService;
     this.isFilesChanged = false;

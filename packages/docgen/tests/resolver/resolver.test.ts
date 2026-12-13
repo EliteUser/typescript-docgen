@@ -1,9 +1,9 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { generateDocs } from "../../src/index";
-import { createProject, normalize, writeProject } from "../support/project.test-utils";
+import { createProject, normalize, writeFiles, writeProject } from "../support/project.test-utils";
 
 type PropertyNamesOptions = {
   root: string;
@@ -28,6 +28,99 @@ const EXTERNAL_LIB = {
   "node_modules/external-lib/package.json": JSON.stringify({ types: "index.d.ts" }),
   "node_modules/external-lib/index.d.ts": "export interface ExternalProps { external: string }\n",
 };
+
+describe("[Resolver] linked packages", () => {
+  const linkPackage = (root: string, target: string) => {
+    mkdirSync(join(root, "node_modules"), { recursive: true });
+    symlinkSync(
+      join(root, target),
+      join(root, "node_modules/package-a"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+  };
+
+  const linkedProject = (preserveSymlinks = false) => {
+    const store = "node_modules/.pnpm/package-a/node_modules";
+    const root = writeProject({
+      "tsconfig.json": JSON.stringify({ compilerOptions: { preserveSymlinks } }),
+      "props.ts": [
+        'import type { Rect } from "package-a";',
+        "export type Boundary = Rect | string | undefined;",
+        "export interface Props extends Rect { boundary?: Boundary }",
+      ].join("\n"),
+      [`${store}/package-a/index.d.ts`]:
+        'import type { Rect } from "package-b"; export type { Rect };',
+    });
+    linkPackage(root, `${store}/package-a`);
+
+    return { root, store };
+  };
+
+  it.each([
+    [false, "reference", ["boundary"]],
+    [false, "resolve", ["width", "height", "boundary"]],
+    [true, "resolve", ["logical", "boundary"]],
+  ] as const)(
+    "Resolves re-exports with preserveSymlinks=%s and externalTypes=%s",
+    (preserveSymlinks, externalTypes, names) => {
+      const { root, store } = linkedProject(preserveSymlinks);
+      writeFiles(root, {
+        [`${store}/package-b/index.d.ts`]:
+          "export interface Rect { width: number; height: number }",
+        ...(preserveSymlinks && {
+          "node_modules/package-b/index.d.ts": "export interface Rect { logical: string }",
+        }),
+      });
+      const project = createProject({ externalTypes });
+      const sourceFile = join(root, "props.ts");
+      const props = project.getSchemaBuildResult({ sourceFile, typeName: "Props" });
+      const properties = props?.schema?.entries[0].properties;
+
+      expect(props?.diagnostics).toEqual([]);
+      expect(properties?.map((property) => property.name)).toEqual(names);
+      expect(properties?.at(-1)?.type).toMatchObject({
+        kind: "reference",
+        target: { name: "Boundary", filePath: normalize(sourceFile) },
+      });
+      expect(
+        project.getSchemaBuildResult({ sourceFile, typeName: "Boundary" })?.diagnostics,
+      ).toEqual([]);
+    },
+  );
+
+  it("Reports a missing transitive package behind a link", () => {
+    const { root } = linkedProject();
+    const result = createProject().getSchemaBuildResult({
+      sourceFile: join(root, "props.ts"),
+      typeName: "Boundary",
+    });
+
+    expect(result?.diagnostics).toContainEqual(
+      expect.objectContaining({ code: "module-resolution-failed", specifier: "package-b" }),
+    );
+  });
+
+  it("Refreshes a workspace dependency by its physical path", () => {
+    const root = writeProject({
+      "packages/a/index.ts": "export interface Base { before: string }",
+      "props.ts": 'import type { Base } from "package-a"; export interface Props extends Base {}',
+    });
+    linkPackage(root, "packages/a");
+    const project = createProject();
+    const request = { sourceFile: join(root, "props.ts"), typeName: "Props" };
+    const original = project.getSchemaBuildResult(request);
+    const physical = realpathSync(join(root, "packages/a/index.ts"));
+
+    expect(original?.schema?.entries[0].properties).toMatchObject([
+      { name: "before", source: { filePath: normalize(physical) } },
+    ]);
+    writeFileSync(physical, "export interface Base { after: number }");
+    expect(project.refreshFile(physical).affectedKeys).toContain(original?.key);
+    const updated = project.getSchemaBuildResult(request);
+    expect(updated?.schema?.entries[0].properties).toMatchObject([{ name: "after" }]);
+    expect(project.getSchemaBuildResult(request)?.schema).toEqual(updated?.schema);
+  });
+});
 
 describe("[Resolver] generateDocs resolution", () => {
   it("Resolves cross-file heritage with inherited props first and parent JSDoc", () => {

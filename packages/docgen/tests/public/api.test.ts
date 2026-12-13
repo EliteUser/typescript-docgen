@@ -27,6 +27,62 @@ const comparableEntry = (entry: DocEntry): unknown => {
 };
 
 describe("[API] Documentation generation", () => {
+  it("Keeps each named branch's contract alongside the merged table", () => {
+    const schema = generateDocsFromSource({
+      source: [
+        "type Single = {",
+        "  /** Single selection. @default false */",
+        "  multiple?: false",
+        "  value: string",
+        "}",
+        "type Many = { multiple: true; value: string[] }",
+        "export type Props = Single | Many",
+      ].join("\n"),
+      typeName: "Props",
+    });
+    const entry = schema.entries[0];
+    expect(entry.type).toMatchObject({
+      kind: "union",
+      members: [
+        { kind: "reference", target: { name: "Single", filePath: entry.source.filePath } },
+        { kind: "reference", target: { name: "Many", filePath: entry.source.filePath } },
+      ],
+    });
+    expect(entry.properties).toMatchObject([
+      { name: "multiple", optional: true },
+      { name: "value", type: { kind: "union" } },
+    ]);
+    expect(schema.related?.find(({ name }) => name === "Single")?.properties).toMatchObject([
+      { name: "multiple", optional: true, description: "Single selection.", defaultValue: "false" },
+      { name: "value", type: { name: "string" } },
+    ]);
+    expect(schema.related?.find(({ name }) => name === "Many")?.properties).toMatchObject([
+      { name: "multiple", optional: false, type: { value: "true" } },
+      { name: "value", type: { kind: "array", elementType: { name: "string" } } },
+    ]);
+  });
+
+  it("Links the constraint of a generic used by a property", () => {
+    const schema = generateDocsFromSource({
+      source:
+        "type ElementName = 'a' | 'button'\nexport type Props<T extends ElementName = 'a'> = { as?: T }",
+      typeName: "Props",
+    });
+    const entry = schema.entries[0];
+    expect(entry.typeParameters).toMatchObject([
+      {
+        name: "T",
+        constraint: {
+          kind: "reference",
+          target: { name: "ElementName", filePath: entry.source.filePath },
+        },
+        default: { kind: "literal", value: "'a'" },
+      },
+    ]);
+    expect(entry.properties[0].type).toMatchObject({ kind: "reference", name: "T" });
+    expect(schema.related).toMatchObject([{ name: "ElementName", type: { kind: "union" } }]);
+  });
+
   describe("Schema generation", () => {
     it.each([
       [

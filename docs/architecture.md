@@ -135,6 +135,9 @@ opaque/display output when expansion would be noisy or unsafe.
 
 Schema output contains no resolver state, dependencies, or debug data.
 
+Core schemas hold absolute source paths. `TypeRegistry` makes them relative to the
+Vite root in the copy it gives to the client; core caches and dependencies stay absolute.
+
 ## Public API Boundary
 
 The `@synthfall/typescript-docgen` root exports user APIs and the `DocgenProject`

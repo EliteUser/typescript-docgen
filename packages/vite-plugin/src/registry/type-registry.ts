@@ -8,9 +8,16 @@ import type {
 } from "@synthfall/typescript-docgen";
 
 import { DocgenProject } from "@synthfall/typescript-docgen";
+import { isAbsolute, relative } from "node:path";
 
 import { ConsumerGraph } from "../graph";
 import { normalizePath } from "../utils";
+
+type TypeRegistryOptions = {
+  config: DocgenConfig;
+  rootDir: string;
+  cacheDir?: string;
+};
 
 type RegisterConsumerOptions = {
   consumerModule: string;
@@ -25,8 +32,12 @@ type RegisterConsumerOptions = {
 export class TypeRegistry {
   private readonly consumers = new ConsumerGraph();
   private readonly project: DocgenProject;
+  private readonly rootDir: string;
 
-  constructor(config: DocgenConfig, cacheDir?: string) {
+  constructor(options: TypeRegistryOptions) {
+    const { config, rootDir, cacheDir } = options;
+
+    this.rootDir = rootDir;
     this.project = new DocgenProject({
       config,
       cacheDir,
@@ -64,11 +75,24 @@ export class TypeRegistry {
   getSchema(typeName: string, sourceFile: string): DocSchema | undefined {
     return this.getSchemaBuildResult(typeName, sourceFile)?.schema;
   }
+  /**
+   * The build result with the schema as the client gets it: source paths are relative to the Vite
+   * root. Dependencies and diagnostics keep absolute paths.
+   */
   getSchemaBuildResult(typeName: string, sourceFile: string): DocgenProjectBuildResult | undefined {
-    return this.project.getSchemaBuildResult({
+    const result = this.project.getSchemaBuildResult({
       sourceFile,
       typeName,
     });
+
+    if (!result?.schema) {
+      return result;
+    }
+
+    return {
+      ...result,
+      schema: toClientSchema(result.schema, this.rootDir),
+    };
   }
   resolveImportedType(options: DocgenProjectResolveImportedTypeOptions): DocgenProjectImportedType {
     return this.project.resolveImportedType(options);
@@ -94,3 +118,16 @@ export class TypeRegistry {
     this.consumers.clearConsumer(consumerModule);
   }
 }
+
+/**
+ * Copies the schema, which core keeps in its cache, with paths that do not depend on the machine.
+ */
+const toClientSchema = (schema: DocSchema, rootDir: string): DocSchema => {
+  const json = JSON.stringify(schema, (key, value: unknown) => {
+    return key === "filePath" && typeof value === "string" && isAbsolute(value)
+      ? normalizePath(relative(rootDir, value))
+      : value;
+  });
+
+  return JSON.parse(json) as DocSchema;
+};

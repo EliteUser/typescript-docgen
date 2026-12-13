@@ -97,8 +97,10 @@ types, and `--fail-on-diagnostics` failures exit with code 2.
 
 ## Requirements
 
-Published packages support Node.js >=22.13.0 and ESM-first projects. CommonJS
-entry points are also emitted for tooling that still requires them.
+Published packages support Node.js >=22.13.0 and ship ESM only. `require()` works
+too, because Node.js loads ES modules through it. TypeScript accepts such an import
+in a CommonJS file with `module` set to `node20`, `nodenext`, or `preserve`, but not
+with `node16` or `node18`.
 
 See the [repository README](https://github.com/EliteUser/typescript-docgen#readme)
 for the full schema, configuration, and resolution behavior reference. Report problems in the

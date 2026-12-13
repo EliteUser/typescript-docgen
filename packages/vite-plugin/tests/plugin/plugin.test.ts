@@ -1,3 +1,4 @@
+import type { DocSchema } from "@synthfall/typescript-docgen";
 import type { Plugin, ViteDevServer } from "vite";
 
 import vue from "@vitejs/plugin-vue";
@@ -646,6 +647,51 @@ ${consumerCode("import type { LinkProps } from './types'", "const linkDocs = get
   });
 
   describe("Hot updates", () => {
+    it.each(["inline", "virtual"] as const)(
+      "Refreshes branch-only documentation in %s mode",
+      async (outputMode) => {
+        const root = writeProject({
+          "branch.ts": "export interface Many {\n  /** Before. */\n  value: string[]\n}",
+          "button.ts":
+            "import type { Many } from './branch'\ntype Single = {\n  /** Single. */\n  value: string\n}\nexport type ButtonProps = Single | Many",
+        });
+        const { plugin, transform, hotUpdate } = setupPlugin({
+          root,
+          pluginOptions: { outputMode },
+        });
+        const consumer = join(root, "main.tsx");
+        const branch = join(root, "branch.ts");
+        const ids = [normalize(consumer)];
+        const readSchema = async () => {
+          const result = await transform(BUTTON_CONSUMER, consumer);
+          if (outputMode === "inline") {
+            return parseInlineSchema(result!.code);
+          }
+          const id = `\0${virtualModuleId(result!.code)}`;
+          ids[1] = id;
+          return parseInlineSchema((await getHook(plugin, "load").call({} as never, id)) as string);
+        };
+        const before = await readSchema();
+        expect(before.related).toContainEqual(
+          expect.objectContaining({
+            name: "Many",
+            properties: [expect.objectContaining({ description: "Before." })],
+          }),
+        );
+        writeFileSync(branch, "export interface Many {\n  /** After. */\n  value: string[]\n}");
+        const { invalidated, modules } = await hotUpdate(branch, ids);
+        expect(invalidated).toEqual(expect.arrayContaining(modules));
+        const after = await readSchema();
+        expect(after.entries).toEqual(before.entries);
+        expect(after.related).toContainEqual(
+          expect.objectContaining({
+            name: "Many",
+            properties: [expect.objectContaining({ description: "After." })],
+          }),
+        );
+      },
+    );
+
     it("Hard-invalidates affected consumers before returning them", async () => {
       const root = writeProject({
         "button.ts": "export interface ButtonProps {\n  /** @default m */\n  size?: string\n}\n",
@@ -1009,6 +1055,58 @@ ${consumerCode("import type { LinkProps } from './types'", "const linkDocs = get
         await server.close();
       }
     }, 15_000);
+  });
+
+  describe("Source paths", () => {
+    it.each(["inline", "virtual"] as const)(
+      "Are relative to the Vite root and keep links resolvable in %s mode",
+      async (outputMode) => {
+        const readSchema = async (): Promise<DocSchema> => {
+          const workspace = writeProject({
+            "ui/item.ts": "export interface Item { outer: string }\n",
+            "app/item.ts": "export interface Item { inner: string }\n",
+            "app/button.ts": [
+              "import type { Item } from './item'",
+              "import type { Item as OuterItem } from '../ui/item'",
+              "export interface ButtonProps { inner: Item; outer: OuterItem }",
+            ].join("\n"),
+          });
+          const root = join(workspace, "app");
+          const { plugin, transform } = setupPlugin({
+            root,
+            pluginOptions: { outputMode },
+          });
+          const { code } = (await transform(BUTTON_CONSUMER, join(root, "main.tsx")))!;
+
+          return parseInlineSchema(
+            outputMode === "inline"
+              ? code
+              : ((await getHook(plugin, "load").call(
+                  {} as never,
+                  `\0${virtualModuleId(code)}`,
+                )) as string),
+          );
+        };
+        const schema = await readSchema();
+
+        expect(schema.entries[0].source.filePath).toBe("button.ts");
+        expect(schema.entries[0].properties.map(({ type }) => type)).toMatchObject([
+          { kind: "reference", target: { name: "Item", filePath: "item.ts" } },
+          { kind: "reference", target: { name: "Item", filePath: "../ui/item.ts" } },
+        ]);
+        expect(
+          schema.related?.map(({ name, source, properties }) => {
+            return [name, source.filePath, properties[0].name];
+          }),
+        ).toEqual(
+          expect.arrayContaining([
+            ["Item", "item.ts", "inner"],
+            ["Item", "../ui/item.ts", "outer"],
+          ]),
+        );
+        expect(await readSchema()).toEqual(schema);
+      },
+    );
   });
 
   describe("Virtual modules", () => {

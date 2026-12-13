@@ -180,6 +180,77 @@ const docs = getDocs<ButtonProps>();
 For best results, keep documented types in exported `.ts` or `.tsx` modules.
 Same-file `.vue` type declarations are not supported as source targets yet.
 
+## Build Your Own Table
+
+A schema has everything a props table with type popovers needs:
+
+| Field            | Contents                                                                            |
+| ---------------- | ----------------------------------------------------------------------------------- |
+| `entries[0]`     | The requested type                                                                  |
+| `related`        | Every project type reachable from it through references; omitted when there is none |
+| `properties`     | Table rows of an entry: object properties or enum members                           |
+| `type`           | The entry's type as an expression, such as a union of references                    |
+| `typeParameters` | Generic parameters with their `constraint` and `default`                            |
+| `kind` of a type | What to render: `primitive`, `literal`, `reference`, `union`, `function`, …         |
+
+Take rows from `properties`. An entry without them, such as `type Size = "s" | "m"`
+or `type Ids = string[]`, is described by `type` alone.
+
+### Link Types
+
+A `reference` names a type instead of expanding it. Its `target` leads to the entry
+to show in a popover. Match both `name` and `filePath`, because two files can declare
+types with the same name, and search `entries` too, because a type can refer to itself:
+
+```ts
+import type { DocEntry, DocSchema, DocType } from "@synthfall/typescript-docgen";
+
+export const findEntry = (schema: DocSchema, type: DocType): DocEntry | undefined => {
+  const target = type.kind === "reference" ? type.target : undefined;
+
+  return (
+    target &&
+    [...schema.entries, ...(schema.related ?? [])].find(
+      (entry) => entry.name === target.name && entry.source.filePath === target.filePath,
+    )
+  );
+};
+```
+
+For `size?: ButtonSize` the property holds
+`{ kind: "reference", name: "ButtonSize", target: { … } }`, and `findEntry()` returns the
+`ButtonSize` entry with its literals.
+
+- A reference without an entry is plain text: a type parameter such as `T`, or a type
+  from a library, such as `Date` or `ReactNode`.
+- Types can form a cycle, such as a `MenuItem` with `children?: MenuItem[]`. Render a
+  linked entry only when the user opens it, not while rendering the table.
+- `description`, `tags`, and `defaultValue` come from source comments. Render them as text;
+  if you render them as HTML or Markdown, sanitize the result.
+
+### Show Union Variants
+
+For a union of object types, `properties` is one merged table: a property missing from
+some variant is optional, and its type joins the types of all variants. When the variants
+are named, `type` keeps them as references, so each can have a table of its own:
+
+```ts
+// type Props = Single | Many
+export const getVariants = (schema: DocSchema): DocEntry[] => {
+  const { type } = schema.entries[0];
+  const members = type.kind === "union" ? type.members : [];
+  const variants = members.map((member) => findEntry(schema, member));
+
+  return variants.every((entry) => entry !== undefined) ? variants : [];
+};
+```
+
+A union inside an intersection, `Base & (Single | Many)`, gives only the merged table.
+When its properties depend on each other, say so in their JSDoc.
+
+The [playground](packages/playground/src/components) has a complete React example with
+nested popovers.
+
 ## Programmatic API
 
 Use the core package directly outside the Vite transform:
@@ -288,9 +359,10 @@ TypeScript, which costs what a cold start does.
 - The cache is written only in a project with a package manager lockfile, and only
   successful schemas are kept.
 - A changed tsconfig, lockfile, or file with global declarations discards the whole
-  cache; a changed source file discards the schemas that depend on it. A lockfile
-  change while the server runs also rebuilds every schema, so packages installed
-  meanwhile are read again.
+  cache; a changed source file discards the schemas that depend on it. When the
+  lockfile is inside the Vite root, its change while the server runs also rebuilds
+  every schema, so packages installed meanwhile are read again. Otherwise, as in most
+  monorepos, restart the server after installing packages.
 - A file is considered unchanged while its size and modification time are; when
   they differ, its content decides.
 - `propFilter` and `tags` are keyed by their source text. Values they read from
@@ -325,7 +397,7 @@ repository secret and emits npm provenance metadata.
 
 Workspace development uses Corepack with pnpm 12.18.0. `pnpm typecheck` covers
 production code, tests, benchmarks, and performance checks. Package builds use
-TypeScript 6 for semantic analysis and generate ESM and CommonJS entries.
+TypeScript 6 for semantic analysis and generate ESM entries.
 
 ## License
 

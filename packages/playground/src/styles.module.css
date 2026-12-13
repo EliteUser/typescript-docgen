@@ -93,6 +93,7 @@
 .entryHeader {
   align-items: baseline;
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   margin-bottom: 24px;
 }
@@ -101,6 +102,18 @@
   font-size: 24px;
   line-height: 1.2;
   margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.variants {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.variants .navItem {
+  width: auto;
 }
 
 .entryKind {

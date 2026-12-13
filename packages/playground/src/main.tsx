@@ -1,18 +1,33 @@
-import { StrictMode, useMemo, useState } from "react";
+import { Fragment, StrictMode, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 
 import { ArgTable } from "./components/arg-table";
-import { buildRelatedIndex } from "./components/doc-type";
+import { buildRelatedIndex, DocTypeView } from "./components/doc-type";
 import { examples } from "./docs";
 import styles from "./styles.module.css";
 
 const App = () => {
   const [selectedTitle, setSelectedTitle] = useState<string>(examples[0].title);
+  const [branch, setBranch] = useState(0);
   const selectedExample =
     examples.find((example) => example.title === selectedTitle) ?? examples[0];
   const docs = selectedExample.docs;
   const entry = docs.entries[0];
   const related = useMemo(() => buildRelatedIndex(docs.related), [docs]);
+  const members = entry?.type.kind === "union" ? entry.type.members : [];
+  const variants = members.flatMap((member) => {
+    if (member.kind !== "reference" || !member.target) {
+      return [];
+    }
+    const { name, filePath } = member.target;
+    const target = docs.related?.find(
+      (item) => item.name === name && item.source.filePath === filePath,
+    );
+    return target?.properties.length && target.kind !== "enum" ? [target] : [];
+  });
+  const choices =
+    variants.length === members.length && variants.length > 1 ? [entry, ...variants] : [];
+  const active = choices[branch] ?? entry;
 
   return (
     <div className={styles.shell}>
@@ -33,7 +48,10 @@ const App = () => {
                 <button
                   key={title}
                   type="button"
-                  onClick={() => setSelectedTitle(title)}
+                  onClick={() => {
+                    setSelectedTitle(title);
+                    setBranch(0);
+                  }}
                   aria-current={isSelected ? "page" : undefined}
                   className={`${styles.navItem} ${isSelected ? styles.navItemSelected : ""}`}
                 >
@@ -53,13 +71,52 @@ const App = () => {
               <div className={styles.entryHeader}>
                 <h2 className={styles.entryTitle} id="playground-entry-title">
                   {entry.name}
+                  {entry.typeParameters.length > 0 && (
+                    <>
+                      &lt;
+                      {entry.typeParameters.map((param, index) => (
+                        <Fragment key={param.name}>
+                          {index > 0 && ", "}
+                          {param.name}
+                          {param.constraint && (
+                            <>
+                              {" "}
+                              extends <DocTypeView type={param.constraint} related={related} />
+                            </>
+                          )}
+                          {param.default && (
+                            <>
+                              {" "}
+                              = <DocTypeView type={param.default} related={related} />
+                            </>
+                          )}
+                        </Fragment>
+                      ))}
+                      &gt;
+                    </>
+                  )}
                 </h2>
                 <span className={styles.entryKind}>{entry.kind}</span>
-                <span className={styles.entryCount}>{entry.properties.length} props</span>
+                <span className={styles.entryCount}>{active.properties.length} props</span>
               </div>
 
+              {choices.length > 0 && (
+                <div className={styles.variants} role="group" aria-label="Union variants">
+                  {choices.map((choice, index) => (
+                    <button
+                      type="button"
+                      key={index}
+                      aria-pressed={choice === active}
+                      className={`${styles.navItem} ${choice === active ? styles.navItemSelected : ""}`}
+                      onClick={() => setBranch(index)}
+                    >
+                      {index === 0 ? "All properties" : choice.name}
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className={styles.card}>
-                <ArgTable properties={entry.properties} related={related} />
+                <ArgTable key={branch} properties={active.properties} related={related} />
               </div>
 
               <details className={styles.json}>

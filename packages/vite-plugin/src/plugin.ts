@@ -320,5 +320,9 @@ const createRegistry = (createOptions: CreateRegistryOptions): TypeRegistry => {
     config.tsconfig = resolvePath(rootDir, config.tsconfig);
   }
 
-  return new TypeRegistry(resolveConfig(config), cacheDir);
+  return new TypeRegistry({
+    config: resolveConfig(config),
+    rootDir,
+    cacheDir,
+  });
 };
