@@ -105,7 +105,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-    name: Version or stage packages
+    name: Version or publish packages
     needs: [verify, compatibility, performance]
     runs-on: ubuntu-latest
     permissions:
@@ -122,7 +122,6 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 22.18.0
-          registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
       - name: Install pnpm
@@ -131,27 +130,10 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      - name: Create or update the release PR
-        id: changesets
+      - name: Create release PR or publish
         uses: changesets/action@v2
         with:
           version-script: pnpm release:version
+          publish-script: pnpm release:publish
           github-token: ${{ secrets.GITHUB_TOKEN }}
           push-with-git-cli: true
-
-      # New npm names need a first release before we can register trusted publishers.
-      - name: Verify the versioned packages
-        id: release
-        if: steps.changesets.outputs.has-changesets == 'false'
-        run: |
-          previous=$(git show HEAD^:packages/docgen/package.json | jq -r .version)
-          current=$(jq -r .version packages/docgen/package.json)
-          if [[ "$previous" == "$current" ]]; then exit 0; fi
-          pnpm release:check
-          echo "stage=true" >> "$GITHUB_OUTPUT"
-
-      - name: Stage both packages for approval on npm
-        if: steps.release.outputs.stage == 'true'
-        run: pnpm --filter "@synthfall/*" -r stage publish --access public --no-git-checks
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
