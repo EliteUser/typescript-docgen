@@ -54,27 +54,6 @@ export const findGetDocsOnlyImportRanges = (
     });
 };
 
-/**
- * Offset after the directive prologue, where generated imports may be inserted.
- */
-export const findVirtualImportInsertionOffset = (program: Program, code: string): number => {
-  let offset = 0;
-
-  for (const stmt of program.body) {
-    if (
-      stmt.type !== "ExpressionStatement" ||
-      stmt.expression.type !== "Literal" ||
-      typeof stmt.expression.value !== "string"
-    ) {
-      break;
-    }
-
-    offset = code[stmt.end] === "\n" ? stmt.end + 1 : stmt.end;
-  }
-
-  return offset;
-};
-
 export const scanGetDocsModule = (program: Program, source: string): GetDocsScanResult => {
   const calls: GetDocsCall[] = [];
   const getDocsImports: GetDocsImportUsage[] = [];

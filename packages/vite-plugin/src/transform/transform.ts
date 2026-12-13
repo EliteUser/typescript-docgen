@@ -15,11 +15,7 @@ import type {
   TransformResult,
 } from "./transform.types";
 
-import {
-  findGetDocsOnlyImportRanges,
-  findVirtualImportInsertionOffset,
-  scanGetDocsModule,
-} from "../scanner";
+import { findGetDocsOnlyImportRanges, scanGetDocsModule } from "../scanner";
 import { normalizePath } from "../utils";
 import {
   createInlineSchemaReplacement,
@@ -299,32 +295,24 @@ export const planGetDocsTransform = (
     return null;
   }
 
-  if (unresolved.length === 0) {
-    const importRanges = findGetDocsOnlyImportRanges({
-      scan,
-      code,
-      transformedCallStarts,
-    });
+  const importRanges =
+    unresolved.length === 0
+      ? findGetDocsOnlyImportRanges({ scan, code, transformedCallStarts })
+      : [];
 
-    edits.push(
-      ...importRanges.map((range) => {
-        return {
-          ...range,
-          content: "",
-        };
-      }),
-    );
+  // Reuse a removed import so leading annotations stay with their statements.
+  // If all imports must stay, ESM imports are hoisted even at the end of the script.
+  if (virtualImports.length > 0) {
+    const range = importRanges.shift();
+    edits.push({
+      start: range?.start ?? code.length,
+      end: range?.end ?? code.length,
+      content: `${range ? "" : "\n"}${virtualImports.join("\n")}\n`,
+    });
   }
 
-  if (virtualImports.length > 0) {
-    const offset = findVirtualImportInsertionOffset(program, code);
-    const separator = code[offset] === "\n" || code[offset] === "\r" ? "" : "\n";
-
-    edits.push({
-      start: offset,
-      end: offset,
-      content: `${virtualImports.join("\n")}${separator}`,
-    });
+  for (const range of importRanges) {
+    edits.push({ ...range, content: "" });
   }
 
   return {
