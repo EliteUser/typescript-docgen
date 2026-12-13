@@ -1,5 +1,11 @@
 # @synthfall/oxc-ts-docgen
 
+## 0.2.2
+
+### Patch Changes
+
+- 8dedcab: Show explicitly picked external properties and React's `PropsWithChildren` in generated docs while keeping bulk inherited attributes hidden. Respect ignored import aliases through intermediate types and preserve the checker's handling of `undefined` in required properties.
+
 ## 0.2.1
 
 ### Patch Changes
