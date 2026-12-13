@@ -424,9 +424,9 @@ Your UI only consumes `DocSchema`.
 Changesets manages the two packages as a fixed release group. Every pull request
 and branch push, including `master`, runs verification, dependency security,
 performance budgets, release artifact checks, and the Node 22.13/Vite 7–8
-compatibility matrix. A `master` push can create a version pull request or
-publish only after all three CI jobs succeed. Publishing requires the `NPM_TOKEN`
-repository secret and emits npm provenance metadata.
+compatibility matrix. After those checks pass on `master`, Changesets opens a
+version pull request. Merging it stages both packages on npm. A maintainer
+reviews the versions and approves them with two-factor authentication on npmjs.com.
 
 Workspace development uses Corepack with pnpm 12.18.0. `pnpm typecheck` covers
 production code, tests, benchmarks, and performance checks. Package builds use

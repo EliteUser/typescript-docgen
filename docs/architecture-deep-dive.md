@@ -236,14 +236,16 @@ Changesets is the release source of truth:
 
 - Maintainer-requested `pnpm changeset` records user-visible package changes.
 - `pnpm release:version` applies versions and changelogs.
-- `pnpm release:publish` builds, verifies release artifacts, and publishes.
+- The version PR merge runs `pnpm release:check` and stages the two public
+  packages with `pnpm stage publish` for maintainer approval.
 - `.github/workflows/ci.yml` runs verification, security, performance, and the
   Node 22.13/Vite 7–8 compatibility matrix on every pull request and branch push.
 - The Changesets release job waits for verification, compatibility, and
   performance jobs before it can run on `master`.
 - CI uses `pnpm/action-setup`, which reads the version from the root
   `packageManager` field.
-- Publishing requires `NPM_TOKEN` and emits npm provenance metadata.
+- The first release uses `NPM_TOKEN` only for staging. Approval requires 2FA
+  on npm. See [the release process](architecture.md) for the transition to OIDC.
 
 The two packages are fixed together because the Vite adapter depends on the
 core schema/runtime contract.

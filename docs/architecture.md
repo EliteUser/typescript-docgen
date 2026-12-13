@@ -154,17 +154,22 @@ facades.
 
 ## Release Flow
 
-Changesets owns semantic versioning, changelogs, and npm publishing. The two
+Changesets owns semantic versioning and changelogs. The two
 published packages are fixed together so the schema/runtime and Vite adapter
 versions stay aligned.
 
 Maintainers add changesets for requested releases with `pnpm changeset`. The unified `CI`
 workflow runs verification, dependency security, fixed performance budgets,
 release artifact checks, and the Node 22.13/Vite 7–8 compatibility matrix for
-pull requests and every branch push. Pushes to `master` open a version PR or
-publish packages only after those jobs pass. `pnpm release:publish` builds,
-verifies publishable artifacts, and publishes with npm provenance; it does not
-repeat the code-quality pipeline.
+pull requests and every branch push. Once those jobs pass on `master`, Changesets
+opens or updates the version PR. When its merge bumps the version and consumes
+the changesets, CI verifies the archives and stages both packages on npm.
+
+For the first release under the new names, only the staging step reads the
+`NPM_TOKEN` secret. It needs write access to the scope with no 2FA bypass.
+Review both staged versions on npmjs.com and approve them together with 2FA.
+Once both names exist, configure GitHub Actions as a trusted publisher for each
+package (`EliteUser/typescript-docgen`, workflow `ci.yml`) before switching CI to OIDC.
 
 ## Maintainer Commands
 
@@ -193,7 +198,7 @@ pnpm build
 pnpm release:check
 pnpm changeset
 pnpm release:version
-pnpm release:publish
+pnpm --filter "@synthfall/*" -r stage publish --dry-run --no-git-checks
 ```
 
 The root `pnpm typecheck` also checks package tests, benchmarks, and performance
