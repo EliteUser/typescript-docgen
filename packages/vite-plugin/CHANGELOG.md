@@ -1,5 +1,13 @@
 # @synthfall/oxc-ts-docgen-vite
 
+## 0.2.1
+
+### Patch Changes
+
+- f1a3af5: Keep virtual schema imports after shebangs and module directives, including semicolonless directives followed by CRLF line endings.
+- Updated dependencies [f1a3af5]
+  - @synthfall/typescript-docgen@0.2.1
+
 ## 0.2.0
 
 ### Minor Changes

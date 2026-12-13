@@ -1,6 +1,6 @@
 {
   "name": "@synthfall/typescript-docgen-vite",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Vite plugin that compiles getDocs<T>() calls into structured TypeScript metadata.",
   "keywords": [
     "docgen",

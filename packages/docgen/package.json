@@ -1,6 +1,6 @@
 {
   "name": "@synthfall/typescript-docgen",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Core structured TypeScript metadata generator for custom docs UIs.",
   "keywords": [
     "docgen",
