@@ -163,13 +163,12 @@ workflow runs verification, dependency security, fixed performance budgets,
 release artifact checks, and the Node 22.13/Vite 7–8 compatibility matrix for
 pull requests and every branch push. Once those jobs pass on `master`, Changesets
 opens or updates the version PR. When its merge bumps the version and consumes
-the changesets, CI verifies the archives and stages both packages on npm.
+the changesets, CI runs `pnpm release:publish` to verify the archives and
+publish unpublished versions directly to npm.
 
-For the first release under the new names, only the staging step reads the
-`NPM_TOKEN` secret. It needs write access to the scope with no 2FA bypass.
-Review both staged versions on npmjs.com and approve them together with 2FA.
-Once both names exist, configure GitHub Actions as a trusted publisher for each
-package (`EliteUser/typescript-docgen`, workflow `ci.yml`) before switching CI to OIDC.
+Both packages trust GitHub Actions for `EliteUser/typescript-docgen` and workflow
+`ci.yml` with **Allow npm publish** enabled. Only the release job receives
+`id-token: write` for OIDC. It needs no npm token.
 
 ## Maintainer Commands
 
@@ -198,7 +197,8 @@ pnpm build
 pnpm release:check
 pnpm changeset
 pnpm release:version
-pnpm --filter "@synthfall/*" -r stage publish --dry-run --no-git-checks
+# CI only. Publishes new versions to npm.
+pnpm release:publish
 ```
 
 The root `pnpm typecheck` also checks package tests, benchmarks, and performance

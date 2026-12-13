@@ -425,8 +425,8 @@ Changesets manages the two packages as a fixed release group. Every pull request
 and branch push, including `master`, runs verification, dependency security,
 performance budgets, release artifact checks, and the Node 22.13/Vite 7–8
 compatibility matrix. After those checks pass on `master`, Changesets opens a
-version pull request. Merging it stages both packages on npm. A maintainer
-reviews the versions and approves them with two-factor authentication on npmjs.com.
+version pull request. After it merges and checks pass again, GitHub Actions
+publishes both packages directly to npm using Trusted Publishing (OIDC).
 
 Workspace development uses Corepack with pnpm 12.18.0. `pnpm typecheck` covers
 production code, tests, benchmarks, and performance checks. Package builds use
